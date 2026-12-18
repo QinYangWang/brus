@@ -138,6 +138,7 @@ export type PiDesktopApi = {
   openExternal: (url: string) => Promise<void>
   showAppMenu: (anchor: WindowMenuAnchor) => Promise<void>
   setWindowTheme: (theme: "light" | "dark") => Promise<void>
+  onFullscreenChange: (listener: (fullscreen: boolean) => void) => () => void
   onEvent: (listener: (event: PiEvent) => void) => () => void
   onWorkspaceImport: (listener: (value: WorkspaceImport) => void) => () => void
   workspaceReady: () => void
@@ -166,5 +167,6 @@ export const IPC = {
   openExternal: "shell:open-external",
   showAppMenu: "window:show-app-menu",
   setWindowTheme: "window:set-theme",
+  fullscreenChanged: "window:fullscreen",
   event: "pi:event",
 } as const

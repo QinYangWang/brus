@@ -27,6 +27,11 @@ const api: PiDesktopApi = {
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
   showAppMenu: (anchor) => ipcRenderer.invoke(IPC.showAppMenu, anchor),
   setWindowTheme: (theme) => ipcRenderer.invoke(IPC.setWindowTheme, theme),
+  onFullscreenChange: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, fullscreen: boolean) => listener(fullscreen)
+    ipcRenderer.on(IPC.fullscreenChanged, handler)
+    return () => ipcRenderer.removeListener(IPC.fullscreenChanged, handler)
+  },
   onEvent: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: PiEvent) => listener(payload)
     ipcRenderer.on(IPC.event, handler)
@@ -40,4 +45,5 @@ const api: PiDesktopApi = {
   workspaceReady: () => ipcRenderer.send(IPC.workspaceReady),
 }
 
+contextBridge.exposeInMainWorld("env", { platform: process.platform })
 contextBridge.exposeInMainWorld("piDesktop", api)

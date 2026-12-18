@@ -21,6 +21,9 @@ app.setName("Brus")
 configureBrusAgentDirectory()
 
 const isMac = process.platform === "darwin"
+const TITLE_BAR_HEIGHT = 40
+const TITLE_BAR_COLOR = nativeTheme.shouldUseDarkColors ? "#000000" : "#f7f7f7"
+const TITLE_BAR_SYMBOL_COLOR = nativeTheme.shouldUseDarkColors ? "#f2f2f2" : "#242424"
 const menuTemplate: MenuItemConstructorOptions[] = [
   ...(isMac ? [{
     label: "Brus",
@@ -112,12 +115,12 @@ function createWindow() {
     minHeight: 640,
     title: "Brus",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#151515" : "#f7f7f7",
-    titleBarStyle: isMac ? "hiddenInset" : "hidden",
-    trafficLightPosition: isMac ? { x: 14, y: 15 } : undefined,
+    titleBarStyle: "hidden",
+    trafficLightPosition: isMac ? { x: 14, y: Math.round((TITLE_BAR_HEIGHT - 12) / 2) } : undefined,
     titleBarOverlay: isMac ? undefined : {
-      color: nativeTheme.shouldUseDarkColors ? "#151515" : "#f7f7f7",
-      symbolColor: nativeTheme.shouldUseDarkColors ? "#f2f2f2" : "#242424",
-      height: 44,
+      color: TITLE_BAR_COLOR,
+      symbolColor: TITLE_BAR_SYMBOL_COLOR,
+      height: TITLE_BAR_HEIGHT,
     },
     autoHideMenuBar: !isMac,
     show: false,
@@ -131,6 +134,8 @@ function createWindow() {
   })
 
   window.once("ready-to-show", () => window.show())
+  window.on("enter-full-screen", () => window.webContents.send(IPC.fullscreenChanged, true))
+  window.on("leave-full-screen", () => window.webContents.send(IPC.fullscreenChanged, false))
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
     return { action: "deny" }
@@ -216,8 +221,9 @@ app.whenReady().then(async () => {
     const window = BrowserWindow.fromWebContents(event.sender)
     if (!window || isMac || (theme !== "light" && theme !== "dark")) return
     window.setTitleBarOverlay({
-      color: theme === "dark" ? "#151515" : "#f7f7f7",
+      color: theme === "dark" ? "#000000" : "#f7f7f7",
       symbolColor: theme === "dark" ? "#f2f2f2" : "#242424",
+      height: TITLE_BAR_HEIGHT,
     })
   })
 

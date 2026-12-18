@@ -4,6 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  --titlebar-height: 40px;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   --radius: 0.5rem;
@@ -677,6 +678,10 @@ body,
 }
 
 /* The existing workspace chrome doubles as the native window title bar. */
+.desktop-window-titlebar {
+  height: var(--titlebar-height);
+}
+
 .desktop-window-drag {
   -webkit-app-region: drag;
   user-select: none;
@@ -687,16 +692,29 @@ body,
 }
 
 html[data-platform="darwin"] .desktop-sidebar-window-row {
-  padding-left: 78px;
+  padding-left: 80px;
+  padding-right: 12px;
+}
+
+html[data-platform="win32"] .desktop-sidebar-window-row,
+html[data-platform="linux"] .desktop-sidebar-window-row {
+  padding-left: 12px;
 }
 
 html[data-platform="darwin"] .desktop-stage-needs-mac-controls {
-  padding-left: 78px;
+  padding-left: 80px;
+}
+
+html[data-platform="darwin"][data-fullscreen="true"] .desktop-sidebar-window-row,
+html[data-platform="darwin"][data-fullscreen="true"] .desktop-stage-needs-mac-controls {
+  padding-left: 12px;
 }
 
 html[data-platform="win32"] .desktop-window-controls-right,
 html[data-platform="linux"] .desktop-window-controls-right {
-  padding-right: 148px;
+  height: env(titlebar-area-height, var(--titlebar-height));
+  padding-right: calc(100vw - env(titlebar-area-width, calc(100vw - 138px)));
+  padding-left: 12px;
 }
 
 @media (prefers-reduced-motion: reduce) {

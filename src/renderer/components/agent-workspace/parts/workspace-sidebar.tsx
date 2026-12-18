@@ -391,7 +391,7 @@ export function WorkspaceSidebar({
       {/* Top workspace row aligned on the exact centerline of ChatStage top bar */}
       <AppShellSidebarHeader data-slot="sidebar-top-bar">
         <div className="flex flex-col">
-        <div className="desktop-window-drag desktop-sidebar-window-row flex h-[42px] shrink-0 items-center justify-between gap-2 pe-1.5 ps-1">
+        <div className="desktop-window-drag desktop-window-titlebar desktop-sidebar-window-row flex h-[var(--titlebar-height)] shrink-0 items-center justify-between gap-2 pe-1.5 ps-1">
           <div className="flex min-w-0 items-center gap-0.5">
             {onHideSidebar && sidebarOpen && (
               <Tooltip>

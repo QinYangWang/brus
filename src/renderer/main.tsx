@@ -5,7 +5,13 @@ import { I18nProvider } from "@/i18n"
 import "./index.css"
 
 if (window.piDesktop) {
-  document.documentElement.dataset.platform = window.piDesktop.platform
+  const platform = window.env?.platform ?? window.piDesktop.platform
+  document.documentElement.dataset.platform = platform
+  document.body.classList.add(`platform-${platform}`)
+  document.documentElement.dataset.fullscreen = "false"
+  window.piDesktop.onFullscreenChange((fullscreen) => {
+    document.documentElement.dataset.fullscreen = fullscreen ? "true" : "false"
+  })
 }
 
 createRoot(document.getElementById("root")!).render(

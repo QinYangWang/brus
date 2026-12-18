@@ -109,7 +109,7 @@ function SessionTabButton({
         <span ref={viewportRef} className="block min-w-0 flex-1 overflow-hidden whitespace-nowrap">
           <span
             ref={textRef}
-            className={cn("inline-block whitespace-nowrap", distance > 0 && "session-tab-scroll")}
+            className={cn("inline-block whitespace-nowrap leading-none", distance > 0 && "session-tab-scroll")}
             style={{ "--session-tab-distance": `-${distance}px` } as React.CSSProperties}
           >
             {tab.title}
@@ -166,7 +166,7 @@ export function SessionTabBar({
     <header
       data-slot="session-tab-bar"
       className={cn(
-        "desktop-window-drag desktop-window-controls-right flex h-[42px] shrink-0 items-center bg-shell px-1.5",
+        "desktop-window-drag desktop-window-titlebar desktop-window-controls-right flex h-[var(--titlebar-height)] shrink-0 items-center bg-shell px-1.5",
         !sidebarOpen && "desktop-stage-needs-mac-controls",
       )}
     >
