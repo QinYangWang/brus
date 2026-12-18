@@ -1,0 +1,40 @@
+appId: dev.brus.desktop
+productName: Brus
+copyright: Copyright © 2026
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+asarUnpack:
+  - "**/*.node"
+  - "**/*.wasm"
+npmRebuild: true
+mac:
+  # Local builds work without accessing the maintainer's signing keychain.
+  # Set a Developer ID identity in CI when producing signed releases.
+  identity: null
+  category: public.app-category.developer-tools
+  extendInfo:
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Folder
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: Owner
+        LSItemContentTypes:
+          - public.folder
+  target:
+    - dmg
+    - zip
+win:
+  target:
+    - nsis
+nsis:
+  include: build/installer.nsh
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  category: Development
+  mimeTypes:
+    - inode/directory
+  target:
+    - AppImage

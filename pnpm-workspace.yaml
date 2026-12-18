@@ -1,0 +1,8 @@
+allowBuilds:
+  "@silvia-odwyer/photon-node": true
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+  node-pty: true
+  pnpm: true
+  protobufjs: true
