@@ -83,7 +83,7 @@ export function SettingsSidebar({
   const { t } = useI18n()
   return (
     <div className="flex h-full min-h-0 flex-col bg-shell text-foreground">
-      <div className="desktop-window-drag desktop-sidebar-window-row flex h-11 shrink-0 items-center px-3 text-ui font-semibold">
+      <div className="desktop-window-drag desktop-sidebar-window-row flex h-[42px] shrink-0 items-center px-3 text-ui font-semibold">
         {t("Settings")}
       </div>
       <ScrollArea className="min-h-0 flex-1" viewportClassName="p-3">
@@ -259,7 +259,7 @@ export function SettingsStage({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <header className="desktop-window-drag desktop-window-controls-right flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
+      <header className="desktop-window-drag desktop-window-controls-right flex h-[42px] shrink-0 items-center gap-2 px-4">
         {onOpenMobileNav && (
           <Button variant="ghost" size="icon-sm" aria-label="Open settings navigation" onClick={onOpenMobileNav}>
             <SidebarIcon />

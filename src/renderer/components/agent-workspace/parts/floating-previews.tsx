@@ -447,7 +447,7 @@ export function FloatingPreviews({
             )}
           >
             <div className="flex flex-col overflow-hidden rounded-2xl">
-              <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-shell px-2.5">
+              <div className="flex h-8 shrink-0 items-center gap-1.5 bg-shell px-2.5">
                 <ProviderIcon provider={tab.provider} className="size-3.5 shrink-0" />
                 <button
                   type="button"

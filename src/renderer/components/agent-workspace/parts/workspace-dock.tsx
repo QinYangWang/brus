@@ -300,7 +300,7 @@ function BrowserDock({ initialUrl }: { initialUrl: string }) {
           </Button>
         )}
       </form>
-      <div className="min-h-0 flex-1 border-t border-border">
+      <div className="min-h-0 flex-1">
         {url ? (
           <iframe
             ref={frameRef}
@@ -359,7 +359,7 @@ export function WorkspaceDock({
 
   return (
     <div data-slot="workspace-dock" className="flex h-full min-w-0 flex-col bg-background">
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="flex h-11 shrink-0 items-center gap-1 px-2">
         <TabStrip
           variant="pill"
           value={tab}

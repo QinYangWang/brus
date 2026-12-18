@@ -3,7 +3,6 @@
 import * as React from "react"
 
 import {
-  Columns2Icon,
   CopyIcon,
   SquarePenIcon,
   InboxIcon,
@@ -15,7 +14,6 @@ import {
   MenuContent,
   MenuItem,
   MenuSeparator,
-  MenuShortcut,
   MenuSub,
   MenuSubContent,
   MenuSubTrigger,
@@ -29,8 +27,6 @@ export type WorkspaceEntityMenuProps = {
   onRename: () => void
   onTogglePin: () => void
   onArchive?: () => void
-  onSplitRight: () => void
-  onSplitDown: () => void
   onReplaceWithNew: () => void
   onCopyTitle: () => void
   onCopyLink: () => void
@@ -45,8 +41,6 @@ export function WorkspaceEntityMenu({
   onRename,
   onTogglePin,
   onArchive,
-  onSplitRight,
-  onSplitDown,
   onReplaceWithNew,
   onCopyTitle,
   onCopyLink,
@@ -92,25 +86,10 @@ export function WorkspaceEntityMenu({
 
         <MenuSeparator />
 
-        <MenuSub>
-          <MenuSubTrigger>
-            <Columns2Icon />
-            <span>Split</span>
-          </MenuSubTrigger>
-          <MenuSubContent className="w-52">
-            <MenuItem onClick={onSplitRight}>
-              <span>Split Right</span>
-              <MenuShortcut>Ctrl+D</MenuShortcut>
-            </MenuItem>
-            <MenuItem onClick={onSplitDown}>
-              <span>Split Down</span>
-              <MenuShortcut>Ctrl+Shift+D</MenuShortcut>
-            </MenuItem>
-            <MenuItem onClick={onReplaceWithNew}>
-              <span>Replace with New</span>
-            </MenuItem>
-          </MenuSubContent>
-        </MenuSub>
+        <MenuItem onClick={onReplaceWithNew}>
+          <SquarePenIcon />
+          <span>Replace with New</span>
+        </MenuItem>
 
         <MenuSeparator />
 

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, SidebarIcon } from "lucide-react"
+import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, SidebarIcon, XIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useI18n } from "@/i18n"
 import { Button } from "@/components/ui/button"
@@ -48,7 +48,16 @@ function TabBarButton({
   )
 }
 
-function SessionTabButton({ tab, onSelect }: { tab: SessionTab; onSelect: (id: string) => void }) {
+function SessionTabButton({
+  tab,
+  onSelect,
+  onClose,
+}: {
+  tab: SessionTab
+  onSelect: (id: string) => void
+  onClose: (id: string) => void
+}) {
+  const { t } = useI18n()
   const viewportRef = React.useRef<HTMLSpanElement>(null)
   const textRef = React.useRef<HTMLSpanElement>(null)
   const [distance, setDistance] = React.useState(0)
@@ -69,30 +78,62 @@ function SessionTabButton({ tab, onSelect }: { tab: SessionTab; onSelect: (id: s
   }, [measure, tab.title])
 
   return (
-    <button
-      type="button"
+    <div
       data-slot="session-tab"
       data-active={tab.active || undefined}
-      aria-current={tab.active ? "page" : undefined}
+      role="tab"
+      aria-selected={tab.active}
+      aria-label={tab.title}
+      tabIndex={tab.active ? 0 : -1}
       title={tab.title}
       onClick={() => onSelect(tab.id)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onSelect(tab.id)
+        }
+      }}
       className={cn(
-        "relative flex h-8 max-w-48 shrink-0 items-center rounded-lg border px-2.5 text-ui transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group/session-tab relative flex h-full w-48 shrink-0 items-stretch text-ui transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         tab.active
-          ? "border-border bg-background text-foreground shadow-raised"
-          : "border-transparent text-muted-foreground hover:bg-fill-hover hover:text-foreground",
+          ? "bg-background text-foreground shadow-raised"
+          : "text-muted-foreground hover:bg-fill-hover hover:text-foreground",
       )}
     >
-      <span ref={viewportRef} className="block min-w-0 overflow-hidden whitespace-nowrap">
-        <span
-          ref={textRef}
-          className={cn("inline-block whitespace-nowrap", distance > 0 && "session-tab-scroll")}
-          style={{ "--session-tab-distance": `-${distance}px` } as React.CSSProperties}
-        >
-          {tab.title}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
+        className="flex h-full w-full min-w-0 items-center px-2.5 text-start outline-none"
+      >
+        <span ref={viewportRef} className="block min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+          <span
+            ref={textRef}
+            className={cn("inline-block whitespace-nowrap", distance > 0 && "session-tab-scroll")}
+            style={{ "--session-tab-distance": `-${distance}px` } as React.CSSProperties}
+          >
+            {tab.title}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={t("Close tab")}
+        title={t("Close tab")}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClose(tab.id)
+        }}
+        className="group/close absolute inset-y-0 end-0 flex w-7 cursor-pointer items-center justify-center bg-transparent text-muted-foreground opacity-0 pointer-events-none transition-[opacity,background-color,color] duration-150 outline-none hover:bg-background hover:text-foreground group-hover/session-tab:pointer-events-auto group-hover/session-tab:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 -start-6 w-6 bg-gradient-to-r from-transparent to-background opacity-0 transition-opacity duration-150 group-hover/close:opacity-100"
+        />
+        <XIcon className="relative size-3.5" />
+      </button>
+    </div>
   )
 }
 
@@ -101,6 +142,7 @@ export function SessionTabBar({
   onShowSidebar,
   tabs,
   onSelectTab,
+  onCloseTab,
   onNewTab,
   onBack,
   onForward,
@@ -111,6 +153,7 @@ export function SessionTabBar({
   onShowSidebar: () => void
   tabs: SessionTab[]
   onSelectTab: (id: string) => void
+  onCloseTab: (id: string) => void
   onNewTab: () => void
   onBack: () => void
   onForward: () => void
@@ -123,7 +166,7 @@ export function SessionTabBar({
     <header
       data-slot="session-tab-bar"
       className={cn(
-        "desktop-window-drag desktop-window-controls-right flex h-11 shrink-0 items-center gap-1 border-b border-border bg-shell px-1.5",
+        "desktop-window-drag desktop-window-controls-right flex h-[42px] shrink-0 items-center bg-shell px-1.5",
         !sidebarOpen && "desktop-stage-needs-mac-controls",
       )}
     >
@@ -142,14 +185,16 @@ export function SessionTabBar({
         </TabBarButton>
       </div>
 
-      <div className="scrollbar-none flex min-w-0 flex-1 items-center overflow-x-auto">
-        <div className="flex w-max items-center gap-1">
+      <div className="scrollbar-none flex h-full min-w-0 flex-1 items-stretch overflow-x-auto">
+        <div className="flex h-full w-max items-stretch">
           {tabs.map((tab) => (
-            <SessionTabButton key={tab.id} tab={tab} onSelect={onSelectTab} />
+            <SessionTabButton key={tab.id} tab={tab} onSelect={onSelectTab} onClose={onCloseTab} />
           ))}
-          <TabBarButton label={t("New chat")} onClick={onNewTab}>
-            <PlusIcon />
-          </TabBarButton>
+          <span className="flex h-full shrink-0 items-center px-1">
+            <TabBarButton label={t("New chat")} onClick={onNewTab}>
+              <PlusIcon />
+            </TabBarButton>
+          </span>
         </div>
       </div>
     </header>

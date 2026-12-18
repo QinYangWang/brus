@@ -113,7 +113,7 @@ function createWindow() {
     title: "Brus",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#151515" : "#f7f7f7",
     titleBarStyle: isMac ? "hiddenInset" : "hidden",
-    trafficLightPosition: isMac ? { x: 14, y: 14 } : undefined,
+    trafficLightPosition: isMac ? { x: 14, y: 15 } : undefined,
     titleBarOverlay: isMac ? undefined : {
       color: nativeTheme.shouldUseDarkColors ? "#151515" : "#f7f7f7",
       symbolColor: nativeTheme.shouldUseDarkColors ? "#f2f2f2" : "#242424",

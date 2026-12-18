@@ -141,8 +141,6 @@ function ThreadRowActions({
   onRename,
   onTogglePin,
   onArchive,
-  onSplitRight,
-  onSplitDown,
   onReplaceWithNew,
   onCopyTitle,
   onCopyLink,
@@ -152,8 +150,6 @@ function ThreadRowActions({
   onRename: () => void
   onTogglePin: () => void
   onArchive: () => void
-  onSplitRight: () => void
-  onSplitDown: () => void
   onReplaceWithNew: () => void
   onCopyTitle: () => void
   onCopyLink: () => void
@@ -204,8 +200,6 @@ function ThreadRowActions({
         onRename={onRename}
         onTogglePin={onTogglePin}
         onArchive={onArchive}
-        onSplitRight={onSplitRight}
-        onSplitDown={onSplitDown}
         onReplaceWithNew={onReplaceWithNew}
         onCopyTitle={onCopyTitle}
         onCopyLink={onCopyLink}
@@ -246,8 +240,6 @@ export function WorkspaceSidebar({
   onRenameThread,
   onTogglePinThread,
   onArchiveThread,
-  onSplitRight,
-  onSplitDown,
   onReplaceWithNew,
   onCopyEntity,
   onNewChat,
@@ -278,8 +270,6 @@ export function WorkspaceSidebar({
   onRenameThread: (threadId: string) => void
   onTogglePinThread: (threadId: string) => void
   onArchiveThread: (threadId: string) => void
-  onSplitRight: (threadId: string) => void
-  onSplitDown: (threadId: string) => void
   onReplaceWithNew: (threadId: string) => void
   onCopyEntity: (threadId: string, mode: "title" | "link" | "summary") => void
   onNewChat: (projectId: string | null) => void
@@ -322,8 +312,6 @@ export function WorkspaceSidebar({
       onRename={() => onRenameThread(thread.id)}
       onTogglePin={() => onTogglePinThread(thread.id)}
       onArchive={() => onArchiveThread(thread.id)}
-      onSplitRight={() => onSplitRight(thread.id)}
-      onSplitDown={() => onSplitDown(thread.id)}
       onReplaceWithNew={() => onReplaceWithNew(thread.id)}
       onCopyTitle={() => onCopyEntity(thread.id, "title")}
       onCopyLink={() => onCopyEntity(thread.id, "link")}
@@ -403,7 +391,7 @@ export function WorkspaceSidebar({
       {/* Top workspace row aligned on the exact centerline of ChatStage top bar */}
       <AppShellSidebarHeader data-slot="sidebar-top-bar">
         <div className="flex flex-col">
-        <div className="desktop-window-drag desktop-sidebar-window-row flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border pe-1.5 ps-1">
+        <div className="desktop-window-drag desktop-sidebar-window-row flex h-[42px] shrink-0 items-center justify-between gap-2 pe-1.5 ps-1">
           <div className="flex min-w-0 items-center gap-0.5">
             {onHideSidebar && sidebarOpen && (
               <Tooltip>

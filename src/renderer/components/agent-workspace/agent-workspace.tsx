@@ -124,10 +124,6 @@ export function AgentWorkspace() {
   const [draftTitle, setDraftTitle] = React.useState(t("New Chat"))
   const [editingTitle, setEditingTitle] = React.useState(false)
   const [showArchived, setShowArchived] = React.useState(false)
-  const [splitPane, setSplitPane] = React.useState<{
-    direction: "horizontal" | "vertical"
-    id: string
-  } | null>(null)
 
   const [agentTabs, setAgentTabs] = React.useState<AgentPreviewTab[]>([])
   const [focusedTabId, setFocusedTabId] = React.useState<string | null>(null)
@@ -166,7 +162,6 @@ export function AgentWorkspace() {
   const outerGroupRef = React.useRef<ResizablePanelGroupHandle>(null)
   const innerGroupRef = React.useRef<ResizablePanelGroupHandle>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
-  const splitComposerRef = React.useRef<HTMLTextAreaElement>(null)
   const assistantIdsRef = React.useRef(new Map<string, string>())
   const loadingSessionsRef = React.useRef(new Set<string>())
 
@@ -389,6 +384,28 @@ export function AgentWorkspace() {
   }, [activateTab])
   const canGoBack = tabHistoryVersion >= 0 && tabHistoryIndexRef.current > 0
   const canGoForward = tabHistoryVersion >= 0 && tabHistoryIndexRef.current < tabHistoryRef.current.length - 1
+  const handleCloseSessionTab = React.useCallback((tabId: string) => {
+    const index = openTabIds.indexOf(tabId)
+    if (index === -1) return
+    const remaining = openTabIds.filter((id) => id !== tabId)
+    let nextTabs = remaining
+    if (nextTabs.length === 0) {
+      nextTabs = [DRAFT_TAB]
+      setDraftProjectId(activeProjectId)
+      setDraftTitle(t("New Chat"))
+    }
+    setOpenTabIds(nextTabs)
+    let history = tabHistoryRef.current.filter((id) => id !== tabId)
+    if (history.length === 0) history = [DRAFT_TAB]
+    tabHistoryRef.current = history
+    if (tabHistoryIndexRef.current >= history.length) tabHistoryIndexRef.current = history.length - 1
+    setTabHistoryVersion((value) => value + 1)
+    const currentTabId = activeThreadId ?? DRAFT_TAB
+    if (currentTabId === tabId) {
+      const nextActive = nextTabs[Math.min(index, nextTabs.length - 1)] ?? DRAFT_TAB
+      activateTab(nextActive, true)
+    }
+  }, [openTabIds, activeThreadId, activeProjectId, activateTab, t])
 
   React.useEffect(() => {
     const tabId = activeThreadId ?? DRAFT_TAB
@@ -427,9 +444,6 @@ export function AgentWorkspace() {
         setDraftProjectId(fallback?.projectId ?? null)
         setEditingTitle(false)
       }
-      if (nextArchived) {
-        setSplitPane((curr) => (curr?.id === threadId ? null : curr))
-      }
     },
     [threads, activeThreadId],
   )
@@ -460,7 +474,6 @@ export function AgentWorkspace() {
         tabHistoryIndexRef.current = Math.max(0, tabHistoryRef.current.length - 1)
       }
       setTabHistoryVersion((value) => value + 1)
-      setSplitPane((current) => current?.id === threadId ? null : current)
       if (activeThreadId === threadId) setActiveThreadId(null)
     }).catch((error) => setAppError(error instanceof Error ? error.message : String(error)))
   }, [threads, activeThreadId, t])
@@ -477,24 +490,6 @@ export function AgentWorkspace() {
   const handleSelectProject = React.useCallback((projectId: string) => {
     if (projectId !== activeProjectId) startNewChat(projectId)
   }, [activeProjectId, startNewChat])
-
-  const handleSplit = React.useCallback(
-    (direction: "horizontal" | "vertical", targetThreadId?: string) => {
-      const source = threads.find((thread) => thread.id === (targetThreadId ?? activeThreadId))
-      const id = `thread:${crypto.randomUUID()}`
-      const created: WorkspaceThread = {
-        id,
-        projectId: source?.projectId ?? activeProjectId,
-        title: t("New Chat"),
-        updatedLabel: "now",
-        updatedAtLabel: "Updated just now",
-        entries: [],
-      }
-      setThreads((previous) => [created, ...previous])
-      setSplitPane({ direction, id })
-    },
-    [activeThreadId, activeProjectId, threads, t],
-  )
 
   const handleReplaceWithNew = React.useCallback(
     (targetThreadId?: string) => {
@@ -830,9 +825,6 @@ export function AgentWorkspace() {
         if (mobile) setDockSheetOpen((v) => !v)
         else if (dockOpen) setDockOpen(false)
         else handleOpenDock(dockTab)
-      } else if (e.ctrlKey && !e.metaKey && key === "d") {
-        e.preventDefault()
-        handleSplit(e.shiftKey ? "vertical" : "horizontal")
       }
     }
     window.addEventListener("keydown", onKeyDown)
@@ -850,7 +842,6 @@ export function AgentWorkspace() {
     openSettings,
     startNewChat,
     handleOpenDock,
-    handleSplit,
   ])
 
   const paletteItems = React.useMemo<CommandPaletteItem[]>(
@@ -975,8 +966,6 @@ export function AgentWorkspace() {
       }}
       onTogglePinThread={handleTogglePinThread}
       onArchiveThread={handleArchiveThread}
-      onSplitRight={(threadId) => handleSplit("horizontal", threadId)}
-      onSplitDown={(threadId) => handleSplit("vertical", threadId)}
       onReplaceWithNew={(threadId) => handleReplaceWithNew(threadId)}
       onCopyEntity={handleCopyEntity}
       onNewChat={startNewChat}
@@ -1023,7 +1012,7 @@ export function AgentWorkspace() {
     />
   )
 
-  const renderStage = (threadId: string | null, secondary = false) => {
+  const renderStage = (threadId: string | null) => {
     const thread = threadId ? threads.find((item) => item.id === threadId) ?? null : null
     const projectId = thread ? thread.projectId : draftProjectId
     const project = projects.find((item) => item.id === projectId) ?? null
@@ -1032,8 +1021,8 @@ export function AgentWorkspace() {
       : []
     return (
       <ChatStage
-        key={`${secondary ? "split" : "main"}:${threadId ?? "draft"}`}
-        onOpenMobileNav={!secondary && mobile ? () => setNavDrawerOpen(true) : undefined}
+        key={`main:${threadId ?? "draft"}`}
+        onOpenMobileNav={mobile ? () => setNavDrawerOpen(true) : undefined}
         activeProject={project}
         projects={projects}
         onSelectProject={handleSelectProject}
@@ -1043,12 +1032,10 @@ export function AgentWorkspace() {
         editingTitle={editingTitle}
         onEditingTitleChange={setEditingTitle}
         onRenameThread={handleRenameThread}
-        onRenameDraft={secondary ? (title) => threadId && handleRenameThread(threadId, title) : setDraftTitle}
+        onRenameDraft={setDraftTitle}
         onTogglePinThread={handleTogglePinThread}
         onArchiveThread={handleArchiveThread}
         onChangeProjectBranch={handleChangeProjectBranch}
-        onSplitRight={() => handleSplit("horizontal", threadId ?? undefined)}
-        onSplitDown={() => handleSplit("vertical", threadId ?? undefined)}
         onReplaceWithNew={() => handleReplaceWithNew(threadId ?? undefined)}
         skills={skills}
         mcps={mcps}
@@ -1064,7 +1051,6 @@ export function AgentWorkspace() {
         summaryRailVisible={summaryRailVisible}
         dockOpen={dockOpen}
         onToggleSummary={handleToggleSummary}
-        onCloseCard={secondary ? () => setSplitPane(null) : undefined}
         onToggleDock={() => {
           if (mobile) setDockSheetOpen((value) => !value)
           else setDockOpen((value) => !value)
@@ -1102,7 +1088,7 @@ export function AgentWorkspace() {
         onEffortChange={setEffort}
         onSubmitPrompt={(text) => handleSubmitPromptToThread(threadId, text)}
         onStop={threadId ? () => handleStopThread(threadId) : handleStopStream}
-        composerRef={secondary ? splitComposerRef : composerRef}
+        composerRef={composerRef}
       />
     )
   }
@@ -1122,7 +1108,6 @@ export function AgentWorkspace() {
     />
   )
 
-  const splitPaneNode = splitPane ? renderStage(splitPane.id, true) : null
   const cardClass = "h-full min-h-0 overflow-hidden bg-background"
 
   return (
@@ -1167,14 +1152,15 @@ export function AgentWorkspace() {
             <ResizableHandle variant="hidden" />
             <ResizablePanel id="stage-shell" minSize={50}>
               {settingsOpen ? (
-                <div className="flex h-full min-h-0 overflow-hidden bg-background">{settingsStageNode}</div>
+                <div className={`flex h-full min-h-0 overflow-hidden bg-background ${sidebarOpen ? "border-s border-border" : ""}`}>{settingsStageNode}</div>
               ) : (
-                <div className="flex h-full min-h-0 flex-col overflow-hidden bg-shell">
+                <div className={`flex h-full min-h-0 flex-col overflow-hidden bg-shell ${sidebarOpen ? "border-s border-border" : ""}`}>
                   <SessionTabBar
                     sidebarOpen={sidebarOpen}
                     onShowSidebar={() => outerGroupRef.current?.expand("sidebar")}
                     tabs={sessionTabs}
                     onSelectTab={(tabId) => activateTab(tabId, true)}
+                    onCloseTab={handleCloseSessionTab}
                     onNewTab={() => startNewChat(activeProjectId ?? projects[0]?.id ?? null)}
                     onBack={() => navigateTabHistory(-1)}
                     onForward={() => navigateTabHistory(1)}
@@ -1188,19 +1174,7 @@ export function AgentWorkspace() {
                       handleRef={innerGroupRef}
                     >
                       <ResizablePanel id="chat-stage" minSize="380px">
-                        {splitPane && splitPaneNode ? (
-                          <ResizablePanelGroup direction={splitPane.direction} className="min-h-0 flex-1 bg-background">
-                            <ResizablePanel id="primary-stage" minSize={30}>
-                              <div className={cardClass}>{stageNode}</div>
-                            </ResizablePanel>
-                            <ResizableHandle variant="hidden" />
-                            <ResizablePanel id="split-stage" defaultSize={45} minSize={25}>
-                              <div className={cardClass}>{splitPaneNode}</div>
-                            </ResizablePanel>
-                          </ResizablePanelGroup>
-                        ) : (
-                          <div className="h-full bg-background"><div className={cardClass}>{stageNode}</div></div>
-                        )}
+                        <div className="h-full bg-background"><div className={cardClass}>{stageNode}</div></div>
                       </ResizablePanel>
                       {dockOpen && <ResizableHandle />}
                       {dockOpen && (

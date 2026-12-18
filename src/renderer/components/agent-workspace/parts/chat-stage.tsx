@@ -195,8 +195,6 @@ export function ChatStage({
   onTogglePinThread,
   onArchiveThread,
   onChangeProjectBranch,
-  onSplitRight,
-  onSplitDown,
   onReplaceWithNew,
   skills,
   mcps,
@@ -254,8 +252,6 @@ export function ChatStage({
   onTogglePinThread: (threadId: string) => void
   onArchiveThread: (threadId: string) => void
   onChangeProjectBranch: (projectId: string, branch: string) => void
-  onSplitRight: () => void
-  onSplitDown: () => void
   onReplaceWithNew: () => void
   skills: SkillEntry[]
   mcps: McpEntry[]
@@ -508,7 +504,7 @@ export function ChatStage({
       {/* Top chrome bar */}
       <header
         data-slot="stage-top-bar"
-        className="flex h-11 shrink-0 items-center gap-1 border-b border-border px-2.5"
+        className="flex h-11 shrink-0 items-center gap-1 px-2.5"
       >
         {onOpenMobileNav ? (
           <ChromeIconButton label={t("Open sidebar")} shortcut="⌘B" onClick={onOpenMobileNav}>
@@ -576,8 +572,6 @@ export function ChatStage({
                 if (thread) onTogglePinThread(thread.id)
               }}
               onArchive={thread ? () => onArchiveThread(thread.id) : undefined}
-              onSplitRight={onSplitRight}
-              onSplitDown={onSplitDown}
               onReplaceWithNew={onReplaceWithNew}
               onCopyTitle={() => copyShareText(activeTitle)}
               onCopyLink={() => copyShareText(shareUrl)}
