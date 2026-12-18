@@ -3,6 +3,9 @@ allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
-  node-pty: true
   pnpm: true
   protobufjs: true
+minimumReleaseAgeExclude:
+  - "@base-ui/react@1.10.0"
+  - "@base-ui/utils@0.6.0"
+  - electron@45.8.2

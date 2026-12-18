@@ -19,21 +19,35 @@
 ## 环境要求
 
 - Node.js `>= 22.19`
-- pnpm `12.x`
+- pnpm `12.x` 或 Bun
 - 至少一个已配置凭据的 Pi 模型提供商
 
-本项目把 pnpm 作为开发依赖，因此没有全局 pnpm 时也可以运行：
+使用 Bun 安装：
 
 ```bash
-npx --yes pnpm@latest install
-npx --yes pnpm@latest dev
+bun install
 ```
 
-安装后也可以使用项目内的命令：
+或者使用 pnpm（无需全局安装）：
 
 ```bash
-./node_modules/.bin/pnpm dev
+npx --yes pnpm@12.29.0 install
 ```
+
+安装依赖后下载 Electron 二进制；该命令在已安装时会直接跳过：
+
+```bash
+node node_modules/electron/install.js
+```
+
+然后启动开发环境：
+
+```bash
+bun run dev
+# 使用 pnpm 时改为：npx --yes pnpm@12.29.0 dev
+```
+
+终端使用 `@lydell/node-pty` 提供的预编译二进制。在受支持的 Windows、macOS、Linux x64/arm64 环境中，无需为 `node-pty` 安装 Python、Visual Studio C++ 或其他原生编译工具链。
 
 ## Pi 凭据
 
@@ -65,7 +79,7 @@ PI_WORKSPACE=/absolute/path/to/project pnpm dev
 
 ```bash
 pnpm dev          # 启动 Electron + Vite 开发环境
-pnpm rebuild:native # 为当前 Electron 版本重建 node-pty
+pnpm rebuild:native # 检查并重建需要适配 Electron 的原生依赖
 pnpm typecheck    # TypeScript 严格检查
 pnpm build        # 构建 main / preload / renderer
 pnpm start        # 预览生产构建

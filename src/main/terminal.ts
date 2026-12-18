@@ -1,4 +1,4 @@
-import { spawn, type IPty } from "node-pty"
+import { spawn, type IPty } from "@lydell/node-pty"
 import { BrowserWindow } from "electron"
 import { IPC, type TerminalCreateRequest, type TerminalEvent } from "../shared/ipc"
 
