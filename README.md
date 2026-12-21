@@ -34,7 +34,7 @@ bun install
 npx --yes pnpm@12.29.0 install
 ```
 
-安装依赖后下载 Electron 二进制；该命令在已安装时会直接跳过：
+安装依赖时会自动下载 Electron 二进制；如二进制缺失，也可以手动执行该命令（已安装时会直接跳过）：
 
 ```bash
 node node_modules/electron/install.js

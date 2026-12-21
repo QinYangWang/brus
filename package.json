@@ -8,10 +8,10 @@
   "main": "out/main/index.js",
   "packageManager": "pnpm@12.29.0",
   "scripts": {
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "node node_modules/electron/install.js && electron-builder install-app-deps",
     "rebuild:native": "electron-builder install-app-deps",
-    "dev": "electron-vite dev",
-    "start": "electron-vite preview",
+    "dev": "node node_modules/electron/install.js && electron-vite dev",
+    "start": "node node_modules/electron/install.js && electron-vite preview",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
     "dist": "pnpm build && electron-builder",
