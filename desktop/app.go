@@ -26,7 +26,7 @@ type app struct {
 	connection, progress       string
 
 	c                   client.Client
-	win                 *mygo.Window
+	dispatch            func(func())
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	info                durable.Info
@@ -48,7 +48,8 @@ func RunTargets(targets []Target) error {
 	defer stop()
 	a := &app{ctx: ctx, c: targets[0].Client, host: targets[0].Name, targets: targets, inspect: true}
 	mygo.App.WhenReady(func() {
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Brus", Width: 1150, Height: 780, Content: ui.View(a.view)})
+		win := mygo.NewWindow(mygo.WindowOptions{Title: "Brus", Width: 1150, Height: 780, Content: ui.View(a.view)})
+		a.dispatch = win.Update
 		a.load("", "", nil)
 	})
 	return mygo.App.Run()
@@ -77,7 +78,7 @@ func (a *app) load(id, prompt string, action func(context.Context) error) {
 	go func() {
 		update := func(fn func()) {
 			if ctx.Err() == nil {
-				a.win.Update(func() {
+				a.dispatch(func() {
 					if epoch == a.epoch {
 						fn()
 					}
@@ -408,7 +409,7 @@ func (a *app) earlier() {
 	a.busy = true
 	go func() {
 		page, err := a.c.Snapshot(a.ctx, id, before)
-		a.win.Update(func() {
+		a.dispatch(func() {
 			if epoch != a.epoch {
 				return
 			}
