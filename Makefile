@@ -11,4 +11,9 @@ demo:
 desktop:
 	go run ./cmd/brus-desktop
 bench:
-	go test ./ai -bench=. -benchmem
+	go test ./ai ./durable -bench=. -benchmem
+
+.PHONY: cross
+cross:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/windows-amd64/ ./cmd/...
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/darwin-arm64/ ./cmd/...

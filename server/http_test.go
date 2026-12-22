@@ -71,3 +71,47 @@ func TestReconnect(t *testing.T) {
 		t.Fatal(e, snap)
 	}
 }
+
+func TestScopedAPI(t *testing.T) {
+	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}, Tools: tools.Files()}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	ctx := t.Context()
+	id, e := r.Create(ctx, durable.Session{Workspace: "one", Model: "fake"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	other, e := r.Create(ctx, durable.Session{Workspace: "two", Model: "fake"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := Grant{Token: "scoped-test-operator", Workspaces: []string{"one"}, Sessions: []string{id}}
+	s := httptest.NewServer(WithGrants(r, "owner", "guest", []Grant{g}))
+	defer s.Close()
+	c := client.Remote{URL: s.URL, Token: g.Token}
+	if list, e := c.List(ctx); e != nil || len(list) != 1 || list[0].ID != id {
+		t.Fatal(list, e)
+	}
+	if _, e = c.Snapshot(ctx, other, 0); e == nil {
+		t.Fatal("out of scope")
+	}
+	if _, e = c.Fork(ctx, id, "fork"); e == nil {
+		t.Fatal("escaped session grant")
+	}
+	if _, e = c.Submit(ctx, other, "1", "read file"); e == nil {
+		t.Fatal("unauthorized submit")
+	}
+	run, e := c.Schedule(ctx, id, durable.Submission{Key: "schedule", Prompt: "read file", Wake: time.Now().Unix() + 60})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = c.Abort(ctx, run); e != nil {
+		t.Fatal(e)
+	}
+	c.Token = "owner"
+	if _, e = c.Fork(ctx, id, "branch"); e != nil {
+		t.Fatal(e)
+	}
+}

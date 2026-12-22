@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/QinYangWang/brus/agent"
@@ -11,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func valid(s string) bool {
@@ -46,14 +49,89 @@ func Local() (*durable.Runtime, error) {
 	}
 	providers := map[string]ai.Provider{"fake": ai.Fake{}}
 	if m := os.Getenv("BRUS_MODEL"); m != "" && m != "fake" {
+		api := os.Getenv("BRUS_API")
 		endpoint := os.Getenv("BRUS_ENDPOINT")
+		key := os.Getenv("OPENAI_API_KEY")
+		defaults := map[string]string{"": "https://api.openai.com/v1/chat/completions", "chat": "https://api.openai.com/v1/chat/completions", "responses": "https://api.openai.com/v1/responses", "anthropic": "https://api.anthropic.com/v1/messages"}
+		for k, v := range map[string]string{"gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "deepseek": "https://api.deepseek.com/chat/completions", "openrouter": "https://openrouter.ai/api/v1/chat/completions", "ollama": "http://127.0.0.1:11434/v1/chat/completions"} {
+			defaults[k] = v
+			if api == k {
+				key = os.Getenv(strings.ToUpper(k) + "_API_KEY")
+			}
+		}
+		if defaults[api] == "" {
+			return nil, errors.New("unsupported BRUS_API")
+		}
 		if endpoint == "" {
-			endpoint = "https://api.openai.com/v1/chat/completions"
+			endpoint = defaults[api]
 		}
 		if !valid(endpoint) {
 			return nil, errors.New("invalid endpoint")
 		}
-		providers[m] = ai.Chat{URL: endpoint, Key: os.Getenv("OPENAI_API_KEY")}
+		if api == "anthropic" {
+			key = os.Getenv("ANTHROPIC_API_KEY")
+		}
+		var rate ai.Rate
+		if s := os.Getenv("BRUS_RATE"); s != "" {
+			if e := json.Unmarshal([]byte(s), &rate); e != nil {
+				return nil, e
+			}
+		}
+		base := ai.Chat{URL: endpoint, Key: key, Rate: rate}
+		switch api {
+		case "responses":
+			providers[m] = ai.Responses{Chat: base}
+		case "anthropic":
+			providers[m] = ai.Anthropic{Chat: base}
+		default:
+			providers[m] = base
+		}
 	}
-	return durable.Open(durable.Config{Path: path, Roots: roots, ReadOnly: os.Getenv("BRUS_READ_ONLY") == "1", Engine: agent.Engine{Providers: providers, Tools: tools.Files()}})
+	registry := tools.Files()
+	registry["delegate"] = tools.Delegate()
+	if os.Getenv("BRUS_SHELL") == "1" {
+		registry["shell"] = tools.Shell()
+	}
+	if dir := os.Getenv("BRUS_SKILLS"); dir != "" {
+		skills, e := tools.Skills(dir)
+		if e != nil {
+			return nil, e
+		}
+		for k, v := range skills {
+			registry[k] = v
+		}
+	}
+	if endpoint := os.Getenv("BRUS_MCP"); endpoint != "" {
+		if !valid(endpoint) {
+			return nil, errors.New("invalid MCP endpoint")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		remote, e := tools.MCP(ctx, endpoint)
+		if e != nil {
+			return nil, errors.New("MCP discovery failed")
+		}
+		for k, v := range remote {
+			registry[k] = v
+		}
+	}
+	workers, _ := strconv.Atoi(os.Getenv("BRUS_WORKERS"))
+	return durable.Open(durable.Config{Path: path, Workers: workers, Roots: roots, ReadOnly: os.Getenv("BRUS_READ_ONLY") == "1", Engine: agent.Engine{Providers: providers, Tools: registry}})
+}
+
+func Servers() (map[string]client.Remote, error) {
+	var raw map[string]struct{ URL, TokenEnv string }
+	out := map[string]client.Remote{}
+	if s := os.Getenv("BRUS_SERVERS"); s != "" {
+		if e := json.Unmarshal([]byte(s), &raw); e != nil {
+			return nil, e
+		}
+	}
+	for name, v := range raw {
+		if name == "" || name == "Local" || name == "Remote" || !valid(v.URL) || os.Getenv(v.TokenEnv) == "" {
+			return nil, errors.New("invalid server configuration")
+		}
+		out[name] = client.Remote{URL: strings.TrimRight(v.URL, "/"), Token: os.Getenv(v.TokenEnv)}
+	}
+	return out, nil
 }

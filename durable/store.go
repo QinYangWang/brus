@@ -39,12 +39,13 @@ type Runtime struct {
 	active   map[string]context.CancelFunc
 	writes   sync.Mutex
 	wake     chan struct{}
+	gate     chan struct{}
 }
 type Info struct {
 	Workspaces, Models []string
 	ReadOnly           bool
 }
-type Session struct{ ID, Workspace, Title, Model, Run, Status string }
+type Session struct{ ID, Workspace, Title, Model, Run, Status, Parent, Effort, Mode string }
 type Entry struct {
 	ID      int64
 	Message ai.Message
@@ -52,6 +53,9 @@ type Entry struct {
 	Stop    string
 }
 type Snapshot struct {
+	Tasks                        []Task
+	Change                       *Change
+	Usage                        ai.Usage
 	Session                      Session
 	Sequence                     int64
 	Entries                      []Entry
@@ -73,7 +77,7 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if cfg.Path == "" || len(cfg.Roots) == 0 {
 		return nil, errors.New("database and workspace required")
 	}
-	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
+	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64)}
 	x.ctx, x.stop = context.WithCancel(context.Background())
 	defer func() {
 		if err != nil {
@@ -123,7 +127,7 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if err = x.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return nil, err
 	}
-	if v > 1 {
+	if v > 2 {
 		return nil, errors.New("newer database version")
 	}
 	x.cfg.Roots = map[string]string{}
@@ -181,6 +185,9 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = x.verify(); err != nil {
+		return nil, err
+	}
 	for range cfg.Workers {
 		x.wg.Add(1)
 		go x.worker()
@@ -199,6 +206,12 @@ func (r *Runtime) Close() error {
 	return nil
 }
 func (r *Runtime) tx(ctx context.Context, fn func(*sql.Tx) error) error {
+	select {
+	case r.gate <- struct{}{}:
+		defer func() { <-r.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	t, e := r.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -223,6 +236,18 @@ func (j job) entry(t *sql.Tx, m ai.Message, tokens int, stop string) error {
 	b, e := json.Marshal(m)
 	if e != nil {
 		return e
+	}
+	if m.Role == "tool" && len(b) > 8192 {
+		res, err := t.Exec("INSERT INTO entry(session,run,body,tokens,stop) VALUES(?,?,?,?,?)", j.Session, j.Run, "{}", tokens, stop)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		_, err = t.Exec("INSERT INTO large_output VALUES(?,?)", id, string(b))
+		return err
 	}
 	_, e = t.Exec("INSERT INTO entry(session,run,body,tokens,stop) VALUES(?,?,?,?,?)", j.Session, j.Run, string(b), tokens, stop)
 	return e
@@ -252,51 +277,19 @@ func (r *Runtime) Create(ctx context.Context, s Session) (string, error) {
 	}
 	j := job{Session: rand.Text()}
 	return j.Session, r.tx(ctx, func(t *sql.Tx) error {
-		if _, e := t.Exec("INSERT INTO session(id,workspace,title,model) VALUES(?,?,?,?)", j.Session, s.Workspace, s.Title, s.Model); e != nil {
-			return e
+		if s.Parent != "" || s.Mode != "" && s.Mode != "ask" && s.Mode != "read" && s.Mode != "write" {
+			return errors.New("invalid profile")
 		}
-		return j.event(t, "session.created", s.Title)
+		switch s.Effort {
+		case "", "low", "medium", "high":
+		default:
+			return errors.New("invalid effort")
+		}
+		return createSession(t, j.Session, s)
 	})
-}
-func (r *Runtime) Submit(ctx context.Context, id, key, prompt string) (string, error) {
-	if key == "" || strings.TrimSpace(prompt) == "" || len(prompt) > 128<<10 {
-		return "", errors.New("key and prompt required (128 KiB max)")
-	}
-	j := job{Session: id, Run: rand.Text()}
-	err := r.tx(ctx, func(t *sql.Tx) error {
-		var prev, input string
-		e := t.QueryRow("SELECT id,prompt FROM run WHERE session=? AND key=?", id, key).Scan(&prev, &input)
-		if e == nil {
-			if input != prompt {
-				return errors.New("key reused with different prompt")
-			}
-			j.Run = prev
-			return nil
-		}
-		if e != sql.ErrNoRows {
-			return e
-		}
-		if _, e = t.Exec("INSERT INTO run(id,session,key,prompt,status) VALUES(?,?,?,?,'running')", j.Run, id, key, prompt); e != nil {
-			return errors.New("invalid session or run already active")
-		}
-		if e = j.entry(t, ai.Message{Role: "user", Content: prompt}, 0, ""); e != nil {
-			return e
-		}
-		if e = j.event(t, "submission.accepted", prompt); e != nil {
-			return e
-		}
-		if e = j.event(t, "run.started", ""); e != nil {
-			return e
-		}
-		return j.queue(t, "model", "", agent.Safe)
-	})
-	if err == nil {
-		r.notify()
-	}
-	return j.Run, err
 }
 
-const sessions = "SELECT s.id,s.workspace,s.title,s.model,coalesce(r.id,''),coalesce(r.status,'idle') FROM session s LEFT JOIN run r ON r.rowid=(SELECT max(rowid) FROM run WHERE session=s.id)"
+const sessions = "SELECT s.id,s.workspace,s.title,s.model,coalesce(r.id,''),coalesce(r.status,'idle'),coalesce(p.parent,''),coalesce(p.effort,''),coalesce(p.mode,'') FROM session s LEFT JOIN profile p ON p.session=s.id LEFT JOIN run r ON r.rowid=(SELECT max(rowid) FROM run WHERE session=s.id)"
 
 func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	rows, e := r.db.QueryContext(ctx, sessions+" ORDER BY s.rowid DESC")
@@ -306,7 +299,7 @@ func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	defer rows.Close()
 	for rows.Next() {
 		var s Session
-		if e = rows.Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status); e != nil {
+		if e = rows.Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
 			return nil, e
 		}
 		out = append(out, s)
@@ -314,7 +307,7 @@ func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	return out, rows.Err()
 }
 func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []Entry, err error) {
-	q := "SELECT e.id,body,tokens,stop FROM entry e JOIN run r ON r.id=e.run WHERE e.session=? AND (?=0 OR e.id<?)"
+	q := "SELECT e.id,coalesce(l.body,e.body),tokens,stop FROM entry e LEFT JOIN large_output l ON l.entry=e.id JOIN run r ON r.id=e.run WHERE e.session=? AND (?=0 OR e.id<?)"
 	if model {
 		q += " AND r.status IN ('completed','running')"
 	}
@@ -342,7 +335,7 @@ func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []E
 func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snapshot, err error) {
 	err = r.tx(ctx, func(t *sql.Tx) error {
 		s := &v.Session
-		if e := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status); e != nil {
+		if e := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
 			return e
 		}
 		if e := t.QueryRow("SELECT coalesce(max(seq),0) FROM event WHERE session=?", id).Scan(&v.Sequence); e != nil {
@@ -359,6 +352,9 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 			}
 		}
 		var e error
+		if e = v.details(t); e != nil {
+			return e
+		}
 		v.Entries, e = history(t, id, before, 100, false)
 		return e
 	})

@@ -16,19 +16,43 @@ import (
 // Chat uses the full Chat Completions endpoint. Retry only before accepting a stream.
 type Chat struct {
 	URL, Key string
+	Rate     Rate
 	Client   *http.Client
 }
 
 func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
 	var zero Result
+	wire := make([]object, 0, len(q.Messages))
+	for _, m := range q.Messages {
+		v := object{"role": m.Role, "content": m.Content}
+		if len(m.Images) > 0 {
+			parts := []object{{"type": "text", "text": m.Content}}
+			for _, im := range m.Images {
+				parts = append(parts, object{"type": "image_url", "image_url": object{"url": im.URL()}})
+			}
+			v["content"] = parts
+		}
+		if len(m.Calls) > 0 {
+			v["tool_calls"] = m.Calls
+		}
+		if m.CallID != "" {
+			v["tool_call_id"] = m.CallID
+		}
+		wire = append(wire, v)
+	}
 	body, err := json.Marshal(struct {
+		Messages []object `json:"messages"`
 		Request
 		Stream  bool            `json:"stream"`
 		Options map[string]bool `json:"stream_options"`
-	}{q, true, map[string]bool{"include_usage": true}})
+	}{wire, q, true, map[string]bool{"include_usage": true}})
 	if err != nil {
 		return zero, err
 	}
+	return p.post(ctx, body, false, func(src io.Reader) (Result, error) { return parse(src, emit) })
+}
+func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io.Reader) (Result, error)) (Result, error) {
+	var zero Result
 	c := p.Client
 	if c == nil {
 		c = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -39,7 +63,10 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 			return zero, errors.New("invalid model URL")
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if p.Key != "" {
+		if claude {
+			req.Header.Set("x-api-key", p.Key)
+			req.Header.Set("anthropic-version", "2023-06-01")
+		} else if p.Key != "" {
 			req.Header.Set("Authorization", "Bearer "+p.Key)
 		}
 		res, err := c.Do(req)
@@ -51,7 +78,9 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 		}
 		if res.StatusCode == 200 {
 			defer res.Body.Close()
-			return parse(res.Body, emit)
+			r, e := decode(res.Body)
+			r.Usage.CostUSD = (float64(r.Usage.Input)*p.Rate.Input + float64(r.Usage.Output)*p.Rate.Output) / 1e6
+			return r, e
 		}
 		res.Body.Close()
 		if attempt >= 2 || (res.StatusCode != 429 && res.StatusCode < 500) {
@@ -91,7 +120,9 @@ func parse(src io.Reader, emit Emit) (Result, error) {
 		var chunk struct {
 			Error any
 			Usage struct {
-				Total int `json:"total_tokens"`
+				Input  int `json:"prompt_tokens"`
+				Output int `json:"completion_tokens"`
+				Total  int `json:"total_tokens"`
 			}
 			Choices []struct {
 				Finish string `json:"finish_reason"`
@@ -109,6 +140,8 @@ func parse(src io.Reader, emit Emit) (Result, error) {
 		}
 		if chunk.Usage.Total > 0 {
 			r.Tokens = chunk.Usage.Total
+			r.Usage.Input = chunk.Usage.Input
+			r.Usage.Output = chunk.Usage.Output
 		}
 		for _, v := range chunk.Choices {
 			if v.Finish != "" {

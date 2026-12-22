@@ -1,0 +1,256 @@
+package ai
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+)
+
+type Image struct{ MediaType, Base64 string }
+type Usage struct {
+	Input, Output int
+	CostUSD       float64
+}
+type Rate struct{ Input, Output float64 } // USD per million tokens
+type object = map[string]any
+type Responses struct{ Chat }
+type Anthropic struct{ Chat }
+
+func (p Responses) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
+	return p.Chat.generate(ctx, q, emit, false)
+}
+func (p Anthropic) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
+	return p.Chat.generate(ctx, q, emit, true)
+}
+func (p Chat) generate(ctx context.Context, q Request, emit Emit, claude bool) (Result, error) {
+	body := object{"model": q.Model, "stream": true}
+	var tools, items []object
+	var system []string
+	for _, t := range q.Tools {
+		f := t.Function
+		o := object{"name": f.Name, "description": f.Description}
+		if claude {
+			o["input_schema"] = f.Parameters
+		} else {
+			o["type"] = "function"
+			o["parameters"] = f.Parameters
+			o["strict"] = false
+		}
+		tools = append(tools, o)
+	}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
+	for _, m := range q.Messages {
+		if m.Role == "system" {
+			system = append(system, m.Content)
+			continue
+		}
+		if m.Role == "tool" {
+			if claude {
+				items = append(items, object{"role": "user", "content": []object{{"type": "tool_result", "tool_use_id": m.CallID, "content": m.Content}}})
+			} else {
+				items = append(items, object{"type": "function_call_output", "call_id": m.CallID, "output": m.Content})
+			}
+			continue
+		}
+		var parts []object
+		if m.Content != "" {
+			kind := "text"
+			if !claude {
+				kind = "input_text"
+				if m.Role == "assistant" {
+					kind = "output_text"
+				}
+			}
+			parts = append(parts, object{"type": kind, "text": m.Content})
+		}
+		for _, im := range m.Images {
+			if claude {
+				parts = append(parts, object{"type": "image", "source": object{"type": "base64", "media_type": im.MediaType, "data": im.Base64}})
+			} else {
+				parts = append(parts, object{"type": "input_image", "image_url": im.URL()})
+			}
+		}
+		if !claude && len(parts) > 0 {
+			items = append(items, object{"role": m.Role, "content": parts})
+		}
+		for _, call := range m.Calls {
+			if claude {
+				parts = append(parts, object{"type": "tool_use", "id": call.ID, "name": call.Function.Name, "input": json.RawMessage(call.Function.Arguments)})
+			} else {
+				items = append(items, object{"type": "function_call", "name": call.Function.Name, "call_id": call.ID, "arguments": call.Function.Arguments})
+			}
+		}
+		if claude {
+			items = append(items, object{"role": m.Role, "content": parts})
+		}
+	}
+	if claude {
+		body["messages"] = items
+		body["max_tokens"] = 8192
+		if len(system) > 0 {
+			body["system"] = strings.Join(system, "\n")
+		}
+	} else {
+		body["store"] = false
+		body["input"] = items
+		if len(system) > 0 {
+			body["instructions"] = strings.Join(system, "\n")
+		}
+		if q.Effort != "" {
+			body["reasoning"] = object{"effort": q.Effort, "summary": "auto"}
+		}
+	}
+	b, e := json.Marshal(body)
+	if e != nil {
+		return Result{}, e
+	}
+	return p.post(ctx, b, claude, func(src io.Reader) (Result, error) { return decodeEvents(src, emit, q.Progress, claude) })
+}
+func (i Image) URL() string { return "data:" + i.MediaType + ";base64," + i.Base64 }
+
+type counts struct {
+	Input  int `json:"input_tokens"`
+	Output int `json:"output_tokens"`
+}
+type item struct {
+	Type, ID, Name, Arguments string
+	CallID                    string `json:"call_id"`
+	Input                     json.RawMessage
+}
+
+func decodeEvents(src io.Reader, emit Emit, progress Emit, claude bool) (Result, error) {
+	var r Result
+	r.Message.Role = "assistant"
+	scan := bufio.NewScanner(io.LimitReader(src, 32<<20))
+	scan.Buffer(nil, 4<<20)
+	var text, arguments strings.Builder
+	var block item
+	bad := errors.New("invalid or incomplete provider event")
+	add := func(id, name, args string) error {
+		if id == "" || name == "" || len(args) > 128<<10 || !json.Valid([]byte(args)) || len(r.Message.Calls) >= 32 {
+			return bad
+		}
+		r.Message.Calls = append(r.Message.Calls, Call{id, "function", Function{name, args}})
+		return nil
+	}
+	for scan.Scan() {
+		d, ok := strings.CutPrefix(scan.Text(), "data:")
+		if !ok {
+			continue
+		}
+		var ev struct {
+			Type     string
+			Delta    json.RawMessage
+			Item     item
+			Block    item `json:"content_block"`
+			Usage    counts
+			Message  struct{ Usage counts }
+			Response struct {
+				Usage  counts
+				Status string
+				Output []item
+			}
+		}
+		if json.Unmarshal([]byte(d), &ev) != nil {
+			return r, bad
+		}
+		var chunk string
+		switch ev.Type {
+		case "error", "response.failed", "response.incomplete":
+			return r, bad
+		case "response.output_text.delta":
+			if json.Unmarshal(ev.Delta, &chunk) != nil {
+				return r, bad
+			}
+		case "response.reasoning_summary_text.delta":
+			var s string
+			if json.Unmarshal(ev.Delta, &s) == nil && progress != nil {
+				if e := progress(s); e != nil {
+					return r, e
+				}
+			}
+		case "response.completed":
+			if claude || ev.Response.Status != "completed" {
+				return r, bad
+			}
+			for _, it := range ev.Response.Output {
+				if it.Type == "function_call" {
+					if e := add(it.CallID, it.Name, it.Arguments); e != nil {
+						return r, e
+					}
+				}
+			}
+			r.Usage.Input = ev.Response.Usage.Input
+			r.Usage.Output = ev.Response.Usage.Output
+			r.Stop = "stop"
+			if len(r.Message.Calls) > 0 {
+				r.Stop = "tool_calls"
+			}
+		case "message_start":
+			r.Usage.Input = ev.Message.Usage.Input
+		case "content_block_start":
+			block = ev.Block
+			arguments.Reset()
+		case "content_block_delta", "message_delta":
+			var delta struct {
+				Type, Text string
+				Partial    string `json:"partial_json"`
+				Stop       string `json:"stop_reason"`
+			}
+			if json.Unmarshal(ev.Delta, &delta) != nil {
+				return r, bad
+			}
+			switch delta.Type {
+			case "text_delta":
+				chunk = delta.Text
+			case "input_json_delta":
+				arguments.WriteString(delta.Partial)
+			}
+			if ev.Type == "message_delta" {
+				r.Usage.Output = ev.Usage.Output
+				switch delta.Stop {
+				case "end_turn", "stop_sequence":
+					r.Stop = "stop"
+				case "tool_use":
+					r.Stop = "tool_calls"
+				default:
+					return r, bad
+				}
+			}
+		case "content_block_stop":
+			if block.Type == "tool_use" {
+				args := arguments.String()
+				if args == "" {
+					args = string(block.Input)
+				}
+				if e := add(block.ID, block.Name, args); e != nil {
+					return r, e
+				}
+			}
+			block = item{}
+		}
+		if chunk != "" {
+			text.WriteString(chunk)
+			if e := emit(chunk); e != nil {
+				return r, e
+			}
+		}
+		if ev.Type == "response.completed" || claude && ev.Type == "message_stop" {
+			if r.Stop == "" {
+				return r, bad
+			}
+			r.Message.Content = text.String()
+			r.Tokens = r.Usage.Input + r.Usage.Output
+			return r, nil
+		}
+	}
+	if scan.Err() != nil {
+		return r, scan.Err()
+	}
+	return r, io.ErrUnexpectedEOF
+}

@@ -42,6 +42,13 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(c.Create(r.Context(), v))
 		}
 	})
+	mux.HandleFunc("GET /v1/sessions/{id}", func(w W, r R) { snap, e := c.Snapshot(r.Context(), r.PathValue("id"), 0); reply(w)(snap.Session, e) })
+	mux.HandleFunc("POST /v1/sessions/{id}/fork", func(w W, r R) {
+		var title string
+		if read(w, r, &title) {
+			reply(w)(c.Fork(r.Context(), r.PathValue("id"), title))
+		}
+	})
 	mux.HandleFunc("GET /v1/sessions/{id}/snapshot", func(w W, r R) {
 		b, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		reply(w)(c.Snapshot(r.Context(), r.PathValue("id"), b))
@@ -49,7 +56,7 @@ func Handler(c client.Client, token, observer string) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/submissions", func(w W, r R) {
 		var v client.Submission
 		if read(w, r, &v) {
-			reply(w)(c.Submit(r.Context(), r.PathValue("id"), v.Key, v.Prompt))
+			reply(w)(c.Schedule(r.Context(), r.PathValue("id"), v))
 		}
 	})
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", func(w W, r R) { reply(w)(true, c.Abort(r.Context(), r.PathValue("id"))) })

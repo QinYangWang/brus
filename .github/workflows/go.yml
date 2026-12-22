@@ -11,3 +11,14 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test race build
+      - name: Native desktop smoke test
+        run: BRUS_DB="$RUNNER_TEMP/smoke.db" LIBGL_ALWAYS_SOFTWARE=1 timeout 30s xvfb-run -a bin/brus-desktop -smoke
+      - name: Replay and recover using a real database
+        run: |
+          export BRUS_DB="$RUNNER_TEMP/cli.db"
+          bin/brus chat delegate read go.mod | grep 'module github.com/QinYangWang/brus'
+          bin/brus list | grep completed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brus-linux-amd64
+          path: bin/

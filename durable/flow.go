@@ -1,0 +1,319 @@
+package durable
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/QinYangWang/brus/agent"
+	"github.com/QinYangWang/brus/ai"
+	"strings"
+	"time"
+)
+
+type Document struct {
+	Namespace, Key, Value string
+	Version               int
+}
+
+func (r *Runtime) Get(ctx context.Context, namespace, key string) (d Document, e error) {
+	d.Namespace = namespace
+	d.Key = key
+	e = r.db.QueryRowContext(ctx, "SELECT version,value FROM document WHERE namespace=? AND key=?", namespace, key).Scan(&d.Version, &d.Value)
+	return
+}
+
+// Put uses optimistic concurrency. Version zero creates a new document.
+func (r *Runtime) Put(ctx context.Context, d Document) (int, error) {
+	if d.Namespace == "" || d.Key == "" || d.Version < 0 {
+		return 0, errors.New("invalid document")
+	}
+	e := r.tx(ctx, func(t *sql.Tx) error {
+		if d.Version == 0 {
+			_, e := t.Exec("INSERT INTO document VALUES(?,?,1,?)", d.Namespace, d.Key, d.Value)
+			return e
+		}
+		res, e := t.Exec("UPDATE document SET value=?,version=version+1 WHERE namespace=? AND key=? AND version=?", d.Value, d.Namespace, d.Key, d.Version)
+		if e != nil {
+			return e
+		}
+		n, e := res.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n != 1 {
+			return errors.New("document conflict")
+		}
+		return nil
+	})
+	if e != nil {
+		return 0, e
+	}
+	return d.Version + 1, nil
+}
+
+type Task struct {
+	ID, Kind, State, Policy, Child, Path string
+	Attempt                              int
+	Wake                                 int64
+}
+type Change struct {
+	Task, Path, Original, Proposed string
+	Existed                        bool
+}
+type Submission struct {
+	Key, Prompt string
+	Wake        int64
+	Steer       bool
+}
+
+func (r *Runtime) Submit(ctx context.Context, id, key, prompt string) (string, error) {
+	return r.Schedule(ctx, id, Submission{Key: key, Prompt: prompt})
+}
+func (r *Runtime) Schedule(ctx context.Context, id string, v Submission) (string, error) {
+	if v.Key == "" || len(v.Key) > 256 || strings.TrimSpace(v.Prompt) == "" || len(v.Prompt) > 128<<10 {
+		return "", errors.New("invalid key or prompt")
+	}
+	j := job{Run: rand.Text(), Session: id}
+	e := r.tx(ctx, func(t *sql.Tx) error {
+		var prev, prompt string
+		err := t.QueryRow("SELECT id,prompt FROM run WHERE session=? AND key=? UNION ALL SELECT id,prompt FROM inbox WHERE session=? AND key=? UNION ALL SELECT run,prompt FROM steering WHERE session=? AND key=?", id, v.Key, id, v.Key, id, v.Key).Scan(&prev, &prompt)
+		if err == nil {
+			if prompt != v.Prompt {
+				return errors.New("key reused with different prompt")
+			}
+			j.Run = prev
+			return nil
+		}
+		if err != sql.ErrNoRows {
+			return err
+		}
+		var active, n int
+		if err = t.QueryRow("SELECT count(*) FROM run WHERE session=? AND finished IS NULL", id).Scan(&active); err != nil {
+			return err
+		}
+		if err = t.QueryRow("SELECT count(*) FROM inbox WHERE session=?", id).Scan(&n); err != nil {
+			return err
+		}
+		if n >= 128 {
+			return errors.New("session queue full")
+		}
+		if active > 0 && v.Steer && v.Wake <= time.Now().Unix() {
+			if err = t.QueryRow("SELECT id FROM run WHERE session=? AND finished IS NULL", id).Scan(&j.Run); err != nil {
+				return err
+			}
+			var pending int
+			if err = t.QueryRow("SELECT count(*) FROM steering WHERE run=? AND consumed=0", j.Run).Scan(&pending); err != nil {
+				return err
+			}
+			if pending >= 32 {
+				return errors.New("steering queue full")
+			}
+			if _, err = t.Exec("INSERT INTO steering(session,key,run,prompt) VALUES(?,?,?,?)", id, v.Key, j.Run, v.Prompt); err != nil {
+				return err
+			}
+			return j.event(t, "submission.steered", v.Prompt)
+		}
+		if err = j.event(t, "submission.accepted", v.Prompt); err != nil {
+			return err
+		}
+		if active == 0 && v.Wake <= time.Now().Unix() && n == 0 {
+			return j.begin(t, v.Key, v.Prompt)
+		}
+		if _, err = t.Exec("INSERT INTO inbox VALUES(?,?,?,?,?,?)", j.Run, id, v.Key, v.Prompt, v.Wake, v.Steer); err != nil {
+			return err
+		}
+		return j.event(t, "submission.queued", v.Prompt)
+	})
+	if e == nil {
+		r.notify()
+	}
+	return j.Run, e
+}
+func (j job) begin(t *sql.Tx, key, prompt string) error {
+	if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status) VALUES(?,?,?,?,'running')", j.Run, j.Session, key, prompt); e != nil {
+		return e
+	}
+	if e := j.entry(t, ai.Message{Role: "user", Content: prompt}, 0, ""); e != nil {
+		return e
+	}
+	if e := j.event(t, "run.started", ""); e != nil {
+		return e
+	}
+	return j.queue(t, "model", "", agent.Safe)
+}
+func promote(t *sql.Tx) error {
+	var j job
+	var key, prompt string
+	e := t.QueryRow("SELECT id,session,key,prompt FROM inbox i WHERE wake<=unixepoch() AND NOT EXISTS(SELECT 1 FROM run r WHERE r.session=i.session AND finished IS NULL) ORDER BY steer DESC,rowid LIMIT 1").Scan(&j.Run, &j.Session, &key, &prompt)
+	if e == sql.ErrNoRows {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if _, e = t.Exec("DELETE FROM inbox WHERE id=?", j.Run); e != nil {
+		return e
+	}
+	return j.begin(t, key, prompt)
+}
+func createSession(t *sql.Tx, id string, s Session) error {
+	if _, e := t.Exec("INSERT INTO session(id,workspace,title,model) VALUES(?,?,?,?)", id, s.Workspace, s.Title, s.Model); e != nil {
+		return e
+	}
+	if _, e := t.Exec("INSERT INTO profile VALUES(?,?,?,?)", id, s.Parent, s.Effort, s.Mode); e != nil {
+		return e
+	}
+	return (job{Session: id}).event(t, "session.created", s.Title)
+}
+func (r *Runtime) Fork(ctx context.Context, id, title string) (string, error) {
+	j := job{Session: rand.Text(), Run: rand.Text()}
+	e := r.tx(ctx, func(t *sql.Tx) error {
+		var s Session
+		if e := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
+			return e
+		}
+		s.Parent = id
+		if s.Mode == "write" {
+			s.Mode = "ask"
+		}
+		s.Title = title
+		if e := createSession(t, j.Session, s); e != nil {
+			return e
+		}
+		if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status,finished) VALUES(?,?,'fork','','completed',unixepoch())", j.Run, j.Session); e != nil {
+			return e
+		}
+		if _, e := t.Exec("INSERT INTO entry(session,run,body,tokens,stop) SELECT ?,?,coalesce(l.body,e.body),e.tokens,e.stop FROM entry e JOIN run r ON r.id=e.run LEFT JOIN large_output l ON l.entry=e.id WHERE e.session=? AND r.status='completed' ORDER BY e.id", j.Session, j.Run, id); e != nil {
+			return e
+		}
+		return j.event(t, "session.forked", id)
+	})
+	return j.Session, e
+}
+func (s *step) delegate(t *sql.Tx, c ai.Call) error {
+	var a struct{ Prompt string }
+	if json.Unmarshal([]byte(c.Function.Arguments), &a) != nil || strings.TrimSpace(a.Prompt) == "" || len(a.Prompt) > 128<<10 {
+		return s.finish(t, "failed", "invalid child prompt")
+	}
+	var nested int
+	if e := t.QueryRow("SELECT count(*) FROM child WHERE session=?", s.Session).Scan(&nested); e != nil {
+		return e
+	}
+	if nested > 0 {
+		return s.finish(t, "failed", "child depth limit")
+	}
+	j := job{Session: rand.Text(), Run: rand.Text()}
+	if e := createSession(t, j.Session, Session{Workspace: s.workspace, Title: "Child · " + string([]rune(a.Prompt)[:min(30, len([]rune(a.Prompt)))]), Parent: s.Session, Model: s.model, Mode: "read"}); e != nil {
+		return e
+	}
+	if _, e := t.Exec("INSERT INTO child VALUES(?,?)", s.ID, j.Session); e != nil {
+		return e
+	}
+	if e := j.begin(t, j.Run, a.Prompt); e != nil {
+		return e
+	}
+	if e := s.event(t, "tool.started", s.input); e != nil {
+		return e
+	}
+	return s.pause(t, "children", "child.started", j.Session)
+}
+func (j job) resumeParent(t *sql.Tx, state string) error {
+	var p job
+	var raw string
+	e := t.QueryRow("SELECT t.id,t.run,r.session,t.input FROM child c JOIN task t ON c.task=t.id JOIN run r ON r.id=t.run WHERE c.session=? AND t.state='children'", j.Session).Scan(&p.ID, &p.Run, &p.Session, &raw)
+	if e == sql.ErrNoRows {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var call ai.Call
+	if e = json.Unmarshal([]byte(raw), &call); e != nil {
+		return e
+	}
+	out := "child " + state
+	if state == "completed" {
+		if e = t.QueryRow("SELECT json_extract(body,'$.content') FROM entry WHERE run=? ORDER BY id DESC LIMIT 1", j.Run).Scan(&out); e != nil {
+			return e
+		}
+	}
+	if len(out) > 65536 {
+		out = out[:65536]
+	}
+	if e = p.entry(t, ai.Message{Role: "tool", CallID: call.ID, Content: out}, 0, ""); e != nil {
+		return e
+	}
+	if _, e = t.Exec("UPDATE task SET state='done' WHERE id=?", p.ID); e != nil {
+		return e
+	}
+	if _, e = t.Exec("UPDATE run SET status='running' WHERE id=?", p.Run); e != nil {
+		return e
+	}
+	if e = p.event(t, "task.completed", "tool"); e != nil {
+		return e
+	}
+	if e = p.event(t, "child.completed", j.Session); e != nil {
+		return e
+	}
+	return p.event(t, "tool.completed", out)
+}
+func (v *Snapshot) details(t *sql.Tx) error {
+	rows, e := t.Query(`SELECT t.id,t.kind,t.state,t.policy,t.attempt,coalesce(c.session,''),coalesce(k.path,''),coalesce(y.wake,0) FROM task t LEFT JOIN child c ON c.task=t.id LEFT JOIN checkpoint k ON k.task=t.id LEFT JOIN retry y ON y.task=t.id WHERE t.run=? UNION ALL SELECT id,'submission',CASE WHEN wake>unixepoch() THEN 'sleeping' ELSE 'pending' END,'safe',0,'','',wake FROM inbox WHERE session=?`, v.Session.Run, v.Session.ID)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a Task
+		if e = rows.Scan(&a.ID, &a.Kind, &a.State, &a.Policy, &a.Attempt, &a.Child, &a.Path, &a.Wake); e != nil {
+			return e
+		}
+		v.Tasks = append(v.Tasks, a)
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if e = t.QueryRow("SELECT coalesce(sum(a.input),0),coalesce(sum(a.output),0),coalesce(sum(a.cost),0) FROM accounting a JOIN task t ON t.id=a.task WHERE t.run=?", v.Session.Run).Scan(&v.Usage.Input, &v.Usage.Output, &v.Usage.CostUSD); e != nil {
+		return e
+	}
+	var d Change
+	e = t.QueryRow("SELECT k.task,k.path,k.original,k.proposed,k.existed FROM checkpoint k JOIN task t ON t.id=k.task WHERE t.run=? ORDER BY t.rowid DESC LIMIT 1", v.Session.Run).Scan(&d.Task, &d.Path, &d.Original, &d.Proposed, &d.Existed)
+	if e == sql.ErrNoRows {
+		return nil
+	}
+	if e == nil {
+		v.Change = &d
+	}
+	return e
+}
+
+// Insert steering only at a model boundary, after all outstanding tool results.
+func (s step) steer(t *sql.Tx) error {
+	rows, e := t.Query("SELECT prompt FROM steering WHERE run=? AND consumed=0 ORDER BY rowid", s.Run)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	var messages []string
+	for rows.Next() {
+		var p string
+		if e = rows.Scan(&p); e != nil {
+			return e
+		}
+		messages = append(messages, p)
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	for _, p := range messages {
+		if e = s.entry(t, ai.Message{Role: "user", Content: p}, 0, ""); e != nil {
+			return e
+		}
+	}
+	if len(messages) > 0 {
+		_, e = t.Exec("UPDATE steering SET consumed=1 WHERE run=?", s.Run)
+	}
+	return e
+}

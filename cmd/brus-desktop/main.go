@@ -1,23 +1,46 @@
 package main
 
 import (
-	"github.com/QinYangWang/brus/desktop"
-	"github.com/QinYangWang/brus/internal/config"
+	"flag"
 	"log"
 	"os"
+	"sort"
+	"time"
+
+	"github.com/QinYangWang/brus/desktop"
+	"github.com/QinYangWang/brus/internal/config"
+	"github.com/egoist/mygo"
 )
 
 func main() {
+	smoke := flag.Bool("smoke", false, "open a native desktop window briefly and exit")
+	flag.Parse()
+	if e := run(*smoke); e != nil {
+		log.Fatal(e)
+	}
+}
+func run(smoke bool) error {
 	c, close, e := config.Open()
 	if e != nil {
-		log.Fatal(e)
+		return e
 	}
 	defer close()
 	host := "Local"
 	if os.Getenv("BRUS_URL") != "" {
 		host = "Remote"
 	}
-	if e = desktop.Run(c, host); e != nil {
-		log.Print(e)
+	targets := []desktop.Target{{Name: host, Client: c}}
+	servers, err := config.Servers()
+	if err != nil {
+		return err
 	}
+	for name, remote := range servers {
+		targets = append(targets, desktop.Target{Name: name, Client: remote})
+	}
+	rest := targets[1:]
+	sort.Slice(rest, func(i, j int) bool { return rest[i].Name < rest[j].Name })
+	if smoke {
+		mygo.App.WhenReady(func() { time.AfterFunc(2*time.Second, mygo.App.Quit) })
+	}
+	return desktop.RunTargets(targets)
 }

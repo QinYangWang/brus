@@ -9,4 +9,16 @@ CREATE TABLE IF NOT EXISTS entry(id INTEGER PRIMARY KEY, session TEXT REFERENCES
 CREATE INDEX IF NOT EXISTS history ON entry(session,id);
 CREATE TABLE IF NOT EXISTS event(seq INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT, task TEXT, kind TEXT, data TEXT, created INTEGER DEFAULT(unixepoch()));
 CREATE INDEX IF NOT EXISTS cursor ON event(session,seq);
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS profile(session TEXT PRIMARY KEY REFERENCES session,parent TEXT,effort TEXT,mode TEXT);
+CREATE TABLE IF NOT EXISTS document(namespace TEXT,key TEXT,version INTEGER,value TEXT,PRIMARY KEY(namespace,key));
+CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,session TEXT REFERENCES session,key TEXT,prompt TEXT,wake INTEGER,steer INTEGER,UNIQUE(session,key));
+CREATE INDEX IF NOT EXISTS due ON inbox(wake);
+CREATE TABLE IF NOT EXISTS child(task TEXT PRIMARY KEY REFERENCES task,session TEXT UNIQUE REFERENCES session);
+CREATE TABLE IF NOT EXISTS checkpoint(task TEXT PRIMARY KEY REFERENCES task,path TEXT,original TEXT,proposed TEXT,existed INTEGER);
+CREATE TABLE IF NOT EXISTS accounting(task TEXT PRIMARY KEY REFERENCES task,input INTEGER,output INTEGER,cost REAL);
+CREATE TABLE IF NOT EXISTS large_output(entry INTEGER PRIMARY KEY REFERENCES entry,body TEXT);
+CREATE TABLE IF NOT EXISTS retry(task TEXT PRIMARY KEY REFERENCES task,wake INTEGER);
+PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS steering(session TEXT REFERENCES session,key TEXT,run TEXT REFERENCES run,prompt TEXT,consumed INTEGER DEFAULT 0,PRIMARY KEY(session,key));
+CREATE INDEX IF NOT EXISTS run_history ON run(session);
+CREATE INDEX IF NOT EXISTS run_tasks ON task(run);

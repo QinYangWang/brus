@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/QinYangWang/brus/internal/config"
 	"github.com/QinYangWang/brus/server"
 	"log"
@@ -23,7 +24,20 @@ func main() {
 		log.Fatal(e)
 	}
 	defer r.Close()
-	s := http.Server{Addr: "127.0.0.1:7331", Handler: server.Handler(r, key, view), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	var grants []server.Grant
+	if raw := os.Getenv("BRUS_GRANTS"); raw != "" {
+		if json.Unmarshal([]byte(raw), &grants) != nil {
+			log.Fatal("invalid grants")
+		}
+		used := map[string]bool{key: true, view: true}
+		for _, g := range grants {
+			if len(g.Token) < 16 || used[g.Token] || len(g.Workspaces) == 0 {
+				log.Fatal("invalid grant")
+			}
+			used[g.Token] = true
+		}
+	}
+	s := http.Server{Addr: "127.0.0.1:7331", Handler: server.WithGrants(r, key, view, grants), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s.BaseContext = func(net.Listener) context.Context { return ctx }

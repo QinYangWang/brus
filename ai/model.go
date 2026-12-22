@@ -19,10 +19,11 @@ type Call struct {
 	Function Function `json:"function"`
 }
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-	Calls   []Call `json:"tool_calls,omitempty"`
-	CallID  string `json:"tool_call_id,omitempty"`
+	Images  []Image `json:"images,omitempty"`
+	Role    string  `json:"role"`
+	Content string  `json:"content"`
+	Calls   []Call  `json:"tool_calls,omitempty"`
+	CallID  string  `json:"tool_call_id,omitempty"`
 }
 type Schema struct {
 	Name        string         `json:"name"`
@@ -34,11 +35,14 @@ type Tool struct {
 	Function Schema `json:"function"`
 }
 type Request struct {
+	Effort   string    `json:"reasoning_effort,omitempty"`
+	Progress Emit      `json:"-"`
 	Model    string    `json:"model"`
 	Messages []Message `json:"messages"`
 	Tools    []Tool    `json:"tools,omitempty"`
 }
 type Result struct {
+	Usage   Usage
 	Message Message
 	Tokens  int
 	Stop    string
@@ -73,6 +77,14 @@ func (Fake) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
 			args["content"] = parts[2]
 		}
 		args["path"] = path
+		if strings.HasPrefix(last.Content, "delegate ") {
+			name = "delegate"
+			args = map[string]string{"prompt": strings.TrimPrefix(last.Content, "delegate ")}
+		}
+		if strings.HasPrefix(last.Content, "shell ") {
+			name = "shell"
+			args = map[string]string{"command": strings.TrimPrefix(last.Content, "shell ")}
+		}
 		b, _ := json.Marshal(args)
 		r.Message.Calls = []Call{{"offline", "function", Function{name, string(b)}}}
 		r.Stop = "tool_calls"

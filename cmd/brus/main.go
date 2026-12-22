@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 )
 
 func main() {
@@ -22,7 +23,7 @@ func main() {
 }
 func run() error {
 	a := os.Args[1:]
-	usage := errors.New("brus info | list | new TITLE | chat PROMPT | send SESSION PROMPT | show SESSION | events SESSION | approve TASK | deny TASK | cancel RUN")
+	usage := errors.New("brus fork SESSION | schedule SESSION DURATION PROMPT | steer SESSION PROMPT | info | list | new TITLE | chat PROMPT | send SESSION PROMPT | show SESSION | events SESSION | approve TASK | deny TASK | cancel RUN")
 	if len(a) == 0 {
 		return usage
 	}
@@ -50,6 +51,26 @@ func run() error {
 	}
 	id := a[1]
 	switch a[0] {
+	case "fork":
+		return printJSON(c.Fork(ctx, id, "Fork · "+id))
+	case "schedule", "steer":
+		if len(a) < 3 {
+			return usage
+		}
+		v := durable.Submission{Key: rand.Text(), Steer: a[0] == "steer"}
+		if !v.Steer {
+			if len(a) < 4 {
+				return usage
+			}
+			d, e := time.ParseDuration(a[2])
+			if e != nil {
+				return e
+			}
+			v.Wake = time.Now().Add(d).Unix()
+			a = a[1:]
+		}
+		v.Prompt = strings.Join(a[2:], " ")
+		return printJSON(c.Schedule(ctx, id, v))
 	case "show":
 		return printJSON(c.Snapshot(ctx, id, 0))
 	case "approve", "deny":
@@ -86,7 +107,7 @@ func run() error {
 		if m == "" {
 			m = "fake"
 		}
-		id, e = c.Create(ctx, durable.Session{Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
+		id, e = c.Create(ctx, durable.Session{Mode: os.Getenv("BRUS_MODE"), Effort: os.Getenv("BRUS_EFFORT"), Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
 		if e != nil {
 			return e
 		}
@@ -127,7 +148,7 @@ func follow(ctx context.Context, c client.Client, id, run string, seq int64) err
 			return nil
 		}
 		switch v.Type {
-		case "message.delta":
+		case "tool.output", "thinking.delta", "message.delta":
 			fmt.Print(v.Data)
 		case "run.completed":
 			fmt.Println()
