@@ -1,115 +1,66 @@
-# Brus — Pi Desktop
+# Brus
 
-基于 **Pi SDK + Electron + React + Vite + Pane UI** 的本地桌面 Agent 工作区。界面源码来自 `@paneui/agent-workspace`，并已接入真实的 Pi 会话、模型、文件和终端能力。
+Go 编写的本地优先 Coding Agent。一个运行时支持原生 MyGo 桌面、命令行、独立服务和嵌入式 SDK。当前为首个可运行版本。
 
-## 已实现
+## 快速开始
 
-- Pi SDK 在 Electron 主进程中运行，不暴露 Node.js 给 React 页面。
-- 从当前用户的 Pi 配置读取可用模型和凭据。
-- 每个聊天对应独立、持久化的 Pi 会话。
-- 流式助手文本、工具执行状态、重试/压缩通知和停止生成。
-- 通过 Projects 的 `+` 打开原生目录选择器，创建项目并导入其中的 Pi 历史会话。
-- 安装后支持从系统文件夹右键菜单使用 Brus 打开，自动创建项目并恢复会话。
-- Pi 工具在所选项目目录中运行。
-- 工作区文件列表、文件预览，以及基于 node-pty + xterm.js 的真实交互终端。
-- 支持 pi-emphasis 的 `[[Done]]`、`[[Failed]]` 等彩色 Badge、图标、同义词和详情文本。
-- 明暗主题、聊天分栏、可调节面板和命令面板。
-- 沉浸式窗口顶栏：适配 macOS 红绿灯，以及 Windows/Linux 原生窗口控件和应用菜单。
+安装 Go 1.27.5，在项目根目录运行。首次构建需要下载模块，之后 fake 模型完全离线。
 
-## 环境要求
-
-- Node.js `>= 22.19`
-- pnpm `12.x` 或 Bun
-- 至少一个已配置凭据的 Pi 模型提供商
-
-使用 Bun 安装：
-
-```bash
-bun install
+```sh
+go run ./cmd/brus chat read README.md
+go run ./cmd/brus list
+go run ./cmd/brus-desktop
 ```
 
-或者使用 pnpm（无需全局安装）：
+桌面使用 MyGo Native UI，需要桌面图形环境。选择工作区和模型后发送第一条消息创建会话。用 Ctrl/Cmd + Enter 发送。左侧切换会话，Details 查看运行信息，Earlier 按页读取旧消息。
 
-```bash
-npx --yes pnpm@12.29.0 install
+fake 用于验证工具链。输入 `read go.mod` 读取指定文件，`write demo.txt hello` 发起写入审批，其他输入读取 README.md。它不会推理。命令行中用以下方式继续会话。
+
+```sh
+go run ./cmd/brus send SESSION_ID read go.mod
+go run ./cmd/brus show SESSION_ID
+go run ./cmd/brus events SESSION_ID
+go run ./cmd/brus approve TASK_ID
+go run ./cmd/brus deny TASK_ID
+go run ./cmd/brus cancel RUN_ID
 ```
 
-安装依赖时会自动下载 Electron 二进制；如二进制缺失，也可以手动执行该命令（已安装时会直接跳过）：
+events 回放后持续监听。嵌入式进程退出时任务暂停，下次打开恢复。一个数据库同一时刻只允许一个运行时。如需同时打开多个客户端，请使用服务模式。
 
-```bash
-node node_modules/electron/install.js
+## 真实模型
+
+在运行 Agent 的主机设置 OPENAI_API_KEY 和 BRUS_MODEL，例 `export BRUS_MODEL=gpt-4.1-mini`。默认使用 OpenAI Chat Completions。可通过 BRUS_ENDPOINT 配置完整兼容端点，需支持流式工具调用和 stream_options.include_usage。除回环地址外要求 HTTPS。桌面创建会话时可选 fake 或配置的模型。
+
+## 工作区与权限
+
+默认把首次启动目录注册为 local，数据库为 ~/.brus/brus.db。重启时保持工作区配置一致。切换项目集合时指定另一份数据库。
+
+```sh
+export BRUS_DB="$HOME/.brus/team.db"
+export BRUS_ROOTS='{"api":"/projects/api","web":"/projects/web"}'
+export BRUS_WORKSPACE=api
 ```
 
-然后启动开发环境：
+仅注册信任且不含密钥的项目目录。模型可读取其中的文件，包括隐藏文件。真实模型会收到对话和工具结果，SQLite 会保留这些数据。工作区内的硬链接和挂载点也可能包含敏感数据。数据库应保存在工作区外的私有目录。
 
-```bash
-bun run dev
-# 使用 pnpm 时改为：npx --yes pnpm@12.29.0 dev
+内置 read、list、glob、grep 可直接执行，write 和 edit 逐次审批。BRUS_READ_ONLY=1 禁止工具写入。审批前核对完整路径和参数。unknown 表示之前的写入可能已生效，先核对磁盘，再用 approve 确认已生效或 deny 取消，不会自动重放。没有任意命令执行接口。
+
+## 持久服务
+
+在服务端设置 BRUS_TOKEN 为至少 16 字符的随机令牌。可另设 BRUS_OBSERVER 只读令牌。两者必须不同。令牌覆盖该实例的全部工作区和会话，不同信任域请使用独立实例。
+
+```sh
+go run ./cmd/brus-server
 ```
 
-终端使用 `@lydell/node-pty` 提供的预编译二进制。在受支持的 Windows、macOS、Linux x64/arm64 环境中，无需为 `node-pty` 安装 Python、Visual Studio C++ 或其他原生编译工具链。
+服务仅监听 127.0.0.1:7331。跨主机先执行 `ssh -N -L 7331:127.0.0.1:7331 user@host`。客户端设置相应 BRUS_TOKEN 后运行以下命令。客户端无需模型密钥。
 
-## Pi 凭据
-
-Brus 使用独立的 `~/.brus/agent` 目录，包括 `auth.json`、`models.json`、设置、资源和会话。首次启动时，如果检测到 `~/.pi/agent`，可以选择复制迁移或全新开始；迁移不会修改原 Pi 数据。
-
-可先用 Pi CLI 登录或配置提供商，再在首次启动时迁移：
-
-```bash
-./node_modules/.bin/pi
+```sh
+export BRUS_URL=http://127.0.0.1:7331
+go run ./cmd/brus info
+go run ./cmd/brus-desktop
 ```
 
-如果界面提示没有可用模型，请先在 Brus 目录中配置提供商凭据，再重启 Brus。应用不会把凭据发送到 renderer。
+## 开发
 
-## 使用
-
-1. 启动后默认打开当前项目目录。
-2. 在 **Projects** 菜单选择 **Open project folder** 可添加其他目录。
-3. 在模型选择器中选择已认证的模型，然后输入 prompt。
-4. 使用输入框的停止按钮中止当前会话。
-5. 右侧 dock 提供真实文件预览与本地终端。
-
-可通过 `PI_WORKSPACE` 指定开发启动时的默认目录：
-
-```bash
-PI_WORKSPACE=/absolute/path/to/project pnpm dev
-```
-
-## 脚本
-
-```bash
-pnpm dev          # 启动 Electron + Vite 开发环境
-pnpm rebuild:native # 检查并重建需要适配 Electron 的原生依赖
-pnpm typecheck    # TypeScript 严格检查
-pnpm build        # 构建 main / preload / renderer
-pnpm start        # 预览生产构建
-pnpm dist:dir     # 不生成安装包的本地打包检查
-pnpm dist         # 生成当前平台的安装包
-```
-
-## 结构
-
-```text
-src/
-  main/                 # Electron 主进程、Pi AgentController、工作区服务
-  preload/              # contextBridge 类型化 IPC 白名单
-  renderer/             # React + Pane UI 工作区
-  shared/ipc.ts         # 主进程与 UI 共享的 IPC 类型和频道
-electron.vite.config.ts # Electron 构建
-vite.config.ts          # shadcn / 可选浏览器 UI 开发
-components.json         # base-nova + @paneui registry
-electron-builder.yml    # 桌面安装包配置
-```
-
-## 安全边界
-
-Renderer 使用 `contextIsolation: true` 和 `nodeIntegration: false`，只暴露明确列出的 IPC 方法。文件读取限制在选中工作区内，并阻止目录穿越。终端会按当前操作系统用户权限执行输入的命令，因此只应在本地可信界面中使用。
-
-Pi 的写文件与终端工具会实际修改或操作选中的工作区，不是模拟沙箱。
-
-## 当前边界
-
-- 系统文件夹关联在开发模式下不会注册；macOS 需安装打包后的 `.app`，Windows 使用 NSIS 安装包，Linux 由桌面环境读取 `inode/directory` 关联。
-- 测试时可用 `BRUS_AGENT_DIR` 和 `BRUS_LEGACY_AGENT_DIR` 隔离迁移目录，避免接触真实用户数据。
-- Pane UI 模板中的部分高级预览和统计组件尚未全部连接到 Pi 服务。
-- 首次模型请求会消耗相应提供商的 API 额度或订阅用量。
+`make test race build` 运行离线测试、vet、竞态检测及三个无 CGO 构建。竞态检测自身需要 C 工具链。运行 `make bench` 测量流解析。详见 [架构与 SDK](docs/architecture/overview.md)、[HTTP](docs/protocol/http.md)、[路线图](ROADMAP.md)。

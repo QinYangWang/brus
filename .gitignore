@@ -1,6 +1,6 @@
-node_modules
-out
-dist
-release
-*.local
+/bin/
+*.db
+*.db-*
+*.db.lock
+.env
 .DS_Store

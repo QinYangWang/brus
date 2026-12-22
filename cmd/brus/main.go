@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/durable"
+	"github.com/QinYangWang/brus/internal/config"
+	"os"
+	"os/signal"
+	"strings"
+)
+
+func main() {
+	if e := run(); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}
+func run() error {
+	a := os.Args[1:]
+	usage := errors.New("brus info | list | new TITLE | chat PROMPT | send SESSION PROMPT | show SESSION | events SESSION | approve TASK | deny TASK | cancel RUN")
+	if len(a) == 0 {
+		return usage
+	}
+	c, close, e := config.Open()
+	if e != nil {
+		return e
+	}
+	defer close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	printJSON := func(v any, e error) error {
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(v)
+	}
+	switch a[0] {
+	case "list":
+		return printJSON(c.List(ctx))
+	case "info":
+		return printJSON(c.Info(ctx))
+	}
+	if len(a) < 2 {
+		return usage
+	}
+	id := a[1]
+	switch a[0] {
+	case "show":
+		return printJSON(c.Snapshot(ctx, id, 0))
+	case "approve", "deny":
+		sessions, err := c.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, s := range sessions {
+			if s.Status != "waiting" && s.Status != "unknown" {
+				continue
+			}
+			snap, err := c.Snapshot(ctx, s.ID, 0)
+			if err != nil {
+				return err
+			}
+			if snap.Approval != id {
+				continue
+			}
+			if e := c.Decide(ctx, id, a[0] == "approve"); e != nil {
+				return e
+			}
+			return follow(ctx, c, s.ID, s.Run, snap.Sequence)
+		}
+		return errors.New("no pending approval for this task")
+	case "cancel":
+		return c.Abort(ctx, id)
+	case "events":
+		return c.Watch(ctx, id, 0, func(v durable.Event) error { return printJSON(v, nil) })
+	case "new", "chat":
+		w, m := os.Getenv("BRUS_WORKSPACE"), os.Getenv("BRUS_MODEL")
+		if w == "" {
+			w = "local"
+		}
+		if m == "" {
+			m = "fake"
+		}
+		id, e = c.Create(ctx, durable.Session{Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
+		if e != nil {
+			return e
+		}
+		fmt.Fprintln(os.Stderr, "session", id)
+		if a[0] == "new" {
+			fmt.Println(id)
+			return nil
+		}
+	case "send":
+		if len(a) < 3 {
+			return usage
+		}
+		a = a[1:]
+	default:
+		return usage
+	}
+	snap, e := c.Snapshot(ctx, id, 0)
+	if e != nil {
+		return e
+	}
+	key := os.Getenv("BRUS_KEY")
+	if key == "" {
+		key = rand.Text()
+	}
+	if os.Getenv("BRUS_KEY") != "" {
+		snap.Sequence = 0
+	}
+	run, e := c.Submit(ctx, id, key, strings.Join(a[1:], " "))
+	if e != nil {
+		return e
+	}
+	return follow(ctx, c, id, run, snap.Sequence)
+}
+func follow(ctx context.Context, c client.Client, id, run string, seq int64) error {
+	done := errors.New("done")
+	e := c.Watch(ctx, id, seq, func(v durable.Event) error {
+		if v.Run != run {
+			return nil
+		}
+		switch v.Type {
+		case "message.delta":
+			fmt.Print(v.Data)
+		case "run.completed":
+			fmt.Println()
+			return done
+		case "run.failed", "run.cancelled":
+			return errors.New(v.Type + " " + v.Data)
+		case "approval.requested", "tool.unknown":
+			fmt.Println(v.Type, v.Task, v.Data)
+			return done
+		}
+		return nil
+	})
+	if e == done {
+		return nil
+	}
+	return e
+}
