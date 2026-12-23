@@ -57,7 +57,7 @@ func TestRightPanesReachWindowTop(t *testing.T) {
 	}
 	img = v.Image()
 	divX = 0
-	for x := 835; x < 850; x++ {
+	for x := 850; x < 920; x++ {
 		if img.RGBAAt(x, 450) != img.RGBAAt(x-1, 450) {
 			divX = x
 			break

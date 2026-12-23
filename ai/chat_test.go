@@ -40,6 +40,24 @@ func TestChat(t *testing.T) {
 		t.Fatal("truncated")
 	}
 }
+
+func TestChatReasoningProgress(t *testing.T) {
+	const stream = `data: {"choices":[{"delta":{"reasoning":"plan "}}]}
+` + "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"more\"}}]}\n" + `data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}
+data: [DONE]
+`
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, stream)
+	}))
+	defer s.Close()
+	p := Chat{URL: s.URL}
+	var thought, text string
+	res, err := p.Stream(t.Context(), Request{Progress: func(d string) error { thought += d; return nil }}, func(d string) error { text += d; return nil })
+	if err != nil || thought != "plan more" || text != "done" || res.Message.Content != "done" {
+		t.Fatalf("thought=%q text=%q err=%v", thought, text, err)
+	}
+}
+
 func FuzzStream(f *testing.F) {
 	f.Add(sample)
 	f.Fuzz(func(t *testing.T, s string) { parse(strings.NewReader(s), func(string) error { return nil }) })

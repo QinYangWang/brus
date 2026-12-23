@@ -10,7 +10,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
@@ -102,7 +102,7 @@ func (a *app) conversationFooter() {
 	})
 	ui.Show(func() bool {
 		a.rev.Get()
-		return a.snap.Approval != ""
+		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "changes")
 	}, func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
@@ -170,8 +170,8 @@ func (a *app) conversationActivity() {
 		if title == "" {
 			return
 		}
-		layout.Card().Style(style.Padding(9, 10), style.Gap(3)).Children(func() {
-			display.Text(title).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(color))
+		ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Padding(4, 2)).Children(func() {
+			display.Text(title).Style(style.FontSize(12.5), style.FontWeight(style.Semibold), style.TextColor(color))
 			if detail != "" {
 				display.Text(detail).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)).Selectable()
 			}
@@ -200,26 +200,19 @@ func (a *app) conversationStatusPill(status string) {
 func (a *app) conversationEmpty() {
 	ui.Dynamic(func() {
 		a.rev.Get()
-		s := a.snap.Session
-		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
-			display.IconBadge(lucide.Folder, 44)
-			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(18))
-			if s.ID != "" {
-				display.TextMuted(a.tr("emptyConvNoMsg"))
-				return
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(4)).Children(func() {
+			display.Icon(phosphor.PaintBrush, 22).Style(style.AlignSelf(style.Start), style.TextColor(style.Palette.Text), style.Margin(0, 0, 10, 8))
+			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(22), style.FixedLineHeight(28), style.LetterSpacing(-0.3), style.Margin(0, 0, 12, 8))
+			icons := []*ui.SVG{phosphor.Code, phosphor.Search, phosphor.CheckCircle}
+			for i, key := range []string{"sug1", "sug2", "sug3"} {
+				key := key
+				suggestion := a.tr(key)
+				dcomp.StarterRow(icons[i], suggestion, "conversation-suggestion:"+key, a.busy, func() {
+					a.input = suggestion
+					setSig(a.inputSig, suggestion)
+					a.bump()
+				})
 			}
-			display.TextMuted(a.tr("emptyConvSub"))
-			ui.Column().Style(style.Gap(7), style.Align(style.Center), style.Margin(6, 0, 0, 0)).Children(func() {
-				for _, key := range []string{"sug1", "sug2", "sug3"} {
-					suggestion := a.tr(key)
-					button := action.Button(suggestion, action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Style(style.MinWidth(280), style.MaxWidth(420), style.Justify(style.Start)).Key("conversation-suggestion:" + key).Disabled(a.busy)
-					button.OnClick(func() {
-						a.input = suggestion
-						setSig(a.inputSig, suggestion)
-						a.bump()
-					})
-				}
-			})
 		})
 	})
 }
@@ -263,23 +256,23 @@ func (a *app) conversationApproval(s durable.Session) {
 	if s.Status == "unknown" {
 		approve = a.tr("approveVerified")
 	}
-	layout.Card().Style(style.Padding(10, 11), style.Gap(8)).Children(func() {
+	layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(12, 14), style.Gap(10)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			display.Text(a.tr("statusWaiting")).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Warning))
+			display.Text(a.tr("statusWaiting")).Style(style.FontWeight(style.Semibold), style.FontSize(13), style.TextColor(style.Palette.Warning))
 			if s.Status == "unknown" {
 				display.Text(a.tr("statusUnknown")).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 			}
 		})
 		if a.snap.Arguments != "" {
-			layout.ScrollAreaMax(148).Children(func() {
-				display.Text(a.snap.Arguments).Selectable()
+			layout.ScrollAreaMax(120).Children(func() {
+				display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			})
 		}
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			action.Button(approve, action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+		ui.Row().Style(style.Gap(10)).Children(func() {
+			action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
 				a.load(s.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
 			})
-			action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+			action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
 				a.load(s.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
 			})
 		})

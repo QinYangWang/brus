@@ -229,6 +229,7 @@ func RunTargets(targets []Target) error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(windowOptions(a.view))
 		a.window = win
+		a.syncWindowButtonTheme(win)
 		a.dispatch = func(fn func()) {
 			win.Update(func() {
 				fn()
@@ -381,6 +382,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 					a.panel = 0
 				}
 				a.snap = snap
+				a.progress = ""
 				a.connection = "已连接"
 				a.busy = false
 				if openChange && (prevChangeTask != snap.Change.Task || a.sideTab != "变更") {
@@ -442,6 +444,8 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 						a.progress = a.progress[len(a.progress)-4096:]
 					}
 				})
+			case "thinking.completed":
+				update(func() { a.progress = "" })
 			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved":
 				var err error
 				seq, err = refresh()
@@ -527,7 +531,8 @@ func roleName(role string) string {
 func windowOptions(view func()) mygo.WindowOptions {
 	return mygo.WindowOptions{
 		Title: "Brus", Width: 1240, Height: 820, MinWidth: 820, MinHeight: 620,
-		TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: layout.ToolbarHeight,
+		BackgroundColor: "light-dark(#ffffff, #121212)",
+		TitleBarStyle:   mygo.TitleBarHidden, TitleBarHeight: layout.ToolbarHeight,
 		// macOS derives the bar height from the native 14-point buttons and their inset.
 		TrafficLightPosition: &mygo.Point{X: 12, Y: (layout.ToolbarHeight - 14) / 2},
 		Content:              ui.View(view),

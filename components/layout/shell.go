@@ -20,7 +20,12 @@ type Item struct {
 
 // SidebarShell lays out a collapsible full-height sidebar, central content area,
 // and optional right pane so vertical hairline dividers span the full window height.
-func SidebarShell(width func() float32, showSidebar func() bool, sidebarBar, sidebar, toolbar, content, right func()) {
+// rightOpen tells whether a right pane reaches the window's top-right corner;
+// when closed, the center toolbar keeps clear of native window buttons itself.
+func SidebarShell(width func() float32, showSidebar func() bool, sidebarBar, sidebar, toolbar, content, right func(), rightOpen ...func() bool) {
+	isRightOpen := func() bool {
+		return len(rightOpen) > 0 && rightOpen[0] != nil && rightOpen[0]()
+	}
 	bar := ui.Current().TitleBar()
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Gap(0), s.Align(s.Stretch)).Children(func() {
 		ui.Show(showSidebar, func() {
@@ -50,7 +55,11 @@ func SidebarShell(width func() float32, showSidebar func() bool, sidebarBar, sid
 					if !showSidebar() {
 						left = b.Left + 8
 					}
-					return s.Of(s.Height(max(ToolbarHeight, b.Height)), s.Padding(0, b.Right+8, 0, left))
+					rightPad := b.Right + 8
+					if isRightOpen() {
+						rightPad = 8
+					}
+					return s.Of(s.Height(max(ToolbarHeight, b.Height)), s.Padding(0, rightPad, 0, left))
 				}),
 				s.Gap(4),
 				s.Align(s.Center),
@@ -78,14 +87,18 @@ func ContentPanel() ui.Element {
 	return ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Percent(100)), s.Background(s.Palette.Surface), s.Overflow(s.Clip))
 }
 
-// Toolbar returns a pane header row synchronized with the native title bar height.
+// Toolbar returns a right-pane header row synchronized with the native title bar.
+// It reserves room on the right for native window buttons on Windows (b.Right is 0 on macOS).
 func Toolbar(paddingLeft float32, draggable bool) ui.Element {
 	bar := ui.Current().TitleBar()
 	row := ui.Row().Style(
 		s.Dynamic(func() s.Attr {
-			return s.Height(max(ToolbarHeight, bar.Get().Height))
+			b := bar.Get()
+			return s.Of(
+				s.Height(max(ToolbarHeight, b.Height)),
+				s.Padding(0, b.Right+8, 0, paddingLeft),
+			)
 		}),
-		s.Padding(0, 8, 0, paddingLeft),
 		s.Gap(4),
 		s.Align(s.Center),
 		s.Background(s.Palette.Surface),
@@ -106,15 +119,15 @@ func NavItem(item Item, onClick func()) ui.Element {
 		s.Height(28),
 		s.Width(s.Fill),
 		s.Justify(s.Start),
-		s.Radius(theme.RadiusMD),
-		s.Padding(0, 8),
-		s.Gap(8),
+		s.Radius(theme.RadiusLG),
+		s.Padding(0, 9),
+		s.Gap(9),
 	).Disabled(item.Disabled)
 	b.Children(func() {
 		if item.Icon != nil {
 			ui.Icon(item.Icon).Style(s.Width(16), s.Height(16), s.TextColor(iconColor))
 		}
-		l := ui.Text(item.Label).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+		l := ui.Text(item.Label).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 		if item.Emphasis || item.Selected {
 			l.Style(s.FontWeight(s.Medium))
 		}

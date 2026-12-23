@@ -11,7 +11,7 @@ The Responses and Anthropic adapters apply protocol-specific input encoding and 
 - **OpenAI Responses**: `function_call_output.output` becomes an array containing `input_text` (when non-empty) and `input_image` data URL blocks.
 - **OpenAI Chat Completions**: `role: "tool"` keeps string `content`; images collected across consecutive `role: "tool"` messages are flushed immediately afterward in a single follow-up `role: "user"` multimodal message (`image_url` data URLs).
 
-`Progress` receives only publicly returned reasoning summaries. `Usage` tracks input/output counts and optional estimated cost (`Rate`). All three adapters share HTTP retry and cancellation behavior.
+`Progress` receives publicly returned reasoning deltas (`reasoning_content`/`reasoning` for Chat Completions, reasoning summary deltas for Responses, and `thinking_delta` for Anthropic Messages). The durable worker persists these immediately as `thinking.delta` events and closes with `thinking.completed`, so thinking progress is visible while the model call is still running. `Usage` tracks input/output counts and optional estimated cost (`Rate`). All three adapters share HTTP retry and cancellation behavior.
 
 ## Provider Runtime & Credential Storage
 

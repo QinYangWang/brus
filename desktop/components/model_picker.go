@@ -7,7 +7,7 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -157,7 +157,7 @@ func modelIcon(m PromptModel, size float32) {
 	if icon, _ := BrandIcon(m.Value); icon != nil {
 		ProviderBrandIcon(m.Value, size, s.Palette.Text)
 	} else {
-		ui.Icon(lucide.Sparkles).Style(s.Width(size), s.Height(size), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(phosphor.Code).Style(s.Width(size), s.Height(size), s.TextColor(s.Palette.TextMuted))
 	}
 }
 
@@ -214,16 +214,28 @@ func thinkingModelSelect(o PromptOptions, st *PromptState, focusInput func()) {
 		}
 	})
 
-	trigger := ui.ButtonBase().Label(txt().TriggerLabel).Style(field.SelectTriggerStyle()).Disabled(isDisabled).Tooltip(func() string { return current().Value })
+	trigger := ui.ButtonBase().Label(txt().TriggerLabel).Style(
+		s.Height(28),
+		s.Radius(theme.RadiusXL),
+		s.MinWidth(0),
+		s.Shrink(1),
+		s.Padding(0, 8),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(theme.Colors.Component)),
+		s.Pressed(s.Background(theme.Colors.ComponentActive)),
+		theme.FocusRing,
+	).Disabled(isDisabled).Tooltip(func() string { return current().Value })
 	trigger.Children(func() {
 		ui.Dynamic(func() {
 			cur := current()
-			modelIcon(cur, 14)
-			ui.Text(cur.label()).Style(s.FontSize(12), s.MinWidth(0), s.MaxWidth(170), s.MaxLines(1), s.Ellipsis("…"))
+			ui.Text(cur.label()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.MinWidth(0), s.Shrink(1), s.MaxWidth(150), s.MaxLines(1), s.Ellipsis("…"))
 			if !cur.NoEffort {
-				ui.Text(func() string { return effortLabel(effortIndex(curEffortVal())) }).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Text(func() string { return effortLabel(effortIndex(curEffortVal())) }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			}
-			field.SelectArrow()
+			ui.Icon(phosphor.CaretDown).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 	trigger.OnClick(func() {
@@ -269,7 +281,7 @@ func thinkingModelSelect(o PromptOptions, st *PromptState, focusInput func()) {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Icon(lucide.Search).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
+			ui.Icon(phosphor.Search).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
 			input := ui.TextInputBase(st.Query).Placeholder(txt().SearchPlaceholder).OnTextKey(func(k ui.TextKey) bool {
 				list := groupedModels(models(), strings.ToLower(strings.TrimSpace(st.Query.Peek())), txt().OtherGroup)
 				switch k.Key {

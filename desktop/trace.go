@@ -9,7 +9,7 @@ import (
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -97,12 +97,12 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 }
 
 var (
-	pencilIcon       = lucide.Pencil
-	copyIcon         = lucide.Copy
-	chevronRightIcon = lucide.ChevronRight
-	checkIcon        = lucide.Check
-	fileSearchIcon   = lucide.FileSearch
-	globeIcon        = lucide.Globe
+	pencilIcon      = phosphor.Pencil
+	copyIcon        = phosphor.Copy
+	traceHeaderIcon = phosphor.Terminal
+	checkIcon       = phosphor.Check
+	fileSearchIcon  = phosphor.FileSearch
+	globeIcon       = phosphor.Globe
 )
 
 func formatTurnTimeLocale(locale string, sec int64) string {
@@ -239,16 +239,16 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			row.icon = fileSearchIcon
 		case "list", "glob":
 			row.verb, row.detail = "List", strArg("path", "pattern")
-			row.icon = lucide.Folder
+			row.icon = phosphor.Folder
 		case "grep":
 			q, path := strArg("query"), strArg("path")
 			row.detail = q
 			if path != "" {
-				row.detail = q + " · " + path
+				row.detail = path + ": " + q
 			}
 			row.verb = translate(locale, "searched")
 			row.isSearch = true
-			row.icon = lucide.Search
+			row.icon = phosphor.Search
 		case "write":
 			p := strArg("path")
 			content := strArg("content")
@@ -267,14 +267,14 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			row.icon = checkIcon
 		case "shell", "bash":
 			row.verb, row.detail = "Run", strArg("command")
-			row.icon = lucide.Terminal
+			row.icon = phosphor.Terminal
 		default:
 			row.detail = strArg("query", "pattern", "path")
 			if strings.Contains(name, "search") {
 				row.verb = strings.ReplaceAll(translate(locale, "searchedFmt"), "%s", row.detail)
 				row.detail = ""
 				row.isSearch = true
-				row.icon = lucide.Search
+				row.icon = phosphor.Search
 			}
 			if strings.HasPrefix(name, "mcp_") {
 				row.icon = globeIcon
@@ -318,7 +318,7 @@ func (a *app) conversationTurns(scroll *ui.ScrollState, clearance *ui.Signal[flo
 	dcomp.ConversationList(scroll, items, func(t turnTrace) string { return t.RunID }, func(turn turnTrace, r ui.ListRow) {
 		idx := ui.Untrack(r.Index)
 		s := a.snap.Session
-		active := s.Status == "running" || s.Status == "children" || s.Status == "waiting" || s.Status == "unknown"
+		active := s.Status == "running" || s.Status == "children" || s.Status == "unknown"
 		isFirst := func() bool { return r.Index() == 0 }
 		isLast := func() bool {
 			a.rev.Get()
@@ -335,29 +335,15 @@ func (a *app) conversationTurns(scroll *ui.ScrollState, clearance *ui.Signal[flo
 					display.TextMuted(formatDayLabelLocale(a.locale(), turn.Created))
 				})
 			})
-			a.turnView(turn, idx, (active && turn.RunID == s.Run) || (turn.Status == "running" && turn.Partial != ""), c.Now())
+			a.turnView(turn, idx, (active && turn.RunID == s.Run) || (turn.Status == "running" && turn.Partial != ""), ui.Untrack(func() bool { return r.Index() == len(turns)-1 }), c.Now())
 			ui.Show(isLast, a.conversationFooter)
 		})
 	})
 }
 
-func (a *app) turnView(turn turnTrace, index int, isActive bool, now time.Time) {
-	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(14)).Children(func() {
+func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, now time.Time) {
+	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12)).Children(func() {
 		locale := a.locale()
-		header := formatTurnTimeLocale(locale, turn.Created)
-		model := a.snap.Session.Model
-		if model != "" {
-			model = shortModelName(model)
-		}
-		label := header
-		if model != "" {
-			label = model + " · " + header
-		}
-		if header != "" {
-			ui.Column().Style(style.Align(style.Center)).Children(func() {
-				display.TextMuted(label)
-			})
-		}
 		if turn.User != nil {
 			text := cleanUserPrompt(turn.User.Message.Content)
 			ui.Column().Style(style.Align(style.End), style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -366,15 +352,15 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, now time.Time) 
 				}
 				ui.Row().Style(style.Justify(style.End), style.AlignSelf(style.End), style.Gap(4), style.Align(style.Center)).Children(func() {
 					if tstr := formatTurnTimeLocale(locale, turn.Created); tstr != "" {
-						display.Text(tstr).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Margin(0, 2, 0, 0))
+						display.Text(tstr).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Margin(0, 2, 0, 0))
 					}
-					action.IconButton(pencilIcon, a.tr("editMsgKey")+strconv.Itoa(index), action.ButtonProps{Size: action.SizeIconSM, Tooltip: a.tr("editToInput")}).OnClick(func() {
+					action.IconButton(pencilIcon, a.tr("editMsgKey")+strconv.Itoa(index), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("editToInput")}).OnClick(func() {
 						a.input = text
 						a.promptFocus = true
 						setSig(a.inputSig, text)
 						a.bump()
 					})
-					action.IconButton(copyIcon, a.tr("copyMsgKey")+strconv.Itoa(index), action.ButtonProps{Size: action.SizeIconSM, Tooltip: a.tr("copyMessage")}).OnClick(func() {
+					action.IconButton(copyIcon, a.tr("copyMsgKey")+strconv.Itoa(index), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("copyMessage")}).OnClick(func() {
 						if err := mygo.Clipboard.Write(transfer.TextData(text)); err != nil {
 							a.notice = a.tr("copyFailed") + err.Error()
 							a.bump()
@@ -386,20 +372,41 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, now time.Time) 
 		rows := buildTraceRows(turn, locale)
 		working := isActive || (a.snap.Session.ID != "" && turn.Status == "running" && turn.RunID == a.snap.Session.Run)
 		traceLabel := turnDurationLabelLocale(locale, turn, working, now)
+		if a.snap.Session.Status == "waiting" && isLast && a.snap.Approval != "" {
+			traceLabel = a.tr("statusWaiting")
+		}
 		openKey := "trace:" + turn.RunID + ":" + strconv.Itoa(index)
-		open := stateBool(a, openKey, len(rows) > 0 && (a.Verbose || working || (turn.User == nil && turn.Answer == nil)))
+		openInitial := len(rows) > 0 && (a.Verbose || working || (turn.User == nil && turn.Answer == nil) || (a.snap.Approval != "" && isLast))
+		open := stateBool(a, openKey, openInitial)
 		if a.Verbose && working && len(rows) == 0 && !open.Peek() {
 			delete(a.expanded, openKey)
 		}
-		dcomp.CollapsibleTrace(open, traceLabel, chevronRightIcon, func() {
+		dcomp.CollapsibleTrace(open, traceLabel, traceHeaderIcon, func() {
 			if len(rows) == 0 {
-				display.TextMuted(a.tr("preparingCtx"))
+				if working {
+					display.TextMuted(a.tr("generatingReply"))
+				} else {
+					display.TextMuted(a.tr("preparingCtx"))
+				}
 				return
 			}
 			for ri, row := range rows {
 				row := row
 				itemKey := openKey + ":row:" + strconv.Itoa(ri)
-				a.traceRow(row, itemKey)
+				out, hasOut := turn.Outputs[row.outputID]
+				output := ""
+				if hasOut {
+					output = out.Message.Content
+				}
+				if id, err := strconv.ParseInt(strings.TrimPrefix(row.outputID, "entry:"), 10, 64); strings.HasPrefix(row.outputID, "entry:") && err == nil {
+					for _, e := range a.snap.Entries {
+						if e.ID == id {
+							output, hasOut = e.Message.Content, true
+							break
+						}
+					}
+				}
+				a.traceRow(row, itemKey, output, hasOut && output != "")
 			}
 		})
 
@@ -422,57 +429,21 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, now time.Time) 
 	})
 }
 
-func (a *app) traceRow(row traceRowView, key string) {
-	if strings.HasPrefix(row.outputID, "entry:") {
-		id, _ := strconv.ParseInt(strings.TrimPrefix(row.outputID, "entry:"), 10, 64)
-		for _, e := range a.snap.Entries {
-			if e.ID == id {
-				e := e
-				open := stateBool(a, key, false)
-				ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
-					display.IconMuted(row.icon, 14).Style(style.Margin(4, 0, 0, 0))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-						label := func() string {
-							if open.Get() {
-								return a.tr("collapseToolOut")
-							}
-							return a.tr("expandToolOut")
-						}
-						btn := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Label(label).Style(style.Justify(style.Start), style.Padding(0))
-						btn.Children(func() {
-							display.TextMuted(row.detail).Style(style.MaxLines(1), style.Ellipsis("…"))
-						})
-						btn.OnClick(func() {
-							open.Set(!open.Peek())
-						})
-						ui.Show(open, func() {
-							display.Text(e.Message.Content).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, 0, 0))
-						})
-					})
-				})
-				return
-			}
-		}
+func (a *app) traceRow(row traceRowView, key, output string, hasOutput bool) {
+	open := stateBool(a, key, false)
+	p := dcomp.TraceRowProps{
+		Icon: row.icon, Verb: row.verb, Detail: row.detail,
+		Add: row.add, Del: row.del, HasAdd: row.hasAdd,
+		Open: open,
 	}
-
-	ui.Row().Style(style.Height(26), style.Gap(8), style.Align(style.Center), style.Padding(0, 2, 0, 2)).Children(func() {
-		if row.icon != nil {
-			display.IconMuted(row.icon, 13.5)
-		}
-		verbColor := style.Palette.Text
-		if row.isSearch {
-			verbColor = style.Palette.TextMuted
-		}
-		display.Text(row.verb).Style(style.FontSize(12.5), style.TextColor(verbColor), style.MaxLines(1), style.Ellipsis("…"))
-		if row.detail != "" {
-			display.Text(row.detail).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-		}
-		ui.Spacer().Style(style.Grow(1))
-		if row.hasAdd {
-			display.Textf("+%d", row.add).Style(style.FontSize(11), style.TextColor(style.Palette.Success))
-			display.Textf("-%d", row.del).Style(style.FontSize(11), style.TextColor(style.Palette.Danger))
-		}
-	})
+	if strings.HasPrefix(row.outputID, "entry:") {
+		p.ExpandLabel = a.tr("expandToolOut")
+		p.CollapseLabel = a.tr("collapseToolOut")
+	}
+	if hasOutput {
+		p.Output = output
+	}
+	dcomp.TraceRow(p)
 }
 
 func stateBool(a *app, key string, initial bool) *ui.Signal[bool] {

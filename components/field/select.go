@@ -25,7 +25,7 @@ func SelectTriggerStyle() s.Attr {
 		s.Gap(6),
 		s.Background(theme.Colors.ComponentOnContainerStrong),
 		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
+		s.BorderColor(theme.Colors.BorderDefault),
 		theme.ShadowDefault,
 		s.Hover(s.Background(theme.Colors.ComponentOnContainerStrongHv)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -39,7 +39,7 @@ func SelectPanelStyle() s.Attr {
 		s.Padding(4),
 		s.Background(theme.Colors.Modal),
 		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
+		s.BorderColor(theme.Colors.BorderDefault),
 		s.Radius(theme.RadiusLG),
 		theme.ShadowLarge,
 	)
@@ -112,15 +112,20 @@ func selectIndex(label string, index *ui.Signal[int], options []string, width fl
 		SelectArrow()
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(SelectPanelStyle(), s.Gap(SelectOptionGap), s.MinWidth(max(width, 144)), s.MaxWidth(max(width, 360)), s.MaxHeight(300), s.Overflow(s.Scroll)).Scrollbars(false)
-		for i, name := range options {
-			sel.Item(i).Label(name).Style(SelectRowStyle()).Children(func() {
-				ui.Text(name).Style(SelectLabelStyle())
-				ui.Box().Style(s.Width(15), s.Height(15), s.NoShrink(true)).Children(func() {
-					ui.Show(func() bool { return index.Get() == i }, SelectCheck)
-				})
+		panel.Style(SelectPanelStyle(), s.MinWidth(max(width, 144)), s.MaxWidth(max(width, 360)), s.Overflow(s.Clip))
+		ScrollArrows(ui.NewScrollState(), 238, "", "", func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(SelectOptionGap)).Children(func() {
+				for i, name := range options {
+					i, name := i, name
+					sel.Item(i).Label(name).Style(SelectRowStyle()).Children(func() {
+						ui.Text(name).Style(SelectLabelStyle())
+						ui.Box().Style(s.Width(15), s.Height(15), s.NoShrink(true)).Children(func() {
+							ui.Show(func() bool { return index.Get() == i }, SelectCheck)
+						})
+					})
+				}
 			})
-		}
+		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 	return trigger
 }

@@ -221,6 +221,7 @@ func decodeEvents(src io.Reader, emit Emit, progress Emit, claude bool) (Result,
 		case "content_block_delta", "message_delta":
 			var delta struct {
 				Type, Text string
+				Thinking   string `json:"thinking"`
 				Partial    string `json:"partial_json"`
 				Stop       string `json:"stop_reason"`
 			}
@@ -230,6 +231,12 @@ func decodeEvents(src io.Reader, emit Emit, progress Emit, claude bool) (Result,
 			switch delta.Type {
 			case "text_delta":
 				chunk = delta.Text
+			case "thinking_delta":
+				if delta.Thinking != "" && progress != nil {
+					if e := progress(delta.Thinking); e != nil {
+						return r, e
+					}
+				}
 			case "input_json_delta":
 				arguments.WriteString(delta.Partial)
 			}

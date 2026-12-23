@@ -28,7 +28,7 @@ const (
 
 // Font family tokens and intermediate weight.
 const (
-	FontSans         = ""
+	FontSans         = "Inter Variable"
 	FontMono         = "monospace"
 	FontSerif        = "serif"
 	WeightSemimedium = s.Weight(450)
@@ -110,17 +110,17 @@ type ColorTokens struct {
 // once here so views stay well within MyGo's 224-pair table limit.
 var Colors = ColorTokens{
 	// Surfaces
-	Shell:                        s.LightDark(s.Hex("#f7f7f7"), s.Hex("#000000")),
-	Container:                    s.LightDark(s.Hex("#ffffff"), s.Hex("#111111")),
-	ContainerRecessed:            s.LightDark(s.Hex("#fcfcfc"), s.Hex("#111111")),
-	Modal:                        s.LightDark(s.Hex("#ffffff"), s.Hex("#222222")),
-	Card:                         s.LightDark(s.RGBA(0, 0, 0, 0.016), s.RGBA(255, 255, 255, 0.036)),
+	Shell:                        s.LightDark(s.Hex("#f5f5f5"), s.Hex("#0a0a0a")),
+	Container:                    s.LightDark(s.Hex("#ffffff"), s.Hex("#121212")),
+	ContainerRecessed:            s.LightDark(s.Hex("#fcfcfc"), s.Hex("#0f0f0f")),
+	Modal:                        s.LightDark(s.Hex("#ffffff"), s.Hex("#1a1a1a")),
+	Card:                         s.LightDark(s.RGBA(0, 0, 0, 0.03), s.RGBA(255, 255, 255, 0.045)),
 	Sunken:                       s.LightDark(s.RGBA(0, 0, 0, 0.05), s.RGBA(0, 0, 0, 0.40)),
 	Overlay:                      s.LightDark(s.RGBA(0, 0, 0, 0.36), s.RGBA(0, 0, 0, 0.62)),
 	Standout:                     s.LightDark(s.Hex("#202020"), s.Hex("#222222")),
-	Component:                    s.LightDark(s.RGBA(0, 0, 0, 0.058), s.RGBA(255, 255, 255, 0.071)),
-	ComponentHover:               s.LightDark(s.RGBA(0, 0, 0, 0.090), s.RGBA(255, 255, 255, 0.106)),
-	ComponentActive:              s.LightDark(s.RGBA(0, 0, 0, 0.122), s.RGBA(255, 255, 255, 0.133)),
+	Component:                    s.LightDark(s.RGBA(0, 0, 0, 0.055), s.RGBA(255, 255, 255, 0.075)),
+	ComponentHover:               s.LightDark(s.RGBA(0, 0, 0, 0.085), s.RGBA(255, 255, 255, 0.11)),
+	ComponentActive:              s.LightDark(s.RGBA(0, 0, 0, 0.115), s.RGBA(255, 255, 255, 0.14)),
 	ComponentOnContainerSubtle:   s.LightDark(s.Hex("#ffffff"), s.RGBA(255, 255, 255, 0.036)),
 	ComponentOnContainerStrong:   s.LightDark(s.Hex("#ffffff"), s.RGBA(255, 255, 255, 0.071)),
 	ComponentOnContainerStrongHv: s.LightDark(s.Hex("#f9f9f9"), s.RGBA(255, 255, 255, 0.106)),
@@ -129,7 +129,7 @@ var Colors = ColorTokens{
 	// Foregrounds
 	ForegroundPrimary:   s.LightDark(s.RGBA(0, 0, 0, 0.875), s.RGBA(255, 255, 255, 0.929)),
 	ForegroundParagraph: s.LightDark(s.RGBA(0, 0, 0, 0.66), s.RGBA(255, 255, 255, 0.72)),
-	ForegroundSecondary: s.LightDark(s.Hex("#646464"), s.Hex("#b4b4b4")),
+	ForegroundSecondary: s.LightDark(s.Hex("#666666"), s.Hex("#a3a3a3")),
 	ForegroundTertiary:  s.LightDark(s.RGBA(0, 0, 0, 0.447), s.RGBA(255, 255, 255, 0.431)),
 	ForegroundDisabled:  s.LightDark(s.RGBA(0, 0, 0, 0.267), s.RGBA(255, 255, 255, 0.376)),
 	ForegroundBrand:     s.LightDark(s.Hex("#0d74ce"), s.Hex("#70b8ff")),

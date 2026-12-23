@@ -175,6 +175,62 @@ func (h hold) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result
 	<-ctx.Done()
 	return ai.Result{}, ctx.Err()
 }
+
+type thinkingProvider struct {
+	progressed chan struct{}
+	release    chan struct{}
+}
+
+func (p thinkingProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
+	if err := q.Progress("short thought"); err != nil {
+		return ai.Result{}, err
+	}
+	close(p.progressed)
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return ai.Result{}, ctx.Err()
+	}
+	if err := emit("ok"); err != nil {
+		return ai.Result{}, err
+	}
+	return ai.Result{Message: ai.Message{Role: "assistant", Content: "ok"}, Stop: "stop"}, nil
+}
+
+func TestThinkingFlushesBeforeModelCompletes(t *testing.T) {
+	p := thinkingProvider{progressed: make(chan struct{}), release: make(chan struct{})}
+	c := config(t)
+	c.Engine.Providers["test-model"] = p
+	r := start(t, c)
+	defer r.Close()
+	id := session(t, r)
+	if _, e := r.Submit(t.Context(), id, "think", "go"); e != nil {
+		t.Fatal(e)
+	}
+	<-p.progressed
+	deadline := time.Now().Add(2 * time.Second)
+	seen := false
+	for !seen && time.Now().Before(deadline) {
+		evs, err := r.Events(t.Context(), id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range evs {
+			if ev.Type == "thinking.delta" && ev.Data == "short thought" {
+				seen = true
+			}
+		}
+		if !seen {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	close(p.release)
+	if !seen {
+		t.Fatal("thinking.delta not persisted while model still running")
+	}
+	wait(t, r, id, "completed")
+}
+
 func TestCancel(t *testing.T) {
 	c := config(t)
 	h := hold{make(chan struct{})}

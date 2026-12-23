@@ -3,8 +3,8 @@ package desktop
 import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -12,7 +12,7 @@ import (
 func (a *app) settingsNav() {
 	ui.Dynamic(func() {
 		a.rev.Get()
-		layout.NavItem(layout.Item{Icon: lucide.Left, Label: a.tr("backToChat")}, func() {
+		layout.NavItem(layout.Item{Icon: phosphor.Left, Label: a.tr("backToChat")}, func() {
 			a.settings("")
 		})
 	})
@@ -25,22 +25,18 @@ func (a *app) settingsNav() {
 					group, id string
 					icon      *ui.SVG
 				}{
-					{"groupPersonal", "general", lucide.Sliders},
-					{"", "appearance", lucide.Gear},
-					{"", "shortcuts", lucide.Keys},
-					{"groupDevice", "devices", lucide.Device},
+					{"groupPersonal", "general", phosphor.Sliders},
+					{"", "appearance", phosphor.Gear},
+					{"", "shortcuts", phosphor.Keys},
+					{"groupDevice", "devices", phosphor.Device},
 					{"", "providers", providerGlobeIcon},
-					{"", "projects", lucide.Folder},
+					{"", "projects", phosphor.Folder},
 				} {
 					item := item
 					if item.group != "" {
 						display.Caption(a.tr(item.group))
 					}
-					hint := ""
-					if item.id == "devices" && a.connection != "" {
-						hint = a.connectionLabel(a.connection)
-					}
-					layout.NavItem(layout.Item{Icon: item.icon, Label: a.pageLabel(item.id), Hint: hint, Selected: cur == item.id}, func() {
+					layout.NavItem(layout.Item{Icon: item.icon, Label: a.pageLabel(item.id), Selected: cur == item.id}, func() {
 						a.page = item.id
 						a.bump()
 					}).Key(item.id)
@@ -104,7 +100,7 @@ func (a *app) options() (string, string, []overlay.CommandOption) {
 		for _, s := range a.sessions {
 			s := s
 			if matches(s.Title+" "+s.Workspace, query) {
-				rows = append(rows, overlay.CommandOption{Title: s.Title, Hint: s.Workspace, Icon: lucide.Search, Run: func() {
+				rows = append(rows, overlay.CommandOption{Title: s.Title, Hint: s.Workspace, Icon: phosphor.Search, Run: func() {
 					a.page = ""
 					a.clearDraft()
 					a.openSession(s.ID)
@@ -119,7 +115,7 @@ func (a *app) options() (string, string, []overlay.CommandOption) {
 		for _, target := range a.targets {
 			target := target
 			if matches(a.hostName(target.Name), query) {
-				rows = append(rows, overlay.CommandOption{Title: a.hostName(target.Name), Icon: lucide.Device, Run: func() {
+				rows = append(rows, overlay.CommandOption{Title: a.hostName(target.Name), Icon: phosphor.Device, Run: func() {
 					a.switchTarget(target)
 					a.show("new-project")
 				}})
@@ -130,7 +126,7 @@ func (a *app) options() (string, string, []overlay.CommandOption) {
 		for _, name := range a.info.Workspaces {
 			name := name
 			if matches(name, query) {
-				rows = append(rows, overlay.CommandOption{Title: name, Icon: lucide.Folder, Run: func() {
+				rows = append(rows, overlay.CommandOption{Title: name, Icon: phosphor.Folder, Run: func() {
 					a.choose(name, canonicalDialog(a.dialog) == "choose-project")
 				}})
 			}

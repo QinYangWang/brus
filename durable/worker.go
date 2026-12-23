@@ -357,10 +357,10 @@ func (r *Runtime) execute(s step) {
 		}
 		progress := func(d string) error {
 			thinking.WriteString(d)
-			if thinking.Len() >= 1024 {
-				return flushThinking()
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return ctx.Err()
+			return flushThinking()
 		}
 		eng := r.engineSnapshot()
 		result, failure = eng.Generate(ctx, ai.Request{Model: s.model, Messages: s.messages, Effort: s.effort, Progress: progress}, func(d string) error {

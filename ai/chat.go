@@ -79,7 +79,7 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 	if err != nil {
 		return zero, err
 	}
-	return p.post(ctx, body, false, func(src io.Reader) (Result, error) { return parse(src, emit) })
+	return p.post(ctx, body, false, func(src io.Reader) (Result, error) { return parse(src, emit, q.Progress) })
 }
 func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io.Reader) (Result, error)) (Result, error) {
 	var zero Result
@@ -131,7 +131,11 @@ func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io
 		}
 	}
 }
-func parse(src io.Reader, emit Emit) (Result, error) {
+func parse(src io.Reader, emit Emit, progress ...Emit) (Result, error) {
+	var prog Emit
+	if len(progress) > 0 {
+		prog = progress[0]
+	}
 	var r Result
 	r.Message.Role = "assistant"
 	s := bufio.NewScanner(io.LimitReader(src, 32<<20))
@@ -171,8 +175,10 @@ func parse(src io.Reader, emit Emit) (Result, error) {
 			Choices []struct {
 				Finish string `json:"finish_reason"`
 				Delta  struct {
-					Content string
-					Calls   []struct {
+					Content          string
+					Reasoning        string `json:"reasoning"`
+					ReasoningContent string `json:"reasoning_content"`
+					Calls            []struct {
 						Index int
 						Call
 					} `json:"tool_calls"`
@@ -200,6 +206,15 @@ func parse(src io.Reader, emit Emit) (Result, error) {
 		for _, v := range chunk.Choices {
 			if v.Finish != "" {
 				r.Stop = v.Finish
+			}
+			think := v.Delta.ReasoningContent
+			if think == "" {
+				think = v.Delta.Reasoning
+			}
+			if think != "" && prog != nil {
+				if err := prog(think); err != nil {
+					return r, err
+				}
 			}
 			if d := v.Delta.Content; d != "" {
 				content.WriteString(d)

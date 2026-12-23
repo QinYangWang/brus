@@ -1,0 +1,484 @@
+package desktop
+
+import (
+	"bytes"
+	"image/png"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/components/action"
+	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/theme"
+	"github.com/QinYangWang/brus/durable"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+func seedRedesignShell(a *app) {
+	a.lang = 1
+	a.info = durable.Info{
+		Workspaces: []string{"brus", "magpie"},
+		Models:     []string{"openai/gpt-4.1", "anthropic/claude-sonnet-4", "local/qwen3-coder"},
+		ModelProviders: map[string]string{
+			"openai/gpt-4.1":            "OpenAI",
+			"anthropic/claude-sonnet-4": "Anthropic",
+			"local/qwen3-coder":         "Ollama",
+		},
+	}
+	a.model, a.effort = 0, 3
+	a.sessions = []durable.Session{
+		{ID: "s1", Workspace: "brus", Title: "Fix retry backoff in HTTP client", Status: "waiting", Model: a.info.Models[0]},
+		{ID: "s2", Workspace: "brus", Title: "Add session fork shortcut", Status: "completed", Model: a.info.Models[0]},
+		{ID: "s3", Workspace: "brus", Title: "SSE reconnect test", Status: "running", Model: a.info.Models[0]},
+		{ID: "s4", Workspace: "magpie", Title: "Stream idle timeout handling", Status: "waiting", Model: a.info.Models[0]},
+	}
+}
+
+func seedRedesignReview(a *app) {
+	now := time.Date(2026, 12, 23, 20, 30, 0, 0, time.Local).Unix()
+	orig := "package client\n\nimport (\n\t\"context\"\n\t\"net/http\"\n\t\"time\"\n)\n\nfunc (c *Client) do(ctx context.Context, req *http.Request) (*http.Response, error) {\n\tfor attempt := 0; ; attempt++ {\n\t\tresp, err := c.http.Do(req)\n\t\tif err == nil && resp.StatusCode != http.StatusBadGateway {\n\t\t\treturn resp, nil\n\t\t}\n\t\tif attempt >= 5 {\n\t\t\treturn resp, err\n\t\t}\n\t\ttime.Sleep(time.Second)\n\t}\n}\n"
+	prop := "package client\n\nimport (\n\t\"context\"\n\t\"math/rand/v2\"\n\t\"net/http\"\n\t\"time\"\n)\n\nfunc (c *Client) do(ctx context.Context, req *http.Request) (*http.Response, error) {\n\tfor attempt := 0; ; attempt++ {\n\t\tresp, err := c.http.Do(req)\n\t\tif err == nil && resp.StatusCode != http.StatusBadGateway {\n\t\t\treturn resp, nil\n\t\t}\n\t\tif attempt >= 5 {\n\t\t\treturn resp, err\n\t\t}\n\t\tdelay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\t\ttimer := time.NewTimer(delay/2 + time.Duration(rand.Int64N(int64(delay/2))))\n\t\tselect {\n\t\tcase <-ctx.Done():\n\t\t\ttimer.Stop()\n\t\t\treturn nil, ctx.Err()\n\t\tcase <-timer.C:\n\t\t}\n\t}\n}\n"
+	a.diff = &editor.DiffState{Old: editor.NewBuffer(orig), New: editor.NewBuffer(prop), Layout: editor.DiffUnified}
+	a.code = &editor.State{Buffer: a.diff.New, ReadOnly: true}
+	a.snap = durable.Snapshot{
+		Session:   durable.Session{ID: "s1", Workspace: "brus", Title: "Fix retry backoff in HTTP client", Status: "waiting", Model: a.info.Models[0], Run: "r2", Effort: "high", Mode: "ask"},
+		Approval:  "task-2",
+		Arguments: `{"path":"client/client.go","old":"time.Sleep(time.Second)"}`,
+		Change:    &durable.Change{Path: "client/client.go", Task: "task-2", Original: orig, Proposed: prop},
+		Usage:     ai.Usage{Input: 18420, Output: 2130},
+		Entries: []durable.Entry{
+			{ID: 1, RunID: "r1", Status: "completed", Created: now - 900, Finished: now - 878, Message: ai.Message{Role: "user", Content: "Find where HTTP retries happen in our client and explain why 502s are retried immediately."}},
+			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "r1c1", Function: ai.Function{Name: "grep", Arguments: `{"query":"retry","path":"client"}`}}}}},
+			{ID: 3, RunID: "r1", Status: "completed", Created: now - 879, Finished: now - 878, Message: ai.Message{Role: "assistant", Content: "Retries are handled in `do` inside `client/client.go` with a fixed one-second sleep and no backoff."}},
+			{ID: 4, RunID: "r2", Status: "waiting", Created: now - 32, Message: ai.Message{Role: "user", Content: "Add capped exponential backoff with full jitter, respect context cancellation, and cap at 5 attempts."}},
+			{ID: 5, RunID: "r2", Status: "waiting", Created: now - 30, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
+				{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"client/client.go"}`}},
+				{ID: "c2", Function: ai.Function{Name: "grep", Arguments: `{"query":"do(ctx","path":"client"}`}},
+				{ID: "c3", Function: ai.Function{Name: "edit", Arguments: `{"path":"client/client.go","old":"time.Sleep(time.Second)","content":"delay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\ttimer := time.NewTimer(delay/2)\n\tselect {\n\tcase <-ctx.Done():\n\tcase <-timer.C:\n\t}"}`}},
+			}}},
+			{ID: 6, RunID: "r2", Status: "waiting", Created: now - 28, Message: ai.Message{Role: "tool", CallID: "c1", Content: "package client ..."}},
+			{ID: 7, RunID: "r2", Status: "waiting", Created: now - 26, Message: ai.Message{Role: "assistant", Content: "I replaced the fixed sleep with exponential backoff capped at 30s and full jitter, using a timer so cancellation stops the wait cleanly.\n\n- Backoff starts at 1s and never exceeds 30s.\n- Context cancellation returns `ctx.Err()` immediately.\n\nThe edit to `client/client.go` is ready for review."}},
+		},
+	}
+}
+
+func newDesktopTester(a *app, dark bool) *ui.Tester {
+	a.theme = 1
+	if dark {
+		a.theme = 2
+	}
+	v := ui.NewTester(a.view, 1600, 900)
+	v.SetLocale("en")
+	v.SetTitleBar(ui.TitleBar{Height: 40, Left: 72, Bottom: 27})
+	v.SetDark(dark)
+	for range 4 {
+		v.Frame()
+	}
+	return v
+}
+
+func saveDesktopPreview(t *testing.T, name string, view func() *ui.Tester) {
+	t.Helper()
+	dir := os.Getenv("BRUS_PREVIEW_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	v := view()
+	for range 3 {
+		v.Frame()
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, v.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func accessButton(infos []ui.AccessInfo, name string) (ui.AccessInfo, bool) {
+	for _, info := range infos {
+		if info.Role == ui.RoleButton && info.Name == name {
+			return info, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func countAccessButton(infos []ui.AccessInfo, name string) int {
+	n := 0
+	for _, info := range infos {
+		if info.Role == ui.RoleButton && info.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func TestNewTaskScreenRedesign(t *testing.T) {
+	a := &app{host: "Local", chosen: true}
+	seedRedesignShell(a)
+	v := newDesktopTester(a, false)
+
+	if !v.HasText("What would you like to do?") || !v.HasText("Map project structure and entrypoints") {
+		t.Fatal("new-task hero or starters missing", v.Texts())
+	}
+	send, ok := accessButton(v.AccessAll(), "Send")
+	if !ok || !send.Disabled {
+		t.Fatalf("empty composer should have disabled send: %+v ok=%v", send, ok)
+	}
+	// Starters fill the draft rather than auto-submitting.
+	if err := v.Click("Map project structure and entrypoints"); err != nil {
+		t.Fatal(err)
+	}
+	a.syncState()
+	v.Frame()
+	if a.input != "Map project structure and entrypoints" || a.snap.Session.ID != "" {
+		t.Fatalf("starter should only fill draft: input=%q session=%q", a.input, a.snap.Session.ID)
+	}
+	send, ok = accessButton(v.AccessAll(), "Send")
+	if !ok || send.Disabled {
+		t.Fatalf("populated composer should enable send: %+v ok=%v", send, ok)
+	}
+
+	// Borderless permission mode select in the composer updates state.
+	if err := v.Click("File permissions"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if err := v.Click("Write"); err != nil {
+		t.Fatal(err, v.Texts())
+	}
+	v.Frame()
+	if a.mode != 2 {
+		t.Fatalf("mode select = %d, want write (2)", a.mode)
+	}
+
+	saveDesktopPreview(t, "screen-1-new-task", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true}
+		seedRedesignShell(b)
+		pv := newDesktopTester(b, false)
+		pv.SetScale(2)
+		return pv
+	})
+	saveDesktopPreview(t, "screen-1-new-task-dark", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true}
+		seedRedesignShell(b)
+		pv := newDesktopTester(b, true)
+		pv.SetScale(2)
+		return pv
+	})
+}
+
+func TestWorkingReviewScreenRedesign(t *testing.T) {
+	a := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}, panel: 0}
+	seedRedesignShell(a)
+	seedRedesignReview(a)
+	v := newDesktopTester(a, false)
+
+	for _, want := range []string{"client/client.go", "+6", "is ready for review", "Approve once", "Reject"} {
+		if !v.HasText(want) {
+			t.Fatalf("working review missing %q: %v", want, v.Texts())
+		}
+	}
+	// The pending diff shows in the Diff tab (not plain proposal code), with one approval CTA.
+	if a.diff == nil || !strings.Contains(a.diff.New.String(), "math/rand/v2") || a.panelSig.Peek() != 0 {
+		t.Fatal("unified diff content or Diff tab missing")
+	}
+	if n := countAccessButton(v.AccessAll(), "Approve once"); n != 1 {
+		t.Fatalf("want exactly one approval CTA, got %d", n)
+	}
+	if err := v.Click("Proposal"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if a.panelSig.Peek() != 1 {
+		t.Fatalf("Proposal tab not selected: %d", a.panelSig.Peek())
+	}
+	if err := v.Click("Diff"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if a.panelSig.Peek() != 0 {
+		t.Fatalf("Diff tab not selected: %d", a.panelSig.Peek())
+	}
+
+	// Closing the side pane surfaces a single inline approval strip instead of duplicates.
+	a.sideOpen = false
+	a.syncState()
+	v.Frame()
+	if n := countAccessButton(v.AccessAll(), "Approve once"); n != 1 {
+		t.Fatalf("inline approval CTA count = %d, want 1", n)
+	}
+
+	saveDesktopPreview(t, "screen-2-changes-review", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}, panel: 0}
+		seedRedesignShell(b)
+		seedRedesignReview(b)
+		pv := newDesktopTester(b, false)
+		pv.SetScale(2)
+		return pv
+	})
+	saveDesktopPreview(t, "screen-2-changes-review-dark", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}, panel: 0}
+		seedRedesignShell(b)
+		seedRedesignReview(b)
+		pv := newDesktopTester(b, true)
+		pv.SetScale(2)
+		return pv
+	})
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRedesignNoUnboundSignalWarnings(t *testing.T) {
+	buf := &lockedBuffer{}
+	prev := log.Writer()
+	log.SetOutput(buf)
+	defer log.SetOutput(prev)
+
+	a := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}}
+	seedRedesignShell(a)
+	seedRedesignReview(a)
+	v := newDesktopTester(a, false)
+	for _, mode := range []int{1, 2, 0} {
+		a.modeSig.Set(mode)
+		a.syncState()
+		v.Frame()
+	}
+	if out := buf.String(); strings.Contains(out, "reads a signal outside any binding") {
+		t.Fatalf("unbound signal reads logged:\n%s", out)
+	}
+}
+
+func TestWindowsTitleBarAndRightPaneClearance(t *testing.T) {
+	for _, paneOpen := range []bool{true, false} {
+		a := &app{host: "Local", chosen: true, sideOpen: paneOpen}
+		if paneOpen {
+			a.sideTab, a.sideTabs = "变更", []string{"变更"}
+		}
+		seedRedesignShell(a)
+		seedRedesignReview(a)
+		v := ui.NewTester(a.view, 1240, 820)
+		v.SetLocale("en")
+		// Windows TitleBarHidden metrics: 40px tall, 3×46px caption buttons on the right.
+		v.SetTitleBar(ui.TitleBar{Height: 40, Right: 138, Bottom: 40})
+		for range 3 {
+			v.Frame()
+		}
+		const captionLeft = float32(1240 - 138)
+		if paneOpen {
+			for _, label := range []string{"New tab", "Collapse right sidebar"} {
+				r, ok := v.Find(label)
+				if !ok || r.X+r.W > captionLeft-4 {
+					t.Fatalf("%s overlaps Windows caption buttons: %+v ok=%v", label, r, ok)
+				}
+			}
+			// Center toolbar buttons sit next to the right pane, not 146px away from it.
+			sum, ok := v.Find("Summary")
+			if !ok {
+				t.Fatal("Summary toggle missing")
+			}
+			paneLeft := float32(1240) - min(float32(540), max(float32(340), float32(1240)*0.36))
+			if sum.X+sum.W > paneLeft-2 || paneLeft-(sum.X+sum.W) > 16 {
+				t.Fatalf("center toolbar right gap wrong: summaryRight=%.1f paneLeft=%.1f", sum.X+sum.W, paneLeft)
+			}
+		} else {
+			sum, ok := v.Find("Summary")
+			if !ok || sum.X+sum.W > captionLeft-4 {
+				t.Fatalf("center Summary button overlaps caption buttons: %+v ok=%v", sum, ok)
+			}
+		}
+	}
+}
+
+func TestSideTabsDeduplicateCanonicalIDs(t *testing.T) {
+	a := &app{}
+	a.setSideTab("变更")
+	a.setSideTab("changes")
+	a.setSideTab("新标签页")
+	a.setSideTab("new")
+	if len(a.sideTabs) != 2 {
+		t.Fatalf("canonical duplicate tabs created: %v", a.sideTabs)
+	}
+}
+
+func TestSummaryExpandKeepsHeaderButtonAndTitleSize(t *testing.T) {
+	a := &app{host: "Local", chosen: true}
+	seedRedesignShell(a)
+	seedRedesignReview(a)
+	a.summaryOpen = false
+	a.sideOpen = false
+	v := newDesktopTester(a, false)
+
+	before, ok := v.Find("Summary")
+	if !ok || before.W != 28 || before.H != 28 {
+		t.Fatalf("topbar Summary button before expand = %+v", before)
+	}
+	if err := v.Click("Summary"); err != nil {
+		t.Fatal(err)
+	}
+	a.syncState()
+	for range 3 {
+		v.Frame()
+	}
+	if !a.summaryOpen {
+		t.Fatal("Summary did not open")
+	}
+	closeR, ok1 := v.Find("Close summary")
+	sideR, ok2 := v.Find("Right sidebar")
+	if !ok1 || !ok2 || closeR.W != before.W || closeR.H != before.H || sideR.W != before.W || sideR.H != before.H {
+		t.Fatalf("expanded header buttons changed size: close=%+v side=%+v want %v", closeR, sideR, before)
+	}
+	// Reopening via close restores the exact original topbar button size.
+	if err := v.Click("Close summary"); err != nil {
+		t.Fatal(err)
+	}
+	a.syncState()
+	for range 3 {
+		v.Frame()
+	}
+	after, ok := v.Find("Summary")
+	if !ok || after.W != before.W || after.H != before.H {
+		t.Fatalf("topbar Summary button after collapse = %+v, want %+v", after, before)
+	}
+}
+
+func TestMenuFollowsWindowThemeAndClosesWithoutGhost(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		clicked := 0
+		v := ui.NewTester(func() {
+			theme.Apply(theme.Light)
+			if dark {
+				theme.Apply(theme.Dark)
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(40)).Children(func() {
+				action.Button("更多操作测试", action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Menu(func(m *ui.Menu) {
+					overlay.StyleMenu(m)
+					m.Item("复制菜单项").OnClick(func() { clicked++ })
+					m.Item("删除菜单项").Danger().OnClick(func() {})
+				})
+			})
+		}, 480, 360)
+		v.SetLocale("zh-Hans")
+		for range 3 {
+			v.Frame()
+		}
+		bgBefore := v.Image().RGBAAt(200, 200)
+		if err := v.Click("更多操作测试"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		v.Frame()
+		if v.SystemMenu() != nil {
+			t.Fatal("menu opened as native system menu instead of window-drawn menu")
+		}
+		r, ok := v.Find("复制菜单项")
+		if !ok {
+			t.Fatal("drawn menu item not visible")
+		}
+		// Sample panel interior away from hovered text and highlight: bottom padding strip of panel.
+		img := v.Image()
+		panelBg := img.RGBAAt(int(r.X+6), int(r.Y+r.H)+8)
+		if !dark && (panelBg.R < 235 || panelBg.G < 235 || panelBg.B < 235) {
+			t.Fatalf("light theme menu has dark background: %+v", panelBg)
+		}
+		if dark && (panelBg.R > 60 || panelBg.G > 60 || panelBg.B > 60) {
+			t.Fatalf("dark theme menu has light background: %+v", panelBg)
+		}
+		// Click item: menu must disappear completely and leave zero rectangle behind.
+		if err := v.Click("复制菜单项"); err != nil {
+			t.Fatal(err)
+		}
+		for range 6 {
+			v.Frame()
+		}
+		if clicked != 1 || v.HasText("复制菜单项") {
+			t.Fatalf("menu click failed or menu still open: clicked=%d", clicked)
+		}
+		bgAfter := v.Image().RGBAAt(int(r.X+6), int(r.Y+r.H)+8)
+		if bgAfter != bgBefore {
+			t.Fatalf("ghost rectangle left after menu close: before=%+v after=%+v", bgBefore, bgAfter)
+		}
+	}
+}
+
+func TestSessionMenuStaysOpenOffRowAndFollowsTheme(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		a := &app{lang: 2, host: "Local", chosen: true, sessions: []durable.Session{{ID: "s1", Workspace: "brus", Title: "Fix retry backoff", Status: "completed"}}, info: durable.Info{Workspaces: []string{"brus"}}}
+		v := ui.NewTester(a.view, 900, 600)
+		v.SetLocale("zh-Hans")
+		if dark {
+			a.theme = 2
+		}
+		v.SetDark(dark)
+		v.SetTitleBar(ui.TitleBar{Height: 40, Left: 0, Right: 138, Bottom: 40})
+		for range 3 {
+			v.Frame()
+		}
+		if err := v.Hover("Fix retry backoff"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		if err := v.Click("更多操作 Fix retry backoff"); err != nil {
+			t.Fatal(err, v.Texts())
+		}
+		for range 3 {
+			v.Frame()
+		}
+		if v.SystemMenu() != nil || !v.HasText("重命名") {
+			t.Fatalf("expected window-drawn session menu, system=%v texts=%v", v.SystemMenu() != nil, v.Texts())
+		}
+		// Moving pointer away from the sidebar row must NOT dismiss the open menu.
+		v.MoveTo(ui.Point{X: 450, Y: 500})
+		v.Frame()
+		if !v.HasText("重命名") {
+			t.Fatal("session menu closed when pointer left sidebar row")
+		}
+		item, ok := v.Find("重命名")
+		if !ok {
+			t.Fatal("rename item missing")
+		}
+		bg := v.Image().RGBAAt(int(item.X+4), int(item.Y-3))
+		if !dark && bg.R < 235 {
+			t.Fatalf("light theme menu background not light: %+v", bg)
+		}
+		if dark && bg.R > 60 {
+			t.Fatalf("dark theme menu background not dark: %+v", bg)
+		}
+		// Escape closes menu cleanly without leftover layer nodes.
+		v.Key(0, ui.KeyEscape)
+		for range 5 {
+			v.Frame()
+		}
+		if v.HasText("重命名") {
+			t.Fatal("menu did not close on Escape")
+		}
+	}
+}

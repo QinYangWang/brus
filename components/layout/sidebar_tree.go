@@ -13,15 +13,15 @@ func SectionHeader(label string, trailing func()) ui.Element {
 	hovered := ui.NewSignal(false)
 	row := ui.Row().Style(
 		s.Width(s.Fill),
-		s.Height(26),
-		s.Padding(0, 4, 0, 8),
+		s.Height(28),
+		s.Padding(0, 6, 0, 9),
 		s.Align(s.Center),
 		s.Gap(4),
 	)
 	row.OnHover(func(in bool) { hovered.Set(in) })
 	row.Children(func() {
 		ui.Text(label).Style(
-			s.FontSize(11.5),
+			s.FontSize(12),
 			s.FontWeight(s.Medium),
 			s.TextColor(s.Palette.TextMuted),
 			s.MaxLines(1),
@@ -45,6 +45,7 @@ type SessionRowProps struct {
 	Running       bool
 	Pinned        bool
 	Disabled      bool
+	DotColor      s.Color
 	OnClick       func()
 	HoverTrailing func()
 }
@@ -53,6 +54,8 @@ type SessionRowProps struct {
 // running, and swapping trailing status for hover actions when hovered.
 func SessionRow(p SessionRowProps) ui.Element {
 	hovered := ui.NewSignal(false)
+	c := ui.Current()
+	showTrailing := func() bool { return hovered.Get() || (c != nil && c.PopoverMenuOpen()) }
 	bg := s.Transparent
 	if p.Selected {
 		bg = theme.Colors.Component
@@ -61,8 +64,8 @@ func SessionRow(p SessionRowProps) ui.Element {
 		s.Width(s.Fill),
 		s.Height(28),
 		s.Align(s.Center),
-		s.Radius(theme.RadiusMD),
-		s.Padding(0, 4, 0, 10),
+		s.Radius(theme.RadiusLG),
+		s.Padding(0, 6, 0, 9),
 		s.Gap(4),
 		s.Background(bg),
 		s.Hover(s.Background(theme.Colors.Component)),
@@ -82,7 +85,7 @@ func SessionRow(p SessionRowProps) ui.Element {
 		)
 		b.Children(func() {
 			l := ui.Text(p.Label).Style(
-				s.FontSize(12.5),
+				s.FontSize(13),
 				s.Grow(1),
 				s.MinWidth(0),
 				s.MaxLines(1),
@@ -97,14 +100,20 @@ func SessionRow(p SessionRowProps) ui.Element {
 		}
 
 		if p.HoverTrailing != nil {
-			ui.Show(hovered.Get, func() {
+			ui.Show(showTrailing, func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(p.HoverTrailing)
 			})
 		}
-		ui.Show(func() bool { return !hovered.Get() || p.HoverTrailing == nil }, func() {
+		ui.Show(func() bool { return !showTrailing() || p.HoverTrailing == nil }, func() {
 			if p.Running {
 				ui.Row().Style(s.Align(s.Center), s.Padding(0, 4, 0, 0), s.NoShrink(true)).Children(func() {
-					feedback.Spinner(feedback.SpinnerProps{Size: 14})
+					feedback.Spinner(feedback.SpinnerProps{Size: 13})
+				})
+				return
+			}
+			if p.DotColor.IsSet() {
+				ui.Row().Style(s.Align(s.Center), s.Padding(0, 4, 0, 2), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(theme.RadiusFull), s.Background(p.DotColor))
 				})
 				return
 			}

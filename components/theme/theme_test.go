@@ -54,13 +54,13 @@ func TestApplyTracksSystemAppearance(t *testing.T) {
 
 	v.SetDark(false)
 	v.Frame()
-	if isDark || bg != s.Hex("#f7f7f7") {
+	if isDark || bg != s.Hex("#f5f5f5") {
 		t.Fatalf("system light failed: dark=%v bg=%v", isDark, bg)
 	}
 
 	v.SetDark(true)
 	v.Frame()
-	if !isDark || bg != s.Hex("#000000") {
+	if !isDark || bg != s.Hex("#0a0a0a") {
 		t.Fatalf("system dark failed: dark=%v bg=%v", isDark, bg)
 	}
 

@@ -11,8 +11,9 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/theme"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -22,10 +23,10 @@ import (
 )
 
 var (
-	providerDotsIcon  = lucide.MoreHorizontal
-	providerHelpIcon  = lucide.HelpCircle
-	providerGlobeIcon = lucide.Globe
-	providerCheckIcon = lucide.Check
+	providerDotsIcon  = phosphor.MoreHorizontal
+	providerHelpIcon  = phosphor.HelpCircle
+	providerGlobeIcon = phosphor.Globe
+	providerCheckIcon = phosphor.Check
 )
 
 // Brus-owned provider presets for API keys (Magpie is only one of them).
@@ -208,6 +209,7 @@ func (a *app) openSubscriptionForm(key string) {
 	a.prov.login = nil
 	a.prov.loginPaste = ""
 	a.prov.providerError = ""
+	a.prov.providerNotice = ""
 	a.syncState()
 }
 
@@ -257,6 +259,8 @@ func (a *app) modelDropdownText() *dcomp.ModelDropdownText {
 		ClearLabel:        a.tr("ddClearLabel"),
 		Clear:             a.tr("ddClear"),
 		EmptyText:         a.tr("ddEmpty"),
+		ScrollUp:          a.tr("scrollUp"),
+		ScrollDown:        a.tr("scrollDown"),
 	}
 }
 
@@ -265,262 +269,309 @@ func (a *app) renderProviderSettings() {
 	a.bindSignals()
 	a.ensureProvidersLoaded()
 	title := a.tr("pageProviders")
-	if canonicalPage(a.page) == "providers" {
+	onProvidersPage := canonicalPage(a.page) == "providers"
+	if onProvidersPage {
 		layout.SettingsIntro(a.tr("provIntro"))
 		title = a.tr("modelServices")
 	}
-	layout.SettingsSection(title, func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			if len(a.prov.items) == 0 {
-				message := a.tr("noProviders")
-				if a.prov.loading {
-					message = a.tr("loadingProviders")
-				}
-				display.Text(message).Style(style.Padding(14, 12), style.FontSize(13), style.TextColor(style.Palette.TextMuted))
-			}
-			for i, p := range a.prov.items {
-				layout.SettingsDivider(i == 0)
-				ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(10), style.Align(style.Center)).Children(func() {
-					dcomp.ProviderBadge(providerBrandKey(p), 32, 18)
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-						display.Text(p.Name).Tooltip(p.Name).Style(style.FontSize(14), style.MaxLines(1), style.Ellipsis("…"))
-						sub := p.Detail
-						if p.Email != "" {
-							sub = p.Email
-						}
-						display.Text(sub).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
-					})
-					if p.QuotaPct > 0 {
-						display.Textf("%d%%", p.QuotaPct).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
-					}
-					opts := p.AvailableModels
-					if len(opts) == 0 {
-						opts = p.Models
-					}
-					if len(opts) > 0 {
-						if a.prov.modelDrop == nil {
-							a.prov.modelDrop = map[string]*dcomp.ModelDropdownState{}
-						}
-						st := a.prov.modelDrop[p.ID]
-						if st == nil {
-							st = &dcomp.ModelDropdownState{}
-							a.prov.modelDrop[p.ID] = st
-						}
-						st.Text = a.modelDropdownText()
-						pid := p.ID
-						pname := p.Name
-						dcomp.ModelDropdown(a.tr("modelsListPrefix")+p.Name, opts, p.Models, st, false, a.prov.loading, func(next []string) {
-							if len(next) == 0 {
-								a.prov.providerNotice = a.tr("keepOneModel")
-								a.bump()
-								return
-							}
-							updatedMsg := a.trf("updatedModelsFmt", pname, len(next))
-							a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
-								_, err := pc.SetProviderModels(context.Background(), pid, next)
-								if err != nil {
-									return "", err
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Margin(14, 0, 0, 0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			display.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Semibold), style.Grow(1))
+			ui.Show(func() bool { a.rev.Get(); return a.prov.mode == "" }, func() {
+				dcomp.ProviderPopover(a.tr("addProvider"), a.tr("searchProvider"), a.prov.popoverOpenSig, a.prov.popoverQuerySig, func(next bool) {
+					a.prov.popoverOpen = next
+					setSig(a.prov.popoverOpenSig, next)
+				}, func() {
+					layout.ScrollAreaMax(360).Children(func() {
+						ui.Dynamic(func() {
+							a.rev.Get()
+							query := a.prov.popoverQuerySig.Get()
+							ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+								subHeader := false
+								apiHeader := false
+								for _, cat := range a.prov.catalog {
+									cat := cat
+									if !matches(cat.Name, query) {
+										continue
+									}
+									if !subHeader {
+										display.Text(a.tr("subscription")).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted), style.Padding(6, 8, 4, 8))
+										subHeader = true
+									}
+									item := overlay.MenuItem(cat.Name, "sub:"+cat.Key)
+									item.Children(func() {
+										dcomp.ProviderBrandIcon(cat.Key, 16, style.Palette.Text)
+										display.Text(cat.Name).Style(style.FontSize(13.5), style.TextColor(style.Palette.Text))
+									})
+									item.OnClick(func() { a.openSubscriptionForm(cat.Key) })
 								}
-								return updatedMsg, nil
+								for i, preset := range apiPresets {
+									i, preset := i, preset
+									label := a.presetLabel(preset)
+									if !matches(label, query) && !matches(preset.Name, query) {
+										continue
+									}
+									if !apiHeader {
+										display.Text(a.tr("apiKeySection")).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted), style.Padding(6, 8, 4, 8))
+										apiHeader = true
+									}
+									item := overlay.MenuItem(label, "api:"+preset.Name)
+									item.Children(func() {
+										dcomp.ProviderBrandIcon(preset.Name+" "+preset.BaseURL, 16, style.Palette.Text)
+										display.Text(label).Style(style.FontSize(13.5), style.TextColor(style.Palette.Text))
+									})
+									item.OnClick(func() {
+										a.prov.popoverOpen = false
+										a.prov.mode = "api"
+										a.prov.selectedPreset = i
+										a.prov.providerError = ""
+										a.prov.formModels = nil
+										a.prov.formModelsAvail = nil
+										a.syncState()
+									})
+								}
 							})
 						})
-					}
-					menuBtn := action.IconButton(providerDotsIcon, a.tr("providerMenuPrefix")+p.Name, action.ButtonProps{Tooltip: a.tr("moreActions"), IconColor: style.Palette.Text})
-					menuBtn.Menu(func(m *ui.Menu) {
-						overlay.StyleMenu(m)
-						m.Item(a.tr("viewModels")).OnClick(func() {
-							if len(p.Models) == 0 {
-								a.prov.providerNotice = p.Name + a.tr("noRegModels")
-							} else {
-								a.prov.providerNotice = p.Name + a.tr("modelsSuffix") + strings.Join(p.Models, ", ")
-							}
+					})
+				})
+				helpBtn := action.IconButton(providerHelpIcon, a.tr("providerHelp"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Tooltip: a.tr("providerHelp")})
+				helpBtn.OnClick(func() {
+					a.prov.helpOpen = !a.prov.helpOpen
+					a.bump()
+				})
+			})
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.prov.helpOpen
+		}, func() {
+			layout.SettingsGroup(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(5)).Children(func() {
+					display.Text(a.tr("providerHelp1")).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text))
+					display.TextMuted(a.tr("providerHelp2"))
+				})
+			})
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.prov.providerNotice != ""
+		}, func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				layout.SettingsGroup(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(5, 6, 5, 14)).Children(func() {
+						layout.StatusDot(style.Palette.Success)
+						display.Text(func() string { a.rev.Get(); return a.prov.providerNotice }).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						action.IconButton(phosphor.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
+							a.prov.providerNotice = ""
 							a.bump()
 						})
-						m.Item(a.tr("deleteProvider")).OnClick(func() {
-							deletedMsg := a.tr("deletedProvider") + p.Name
-							a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
-								_, err := pc.RemoveProvider(context.Background(), p.ID)
-								return deletedMsg, err
+					})
+				})
+			})
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.prov.providerError != ""
+		}, func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				layout.SettingsGroup(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(5, 6, 5, 14)).Children(func() {
+						layout.StatusDot(style.Palette.Danger)
+						display.Text(func() string { a.rev.Get(); return a.prov.providerError }).Selectable().Style(style.FontSize(12.5), style.TextColor(style.Palette.Danger), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						action.IconButton(phosphor.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
+							a.prov.providerError = ""
+							a.bump()
+						})
+					})
+				})
+			})
+		})
+		formKey := ui.NewMemo(func() string {
+			a.rev.Get()
+			return fmt.Sprintf("%s:%s:%d:%s", a.prov.mode, a.prov.selectedSub, a.prov.selectedPreset, a.locale())
+		})
+		ui.DynamicOn(formKey.Get, func(string) {
+			if a.prov.mode != "" {
+				a.renderProviderForm()
+				return
+			}
+			layout.SettingsGroup(func() {
+				ui.Dynamic(func() {
+					a.rev.Get()
+					if len(a.prov.items) == 0 {
+						message := a.tr("noProviders")
+						if a.prov.loading {
+							message = a.tr("loadingProviders")
+						}
+						display.Text(message).Style(style.Padding(16, 14), style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					for i, p := range a.prov.items {
+						i, p := i, p
+						if i > 0 {
+							layout.SettingsDivider(false)
+						}
+						ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
+							dcomp.ProviderBadge(providerBrandKey(p), 36, 20)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								display.Text(p.Name).Tooltip(p.Name).Style(style.FontSize(14), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.MaxLines(1), style.Ellipsis("…"))
+								sub := p.Detail
+								if p.Email != "" {
+									sub = p.Email
+								}
+								if sub != "" {
+									display.Text(sub).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
+								}
+							})
+							ui.Row().Style(style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+								if p.QuotaPct > 0 {
+									display.Textf("%d%%", p.QuotaPct).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
+								}
+								opts := p.AvailableModels
+								if len(opts) == 0 {
+									opts = p.Models
+								}
+								var st *dcomp.ModelDropdownState
+								if len(opts) > 0 {
+									if a.prov.modelDrop == nil {
+										a.prov.modelDrop = map[string]*dcomp.ModelDropdownState{}
+									}
+									st = a.prov.modelDrop[p.ID]
+									if st == nil {
+										st = &dcomp.ModelDropdownState{}
+										a.prov.modelDrop[p.ID] = st
+									}
+									st.Text = a.modelDropdownText()
+									pid := p.ID
+									pname := p.Name
+									dcomp.ModelDropdown(a.tr("modelsListPrefix")+p.Name, opts, p.Models, st, false, a.prov.loading, func(next []string) {
+										if len(next) == 0 {
+											a.prov.providerNotice = a.tr("keepOneModel")
+											a.bump()
+											return
+										}
+										updatedMsg := a.trf("updatedModelsFmt", pname, len(next))
+										a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
+											_, err := pc.SetProviderModels(context.Background(), pid, next)
+											if err != nil {
+												return "", err
+											}
+											return updatedMsg, nil
+										})
+									}, providerBrandKey(p))
+								}
+								menuBtn := action.IconButton(providerDotsIcon, a.tr("providerMenuPrefix")+p.Name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Tooltip: a.tr("moreActions")})
+								menuBtn.Menu(func(m *ui.Menu) {
+									overlay.StyleMenu(m)
+									m.Item(a.tr("viewModels")).OnClick(func() {
+										if len(opts) > 0 && st != nil && st.Open != nil {
+											a.prov.providerNotice = ""
+											a.bump()
+											st.Open.Set(true)
+										} else {
+											a.prov.providerNotice = p.Name + a.tr("noRegModels")
+											a.bump()
+										}
+									})
+									m.Item(a.tr("deleteProvider")).OnClick(func() {
+										deletedMsg := a.tr("deletedProvider") + p.Name
+										a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
+											_, err := pc.RemoveProvider(context.Background(), p.ID)
+											return deletedMsg, err
+										})
+									})
+								})
 							})
 						})
-					})
-				})
-			}
-		})
-		layout.SettingsDivider(false)
-		ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Align(style.Center)).Children(func() {
-			dcomp.ProviderPopover(a.tr("addProvider"), a.tr("searchProvider"), a.prov.popoverOpenSig, a.prov.popoverQuerySig, func(next bool) {
-				a.prov.popoverOpen = next
-				setSig(a.prov.popoverOpenSig, next)
-			}, func() {
-				layout.ScrollAreaMax(360).Children(func() {
-					ui.Dynamic(func() {
-						a.rev.Get()
-						query := a.prov.popoverQuerySig.Get()
-						ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-							subHeader := false
-							apiHeader := false
-							for _, cat := range a.prov.catalog {
-								cat := cat
-								if !matches(cat.Name, query) {
-									continue
-								}
-								if !subHeader {
-									display.Text(a.tr("subscription")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Padding(8, 8, 4, 8))
-									subHeader = true
-								}
-								item := overlay.MenuItem(cat.Name, "sub:"+cat.Key)
-								item.Children(func() {
-									dcomp.ProviderBrandIcon(cat.Key, 16, style.Palette.Text)
-									display.Text(cat.Name).Style(style.FontSize(14), style.TextColor(style.Palette.Text))
-								})
-								item.OnClick(func() { a.openSubscriptionForm(cat.Key) })
-							}
-							for i, preset := range apiPresets {
-								i, preset := i, preset
-								label := a.presetLabel(preset)
-								if !matches(label, query) && !matches(preset.Name, query) {
-									continue
-								}
-								if !apiHeader {
-									display.Text(a.tr("apiKeySection")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Padding(10, 8, 4, 8))
-									apiHeader = true
-								}
-								item := overlay.MenuItem(label, "api:"+preset.Name)
-								item.Children(func() {
-									dcomp.ProviderBrandIcon(preset.Name+" "+preset.BaseURL, 16, style.Palette.Text)
-									display.Text(label).Style(style.FontSize(14), style.TextColor(style.Palette.Text))
-								})
-								item.OnClick(func() {
-									a.prov.popoverOpen = false
-									a.prov.mode = "api"
-									a.prov.selectedPreset = i
-									a.prov.providerError = ""
-									a.prov.formModels = nil
-									a.prov.formModelsAvail = nil
-									a.syncState()
-								})
-							}
-						})
-					})
+					}
 				})
 			})
-			ui.Spacer().Style(style.Grow(1))
-			helpBtn := action.IconButton(providerHelpIcon, a.tr("providerHelp"), action.ButtonProps{Tooltip: a.tr("providerHelp"), IconColor: style.Palette.Text})
-			helpBtn.OnClick(func() {
-				a.prov.helpOpen = !a.prov.helpOpen
-				a.bump()
-			})
 		})
-	})
-	ui.Show(func() bool {
-		a.rev.Get()
-		return a.prov.helpOpen
-	}, func() {
-		layout.Card().Style(style.Padding(12), style.Gap(6)).Children(func() {
-			display.Text(a.tr("providerHelp1")).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text))
-			display.TextMuted(a.tr("providerHelp2"))
-		})
-	})
-	ui.Show(func() bool {
-		a.rev.Get()
-		return a.prov.providerNotice != ""
-	}, func() {
-		display.Text(func() string {
-			a.rev.Get()
-			return a.prov.providerNotice
-		}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-	})
-	ui.Show(func() bool {
-		a.rev.Get()
-		return a.prov.providerError != ""
-	}, func() {
-		display.Text(func() string {
-			a.rev.Get()
-			return a.prov.providerError
-		}).Style(style.FontSize(12), style.TextColor(style.Palette.Danger)).Selectable()
-	})
-	formKey := ui.NewMemo(func() string {
-		a.rev.Get()
-		return fmt.Sprintf("%s:%s:%d:%s", a.prov.mode, a.prov.selectedSub, a.prov.selectedPreset, a.locale())
-	})
-	ui.DynamicOn(formKey.Get, func(string) {
-		if a.prov.mode != "" {
-			a.renderProviderForm()
-		}
 	})
 }
 
 func (a *app) renderProviderForm() {
-	layout.Card().Style(style.Padding(12), style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-			title := a.tr("addAPIProvider")
+	layout.SettingsGroup(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(16), style.Gap(12)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				title := a.tr("addAPIProvider")
+				brandKey := ""
+				if a.prov.mode == "subscription" {
+					title = a.tr("addSubPrefix") + subCatalogName(a.prov.catalog, a.prov.selectedSub)
+					brandKey = a.prov.selectedSub
+				} else {
+					idx := max(0, min(a.prov.selectedPreset, len(apiPresets)-1))
+					brandKey = apiPresets[idx].Name + " " + apiPresets[idx].BaseURL
+				}
+				dcomp.ProviderBadge(brandKey, 32, 18)
+				display.Text(title).Style(style.FontSize(15), style.FontWeight(style.Semibold), style.TextColor(style.Palette.Text), style.Grow(1))
+				action.IconButton(phosphor.Close, a.tr("closeForm"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
+					a.prov.mode = ""
+					a.prov.providerError = ""
+					a.bump()
+				})
+			})
 			if a.prov.mode == "subscription" {
-				title = a.tr("addSubPrefix") + subCatalogName(a.prov.catalog, a.prov.selectedSub)
+				a.renderSubscriptionFormBody()
+				return
 			}
-			display.Text(title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.Grow(1))
-			action.IconButton(lucide.Close, a.tr("closeForm")).OnClick(func() {
-				a.prov.mode = ""
-				a.prov.providerError = ""
-				a.bump()
+			if a.prov.selectedPreset < 0 || a.prov.selectedPreset >= len(apiPresets) {
+				a.prov.selectedPreset = 0
+			}
+			names := make([]string, len(apiPresets))
+			for i, p := range apiPresets {
+				names[i] = a.presetLabel(p)
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				display.Text(a.tr("providerPreset")).Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.Grow(1))
+				field.Select(a.tr("selectPreset"), a.presetLabel(apiPresets[a.prov.selectedPreset]), names, 200, func(i int) {
+					a.prov.selectedPreset = i
+					a.prov.formModels = nil
+					a.prov.formModelsAvail = nil
+					a.bump()
+				})
 			})
-		})
-		if a.prov.mode == "subscription" {
-			a.renderSubscriptionFormBody()
-			return
-		}
-		// API form
-		names := make([]string, len(apiPresets))
-		for i, p := range apiPresets {
-			names[i] = a.presetLabel(p)
-		}
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			display.Text(a.tr("providerPreset")).Style(style.FontSize(14), style.Grow(1))
-			field.Select(a.tr("selectPreset"), a.presetLabel(apiPresets[a.prov.selectedPreset]), names, 196, func(i int) {
-				a.prov.selectedPreset = i
-				a.prov.formModels = nil
-				a.prov.formModelsAvail = nil
-				a.bump()
+
+			fieldLabel := func(text string) {
+				display.Text(text).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
+			}
+
+			preset := apiPresets[a.prov.selectedPreset]
+			baseSig := ui.NewSignal(a.providerCustomValue("base", a.prov.selectedPreset, preset.BaseURL))
+			ui.Watch(baseSig.Get, func(v, prev string) {
+				if v != prev {
+					a.setProviderCustomValue("base", a.prov.selectedPreset, v)
+				}
 			})
-		})
-		layout.SettingsDivider(false)
-		preset := apiPresets[a.prov.selectedPreset]
-		baseSig := ui.NewSignal(a.providerCustomValue("base", a.prov.selectedPreset, preset.BaseURL))
-		ui.Watch(baseSig.Get, func(v, prev string) {
-			if v != prev {
-				a.setProviderCustomValue("base", a.prov.selectedPreset, v)
+			fieldLabel(a.tr("endpointURL"))
+			field.Input(baseSig, a.tr("endpointURL"), field.InputProps{Placeholder: "https://api.example.com/v1"})
+
+			apiKind := a.providerCustomValue("api", a.prov.selectedPreset, preset.API)
+			apiIdx := 0
+			if apiKind == "responses" {
+				apiIdx = 1
+			} else if apiKind == "anthropic" {
+				apiIdx = 2
 			}
-		})
-		display.TextMuted(a.tr("endpointURL"))
-		field.Input(baseSig, a.tr("endpointURL"), field.InputProps{Placeholder: "https://api.example.com/v1"})
+			apiIdxSig := ui.NewSignal(apiIdx)
+			ui.Watch(apiIdxSig.Get, func(v, prev int) {
+				if v != prev && v >= 0 && v < 3 {
+					a.setProviderCustomValue("api", a.prov.selectedPreset, []string{"chat", "responses", "anthropic"}[v])
+				}
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				display.Text(a.tr("apiProtocol")).Style(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.Grow(1))
+				action.SegmentedControl(apiIdxSig, []string{"Chat Completions", "Responses", "Anthropic"}, nil).Label(a.tr("apiProtocol"))
+			})
 
-		apiKind := a.providerCustomValue("api", a.prov.selectedPreset, preset.API)
-		apiIdx := 0
-		if apiKind == "responses" {
-			apiIdx = 1
-		} else if apiKind == "anthropic" {
-			apiIdx = 2
-		}
-		apiIdxSig := ui.NewSignal(apiIdx)
-		ui.Watch(apiIdxSig.Get, func(v, prev int) {
-			if v != prev && v >= 0 && v < 3 {
-				a.setProviderCustomValue("api", a.prov.selectedPreset, []string{"chat", "responses", "anthropic"}[v])
-			}
-		})
-		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
-			display.Text(a.tr("apiProtocol")).Style(style.FontSize(14), style.Grow(1))
-			action.SegmentedControl(apiIdxSig, []string{"chat", "responses", "anthropic"}, nil).Label(a.tr("apiProtocol"))
-		})
+			fieldLabel(a.tr("apiKey"))
+			field.PasswordInput(a.prov.tokenSig, a.tr("apiKey"), field.InputProps{Placeholder: a.presetKeyHint(preset)})
 
-		display.TextMuted(a.tr("apiKey"))
-		field.PasswordInput(a.prov.tokenSig, a.tr("apiKey"), field.InputProps{Placeholder: a.presetKeyHint(preset)})
-
-		layout.SettingsDivider(false)
-		display.Text(a.tr("modelsFormLabel")).Style(style.FontSize(14))
-		ui.Dynamic(func() {
-			a.rev.Get()
-			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			fieldLabel(a.tr("modelsFormLabel"))
+			ui.Dynamic(func() {
+				a.rev.Get()
 				opts := a.prov.formModelsAvail
 				if len(opts) == 0 {
 					opts = a.prov.formModels
@@ -530,55 +581,56 @@ func (a *app) renderProviderForm() {
 				dcomp.ModelDropdown(a.tr("selectModelsEnable"), opts, a.prov.formModels, drop, false, a.prov.loading, func(next []string) {
 					a.prov.formModels = next
 					a.bump()
-				})
-				display.Text(a.tr("leaveEmptyFetch")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				}, preset.Name+" "+preset.BaseURL)
 			})
-		})
+			display.Text(a.tr("leaveEmptyFetch")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			canSubmit := func() bool {
-				a.rev.Get()
-				return !a.prov.loading && strings.TrimSpace(baseSig.Get()) != ""
-			}
-			btn := action.Button(a.tr("saveProvider"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(func() bool { return !canSubmit() })
-			btn.OnClick(func() {
-				baseURL := baseSig.Peek()
-				apiKind := a.providerCustomValue("api", a.prov.selectedPreset, preset.API)
-				models := append([]string(nil), a.prov.formModels...)
-				in := durable.ProviderInput{Name: preset.Name, Kind: "api", API: apiKind, BaseURL: baseURL, Key: a.prov.tokenSig.Peek(), Models: models}
-				addedMsg := a.trf("addedProviderFmt", in.Name)
-				a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
-					_, err := pc.AddProvider(context.Background(), in)
-					return addedMsg, err
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).Children(func() {
+				pull := action.Button(a.tr("fetchModels"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG}).Style(style.Background(theme.Colors.ComponentOnContainerStrong), theme.ShadowDefault).Disabled(func() bool {
+					a.rev.Get()
+					return a.prov.loading
 				})
-				a.prov.token = ""
-				setSig(a.prov.tokenSig, "")
-			})
-			pull := action.Button(a.tr("fetchModels"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(func() bool {
-				a.rev.Get()
-				return a.prov.loading
-			})
-			pull.OnClick(func() {
-				baseURL := baseSig.Peek()
-				key := a.prov.tokenSig.Peek()
-				go func() {
-					pc := a.providerClient()
-					if pc == nil {
-						return
-					}
-					models, err := pc.FetchProviderModels(context.Background(), baseURL, key)
-					a.dispatch(func() {
-						if err != nil {
-							a.prov.providerError = err.Error()
-							a.bump()
+				pull.OnClick(func() {
+					baseURL := baseSig.Peek()
+					key := a.prov.tokenSig.Peek()
+					go func() {
+						pc := a.providerClient()
+						if pc == nil {
 							return
 						}
-						a.prov.formModelsAvail = models
-						a.prov.formModels = append([]string(nil), models...)
-						a.prov.providerNotice = a.trf("fetchedModelsFmt", len(models))
-						a.bump()
+						models, err := pc.FetchProviderModels(context.Background(), baseURL, key)
+						a.dispatch(func() {
+							if err != nil {
+								a.prov.providerError = err.Error()
+								a.bump()
+								return
+							}
+							a.prov.formModelsAvail = models
+							a.prov.formModels = append([]string(nil), models...)
+							a.prov.providerNotice = a.trf("fetchedModelsFmt", len(models))
+							a.bump()
+						})
+					}()
+				})
+
+				canSubmit := func() bool {
+					a.rev.Get()
+					return !a.prov.loading && strings.TrimSpace(baseSig.Get()) != ""
+				}
+				btn := action.Button(a.tr("saveProvider"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(func() bool { return !canSubmit() })
+				btn.OnClick(func() {
+					baseURL := baseSig.Peek()
+					apiKind := a.providerCustomValue("api", a.prov.selectedPreset, preset.API)
+					models := append([]string(nil), a.prov.formModels...)
+					in := durable.ProviderInput{Name: preset.Name, Kind: "api", API: apiKind, BaseURL: baseURL, Key: a.prov.tokenSig.Peek(), Models: models}
+					addedMsg := a.trf("addedProviderFmt", in.Name)
+					a.runProviderTask(func(pc client.ProvidersClient) (string, error) {
+						_, err := pc.AddProvider(context.Background(), in)
+						return addedMsg, err
 					})
-				}()
+					a.prov.token = ""
+					setSig(a.prov.tokenSig, "")
+				})
 			})
 		})
 	})
@@ -623,7 +675,7 @@ func (a *app) renderSubscriptionFormBody() {
 		a.rev.Get()
 		if a.prov.login != nil {
 			l := a.prov.login
-			layout.Card(layout.CardProps{Surface: layout.CardSubtle}).Style(style.Padding(12), style.Gap(10)).Children(func() {
+			layout.Card(layout.CardProps{Surface: layout.CardContainer, Flat: true}).Style(style.Padding(14), style.Gap(10)).Children(func() {
 				switch l.Status {
 				case "done":
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

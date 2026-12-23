@@ -88,3 +88,22 @@ func TestIconButtonDefaultsToTransparent(t *testing.T) {
 		}
 	}
 }
+
+func TestIconButtonIsSquareForEverySize(t *testing.T) {
+	v := ui.NewTester(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+			action.IconButton(lucide.Plus, "xs", action.ButtonProps{Size: action.SizeXS})
+			action.IconButton(lucide.Plus, "sm", action.ButtonProps{Size: action.SizeSM})
+			action.IconButton(lucide.Plus, "md", action.ButtonProps{Size: action.SizeMD})
+			action.IconButton(lucide.Plus, "icon", action.ButtonProps{Size: action.SizeIcon})
+			action.IconButton(lucide.Plus, "iconsm", action.ButtonProps{Size: action.SizeIconSM})
+		})
+	}, 320, 80)
+	v.Frame()
+	for label, want := range map[string]float32{"xs": 20, "sm": 24, "md": 28, "icon": 30, "iconsm": 24} {
+		r, ok := v.Find(label)
+		if !ok || r.W != want || r.H != want {
+			t.Fatalf("IconButton %s rect = %+v (ok=%v), want %gx%g", label, r, ok, want, want)
+		}
+	}
+}

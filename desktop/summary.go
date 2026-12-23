@@ -12,8 +12,8 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/nav"
+	"github.com/QinYangWang/brus/components/phosphor"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -110,12 +110,14 @@ func (a *app) setSideTab(tab string) {
 	if tab == "" {
 		tab = "新标签页"
 	}
-	a.sideTab = tab
+	key := canonicalSideTab(tab)
 	for _, t := range a.sideTabs {
-		if t == tab {
+		if canonicalSideTab(t) == key {
+			a.sideTab = t
 			return
 		}
 	}
+	a.sideTab = tab
 	a.sideTabs = append(a.sideTabs, tab)
 }
 
@@ -204,12 +206,12 @@ func (a *app) summaryPanel() {
 		layout.Toolbar(18, true).Children(func() {
 			ui.Dynamic(func() {
 				a.rev.Get()
-				display.Text(a.tr("summary")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.Grow(1))
-				action.IconButton(lucide.Summary, a.tr("closeSummary"), action.ButtonProps{Selected: true}).OnClick(func() {
+				display.Text(a.tr("summary")).Style(style.FontSize(13), style.FontWeight(style.Medium), style.Grow(1))
+				action.IconButton(phosphor.Summary, a.tr("closeSummary"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
 					a.summaryOpen = false
 					a.bump()
 				})
-				action.IconButton(lucide.Details, a.tr("rightSidebar")).OnClick(func() {
+				action.IconButton(phosphor.Details, a.tr("rightSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
 					a.openSideTab(a.sideTab)
 					a.bump()
 				})
@@ -233,7 +235,7 @@ func (a *app) summaryPanel() {
 							added, del := changeLineStats(a.snap.Change)
 							b := action.RowButton(a.tr("changes")).Tooltip(a.tr("viewChanges"))
 							b.Children(func() {
-								display.IconMuted(lucide.Git, 16)
+								display.IconMuted(phosphor.Git, 16)
 								name := s.Workspace
 								if name == "" {
 									name = filepath.Base(a.snap.Change.Path)
@@ -255,7 +257,7 @@ func (a *app) summaryPanel() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 						ui.Row().Style(style.Align(style.Center)).Children(func() {
 							display.Text(a.tr("outputs")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-							action.IconButton(lucide.Plus, a.tr("exportMD")).Disabled(len(a.snap.Entries) == 0).OnClick(a.exportTranscript)
+							action.IconButton(phosphor.Plus, a.tr("exportMD")).Disabled(len(a.snap.Entries) == 0).OnClick(a.exportTranscript)
 						})
 						lastAssistant := ""
 						for i := len(a.snap.Entries) - 1; i >= 0; i-- {
@@ -269,7 +271,7 @@ func (a *app) summaryPanel() {
 						} else {
 							b := action.RowButton(a.tr("lastReply"))
 							b.Children(func() {
-								display.IconMuted(lucide.Folder, 14)
+								display.IconMuted(phosphor.Folder, 14)
 								display.Text(strings.ReplaceAll(lastAssistant, "\n", " ")).Style(style.FontSize(12), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 							})
 							b.OnClick(func() {
@@ -283,16 +285,16 @@ func (a *app) summaryPanel() {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 						ui.Row().Style(style.Align(style.Center)).Children(func() {
 							display.Text(a.tr("sources")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-							action.IconButton(lucide.Plus, a.tr("addSource")).Disabled(a.busy || a.picking).OnClick(a.attach)
+							action.IconButton(phosphor.Plus, a.tr("addSource")).Disabled(a.busy || a.picking).OnClick(a.attach)
 						})
 						if len(sources) == 0 {
 							display.TextMuted(a.tr("noSources"))
 						}
 						for i := 0; i < min(len(sources), 6); i++ {
 							src := sources[i]
-							icon := lucide.Folder
+							icon := phosphor.Folder
 							if src.url {
-								icon = lucide.Link
+								icon = phosphor.Link
 							}
 							b := action.RowButton(a.tr("sources") + ":" + src.name).Tooltip(src.name)
 							b.Children(func() {
@@ -307,7 +309,7 @@ func (a *app) summaryPanel() {
 						if len(sources) > 6 {
 							vb := action.ButtonSlot(a.tr("viewAll"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Justify(style.Start), style.Padding(0, 4))
 							vb.Children(func() {
-								display.IconMuted(lucide.Link, 13)
+								display.IconMuted(phosphor.Link, 13)
 								display.TextMuted(a.tr("viewAll"))
 							})
 							vb.OnClick(func() {
@@ -344,7 +346,7 @@ func (a *app) sidePanel(width func() float32) {
 		a.sideTab = a.sideTabs[0]
 	}
 	layout.Panel().Style(style.Width(width), style.Height(style.Percent(100))).Children(func() {
-		layout.Toolbar(12, false).Children(func() {
+		layout.Toolbar(12, true).Children(func() {
 			layout.ScrollAreaX().Children(func() {
 				ui.Dynamic(func() {
 					a.rev.Get()
@@ -360,11 +362,11 @@ func (a *app) sidePanel(width func() float32) {
 			})
 			ui.Dynamic(func() {
 				a.rev.Get()
-				action.IconButton(lucide.Plus, a.tr("newTab")).OnClick(func() {
+				action.IconButton(phosphor.Plus, a.tr("newTab"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.newSideTab()
 					a.bump()
 				})
-				action.IconButton(lucide.Details, a.tr("collapseRight"), action.ButtonProps{Selected: true}).OnClick(func() {
+				action.IconButton(phosphor.Details, a.tr("collapseRight"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.sideOpen = false
 					a.bump()
 				})
@@ -445,14 +447,14 @@ func (a *app) sideHome() {
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(10)).Children(func() {
 				for _, card := range cards {
 					card := card
-					ic := lucide.Folder
+					ic := phosphor.Folder
 					switch card.icon {
 					case "chat":
-						ic = lucide.MessageSquare
+						ic = phosphor.MessageSquare
 					case "git":
-						ic = lucide.Git
+						ic = phosphor.Git
 					case "term":
-						ic = lucide.Terminal
+						ic = phosphor.Terminal
 					}
 					b := action.ButtonSlot(card.label, action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Style(style.Width(118), style.Height(100), style.Justify(style.Start), style.Align(style.Start), style.Padding(14, 14))
 					b.Children(func() {
@@ -473,37 +475,60 @@ func (a *app) sideChange() {
 		a.rev.Get()
 		if a.snap.Change == nil {
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
-				display.Text(a.tr("noFileChanges")).Style(style.FontSize(13), style.FontWeight(style.Bold))
+				display.Text(a.tr("noFileChanges")).Style(style.FontSize(13), style.FontWeight(style.Medium))
 				display.TextMuted(a.tr("noFileChangeSub"))
 			})
 			return
 		}
-		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(14), style.Gap(10)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				action.SegmentedControl(a.panelSig, []string{a.tr("diff"), a.tr("proposal")}, nil).Label(a.tr("changeView"))
-				display.Text(a.snap.Change.Path).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-			})
-			ui.Dynamic(func() {
-				p := a.panelSig.Get()
-				if a.diff != nil && p == 1 {
-					dcomp.EditorDiff(a.diff)
-				} else if a.code != nil {
-					dcomp.Editor(a.code)
-				}
-			})
-			if a.snap.Approval != "" && a.snap.Approval == a.snap.Change.Task {
-				ui.Row().Style(style.Gap(8)).Children(func() {
-					approve := a.tr("approveOnce")
-					if a.snap.Session.Status == "unknown" {
-						approve = a.tr("approveVerified")
-					}
-					action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
-						task := a.snap.Approval
-						a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(46), style.Align(style.Center), style.Padding(0, 14), style.Gap(12)).Children(func() {
+				action.SegmentedControl(a.panelSig, []string{a.tr("diff"), a.tr("proposal")}, nil).Label(a.tr("changeView")).Style(style.NoShrink(true))
+				added, del := changeLineStats(a.snap.Change)
+				ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
+					display.Text(a.snap.Change.Path).Style(style.Grow(1), style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+					ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
+						display.Textf("+%d", added).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
+						display.Textf("−%d", del).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 					})
-					action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
-						task := a.snap.Approval
-						a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
+				})
+			})
+			layout.Divider()
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					p := a.panelSig.Get()
+					if p == 0 && a.diff != nil {
+						dcomp.EditorDiff(a.diff)
+					} else if a.code != nil {
+						dcomp.Editor(a.code)
+					}
+				})
+			})
+			if a.snap.Approval != "" {
+				layout.Divider()
+				ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(10)).Children(func() {
+					statusLabel, statusColor := a.tr("statusWaiting"), style.Palette.Warning
+					if a.snap.Session.Status == "unknown" {
+						statusLabel, statusColor = a.tr("statusUnknown"), style.Palette.Danger
+					}
+					display.Text(statusLabel).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(statusColor))
+					if a.snap.Arguments != "" {
+						layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(8, 10)).Children(func() {
+							display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(3), style.Ellipsis("…"))
+						})
+					}
+					ui.Row().Style(style.Gap(10)).Children(func() {
+						approve := a.tr("approveOnce")
+						if a.snap.Session.Status == "unknown" {
+							approve = a.tr("approveVerified")
+						}
+						action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+							task := a.snap.Approval
+							a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
+						})
+						action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+							task := a.snap.Approval
+							a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
+						})
 					})
 				})
 			}
@@ -597,7 +622,7 @@ func (a *app) sideFiles() {
 						r := row
 						b := action.RowButton(a.tr("tabFiles") + ":" + r.label).Tooltip(r.label)
 						b.Children(func() {
-							display.IconMuted(lucide.Folder, 15)
+							display.IconMuted(phosphor.Folder, 15)
 							display.Text(r.label).Style(style.FontSize(12.5), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 							display.Text(r.kind).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 						})

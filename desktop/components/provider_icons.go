@@ -6,8 +6,8 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -249,7 +249,7 @@ func containsAny(s string, subs ...string) bool {
 func ProviderBrandIcon(key string, size float32, color style.Color) {
 	icon, colored := BrandIcon(key)
 	if icon == nil {
-		ui.Icon(lucide.Key).Style(style.Width(size), style.Height(size), style.TextColor(color))
+		ui.Icon(phosphor.Key).Style(style.Width(size), style.Height(size), style.TextColor(color))
 		return
 	}
 	if colored {
@@ -266,10 +266,8 @@ func ProviderBadge(key string, size, iconSize float32) {
 		style.Height(size),
 		style.Align(style.Center),
 		style.Justify(style.Center),
-		style.Radius(theme.RadiusMD),
-		style.BorderWidth(1),
-		style.BorderColor(style.Palette.Border),
-		style.Background(style.Palette.Surface),
+		style.Radius(theme.RadiusXL),
+		style.Background(theme.Colors.ComponentOnContainerStrong),
 		theme.ShadowDefault,
 	).Children(func() {
 		ProviderBrandIcon(key, iconSize, style.Palette.Text)
@@ -278,14 +276,14 @@ func ProviderBadge(key string, size, iconSize float32) {
 
 // ProviderPopover renders the searchable add-provider popover menu.
 func ProviderPopover(label, search string, open *ui.Signal[bool], query *ui.Signal[string], toggle func(bool), content func()) {
-	addBtn := action.Button(label, action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD, Icon: lucide.Plus})
+	addBtn := action.Button(label, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG, Icon: phosphor.Plus})
 	addBtn.OnClick(func() {
 		toggle(!open.Peek())
 	})
 	overlay.Popover(addBtn, open, func(panel ui.Element) {
-		panel.Style(style.Width(330), style.Padding(8), style.Gap(4))
-		ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Icon(lucide.Search).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
+		panel.Style(style.Width(348), style.Padding(8), style.Gap(6))
+		ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Radius(theme.RadiusMD), style.Background(theme.Colors.Component)).Children(func() {
+			ui.Icon(phosphor.Search).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
 			in := ui.TextInputBase(query).Placeholder(search)
 			in.Label(search).Style(style.Grow(1), style.MinWidth(0), style.FontSize(13.5)).AutoFocus()
 		})

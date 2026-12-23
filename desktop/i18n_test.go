@@ -38,7 +38,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("en")
 	v.Frame()
-	for _, want := range []string{"Add a project to get started", "New chat", "Projects", "Settings"} {
+	for _, want := range []string{"What would you like to do?", "New chat", "Projects", "Settings"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected English text %q in %v", want, v.Texts())
 		}
@@ -46,7 +46,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("zh-CN")
 	v.Frame()
-	for _, want := range []string{"添加项目以开始使用", "新建对话", "项目", "设置"} {
+	for _, want := range []string{"今天想做什么？", "新建对话", "项目", "设置"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected Chinese text %q in %v", want, v.Texts())
 		}
@@ -54,7 +54,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("fr-FR")
 	v.Frame()
-	if !v.HasText("Add a project to get started") {
+	if !v.HasText("What would you like to do?") {
 		t.Fatalf("expected English fallback for fr-FR, got %v", v.Texts())
 	}
 
@@ -69,11 +69,22 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 	a.syncState()
 	v.SetLocale("en")
 	v.Frame()
-	for _, want := range []string{"Stop", "Approve once", "Reject", "Summary", "Changes"} {
+	for _, want := range []string{"Send", "Approve once", "Reject", "Summary", "Changes"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected English conversation text %q in %v", want, v.Texts())
 		}
 	}
+	a.snap.Session.Status = "running"
+	a.snap.Approval = ""
+	a.syncState()
+	v.Frame()
+	if !v.HasText("Stop") {
+		t.Fatalf("expected Stop while run is executing, got %v", v.Texts())
+	}
+	a.snap.Session.Status = "waiting"
+	a.snap.Approval = "t1"
+	a.syncState()
+	v.Frame()
 	a.snap.Session.Status = "completed"
 	a.snap.Approval = ""
 	a.syncState()

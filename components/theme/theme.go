@@ -1,11 +1,23 @@
 package theme
 
 import (
+	_ "embed"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+//go:embed fonts/InterVariable.ttf
+var interVariableTTF []byte
+
+func init() {
+	if err := ui.RegisterFont(interVariableTTF, "Inter Variable"); err != nil {
+		panic(err)
+	}
+}
+
 func applyMetrics(t *ui.Theme) {
+	t.Font = FontSans
 	t.FontSize = 13
 	t.Radius = RadiusMD
 	t.DisabledOpacity = 0.5
@@ -16,14 +28,14 @@ func applyMetrics(t *ui.Theme) {
 // LightTheme builds the default light *ui.Theme.
 func LightTheme() *ui.Theme {
 	t := ui.LightTheme()
-	t.Background = s.Hex("#f7f7f7")
+	t.Background = s.Hex("#f5f5f5")
 	t.Surface = s.Hex("#ffffff")
-	t.SurfaceHover = s.Hex("#f0f0f0")
-	t.SurfacePressed = s.Hex("#e8e8e8")
-	t.Border = s.Hex("#e6e6e6")
-	t.BorderStrong = s.Hex("#d9d9d9")
-	t.Text = s.Hex("#202020")
-	t.TextMuted = s.Hex("#646464")
+	t.SurfaceHover = s.Hex("#f3f3f3")
+	t.SurfacePressed = s.Hex("#ebebeb")
+	t.Border = s.Hex("#ebebeb")
+	t.BorderStrong = s.Hex("#d8d8d8")
+	t.Text = s.Hex("#1f1f1f")
+	t.TextMuted = s.Hex("#666666")
 	t.Accent = s.Hex("#202020")
 	t.AccentHover = s.Hex("#3a3a3a")
 	t.AccentPressed = s.Hex("#4d4d4d")
@@ -41,14 +53,14 @@ func LightTheme() *ui.Theme {
 // DarkTheme builds the default dark *ui.Theme.
 func DarkTheme() *ui.Theme {
 	t := ui.DarkTheme()
-	t.Background = s.Hex("#000000")
-	t.Surface = s.Hex("#111111")
-	t.SurfaceHover = s.Hex("#222222")
-	t.SurfacePressed = s.Hex("#2a2a2a")
-	t.Border = s.Hex("#262626")
-	t.BorderStrong = s.Hex("#3a3a3a")
-	t.Text = s.Hex("#eeeeee")
-	t.TextMuted = s.Hex("#b4b4b4")
+	t.Background = s.Hex("#0a0a0a")
+	t.Surface = s.Hex("#121212")
+	t.SurfaceHover = s.Hex("#1e1e1e")
+	t.SurfacePressed = s.Hex("#282828")
+	t.Border = s.Hex("#232323")
+	t.BorderStrong = s.Hex("#333333")
+	t.Text = s.Hex("#ededed")
+	t.TextMuted = s.Hex("#a3a3a3")
 	t.Accent = s.Hex("#eeeeee")
 	t.AccentHover = s.Hex("#d4d4d4")
 	t.AccentPressed = s.Hex("#bbbbbb")
@@ -86,6 +98,9 @@ func ApplyCustom(mode int, customize func(*ui.Theme)) {
 		customize(dark)
 	}
 	c.SetThemes(light, dark)
+	// Draw menus in the window so they follow this window's light/dark palette
+	// and StyleMenu tokens rather than the OS theme's native menu colors.
+	c.SetMenuPresentation(ui.PopoverMenus)
 	switch mode {
 	case Light:
 		c.SetTheme(light)

@@ -67,7 +67,11 @@ func TestNavigation(t *testing.T) {
 		}
 		v.Frame()
 	}
-	click("添加项目")
+	if pr, ok := v.Find("项目"); ok {
+		v.MoveTo(ui.Point{X: pr.X + pr.W/2, Y: pr.Y + pr.H/2})
+		v.Frame()
+	}
+	click("创建项目")
 	if !a.createProjOpen || !v.HasText("创建项目") || !v.HasText("项目名称") || !v.HasText("源文件夹") {
 		t.Fatalf("expected create project dialog, open=%v texts=%v", a.createProjOpen, v.Texts())
 	}

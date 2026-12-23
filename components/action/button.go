@@ -52,7 +52,7 @@ type ButtonProps struct {
 	IconColor s.Color
 }
 
-func buildButtonAttrs(p ButtonProps) (s.Attr, s.Color, float32) {
+func buildButtonAttrs(p ButtonProps, iconOnly bool) (s.Attr, s.Color, float32) {
 	var h, px, gap, fs, radius, iconSz float32
 	switch p.Size {
 	case SizeXS:
@@ -130,8 +130,8 @@ func buildButtonAttrs(p ButtonProps) (s.Attr, s.Color, float32) {
 	if p.Variant == Link {
 		attrs = s.Of(attrs, s.Hover(s.TextColor(s.Palette.Text)))
 	}
-	if p.Size == SizeIcon || p.Size == SizeIconSM {
-		attrs = s.Of(attrs, s.Width(h))
+	if iconOnly || p.Size == SizeIcon || p.Size == SizeIconSM {
+		attrs = s.Of(attrs, s.Width(h), s.Padding(0), s.Gap(0))
 	}
 	if borderW > 0 {
 		attrs = s.Of(attrs, s.BorderWidth(borderW), s.BorderColor(border))
@@ -148,7 +148,7 @@ func Button(label string, props ...ButtonProps) ui.Element {
 	if len(props) > 0 {
 		p = props[0]
 	}
-	attrs, fg, iconSz := buildButtonAttrs(p)
+	attrs, fg, iconSz := buildButtonAttrs(p, false)
 	b := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(attrs)
 	if p.Tooltip != "" {
 		b.Tooltip(p.Tooltip)
@@ -178,7 +178,7 @@ func ButtonSlot(label string, props ...ButtonProps) ui.Element {
 	if len(props) > 0 {
 		p = props[0]
 	}
-	attrs, _, _ := buildButtonAttrs(p)
+	attrs, _, _ := buildButtonAttrs(p, false)
 	b := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(attrs)
 	if p.Tooltip != "" {
 		b.Tooltip(p.Tooltip)
@@ -204,7 +204,7 @@ func IconButton(icon *ui.SVG, label string, props ...ButtonProps) ui.Element {
 			p.Tooltip = label
 		}
 	}
-	attrs, fg, iconSz := buildButtonAttrs(p)
+	attrs, fg, iconSz := buildButtonAttrs(p, true)
 	b := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(attrs)
 	if p.Tooltip != "" {
 		b.Tooltip(p.Tooltip)

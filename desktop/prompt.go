@@ -7,8 +7,7 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
-	"github.com/QinYangWang/brus/components/field"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
@@ -165,7 +164,8 @@ func (a *app) prompt() {
 		},
 		HasStopFunc: func() bool {
 			a.rev.Get()
-			return a.isActiveSession()
+			st := a.snap.Session.Status
+			return st == "running" || st == "children"
 		},
 		Stop: func() {
 			s := a.snap.Session
@@ -174,12 +174,18 @@ func (a *app) prompt() {
 		State: &a.promptState,
 	}
 
+	opts.ModeLabel = a.tr("modeLabel")
+	opts.Mode = a.modeSig
+	opts.ModeLabels = []string{a.tr("modeAsk"), a.tr("modeRead"), a.tr("modeWrite")}
 	opts.Leading = func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
 			if a.snap.Session.ID != "" {
 				wsName := a.snap.Session.Workspace
-				display.Text(wsName).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"), style.MaxWidth(120))
+				ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Padding(0, 6, 0, 4), style.MaxWidth(150), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					display.IconMuted(phosphor.Folder, 13)
+					display.Text(wsName).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
+				})
 				return
 			}
 			wsName := ""
@@ -190,9 +196,8 @@ func (a *app) prompt() {
 				}
 				wsName = a.info.Workspaces[idx]
 			}
-			action.Button(wsName, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Icon: lucide.Folder}).Style(style.MaxWidth(120), style.Shrink(1), style.MinWidth(38)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
+			action.Button(wsName, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Icon: phosphor.Folder}).Style(style.MaxWidth(136), style.Shrink(1), style.MinWidth(38), style.FontSize(12.5)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
 		})
-		field.SelectIndex(a.tr("modeLabel"), a.modeSig, []string{a.tr("modeAsk"), a.tr("modeRead"), a.tr("modeWrite")}, 86)
 	}
 
 	dcomp.PromptInput(a.inputSig, opts)

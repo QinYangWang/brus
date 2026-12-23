@@ -5,7 +5,10 @@ package components
 import (
 	"time"
 
+	"github.com/QinYangWang/brus/components/action"
+	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -14,7 +17,7 @@ import (
 )
 
 const (
-	conversationGutter = 28
+	conversationGutter = 24
 	conversationWidth  = 800
 	composerBottom     = 16
 )
@@ -64,24 +67,27 @@ func ConversationTurn(first, last func() bool, clearance *ui.Signal[float32], co
 	})
 }
 
-// ConversationEmpty centers the empty conversation view while reserving composer clearance.
+// ConversationEmpty anchors the empty conversation content directly above the
+// composer instead of leaving it stranded in the middle of a blank pane.
 func ConversationEmpty(clearance *ui.Signal[float32], content func()) {
-	layout.ScrollArea().Style(s.Dynamic(func() s.Attr { return s.Padding(18, conversationGutter, clearance.Get()) })).Children(func() {
-		conversationColumn().Style(s.Grow(1)).Children(content)
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Justify(s.End), s.Padding(24, conversationGutter, 0)).Children(func() {
+		conversationColumn().Style(s.Gap(0)).Children(func() {
+			content()
+			ui.Box().Style(s.Dynamic(func() s.Attr { return s.Height(clearance.Get() + 12) }))
+		})
 	})
 }
 
-// UserMessage renders a right-aligned user prompt bubble.
+// UserMessage renders a borderless, right-aligned user prompt bubble.
 func UserMessage(text string, size float32) {
 	ui.Text(text).Selectable().Style(
 		s.FontSize(size),
+		s.FixedLineHeight(size*1.5),
 		s.TextColor(s.Palette.Text),
 		s.Background(theme.Colors.Component),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-		s.Radius(theme.Radius2XL),
-		s.Padding(9, 14),
-		s.MaxWidth(680),
+		s.Radius(theme.Radius3XL),
+		s.Padding(10, 15),
+		s.MaxWidth(s.Percent(84)),
 	)
 }
 
@@ -91,17 +97,19 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 	trig := parts.Trigger.Style(
 		s.AlignSelf(s.Start),
 		s.Align(s.Center),
-		s.Gap(5),
-		s.Padding(2, 6, 2, 0),
+		s.Height(28),
+		s.Gap(6),
+		s.Padding(0, 6, 0, 0),
 		s.Radius(theme.RadiusMD),
 		s.TextColor(s.Palette.TextMuted),
 		s.Hover(s.TextColor(s.Palette.Text)),
 	)
 	trig.Children(func() {
-		ui.Text(traceLabel).Style(s.FontSize(12.5))
-		ui.Icon(icon).Style(
-			s.Width(13),
-			s.Height(13),
+		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+		ui.Text(traceLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+		ui.Icon(phosphor.CaretRight).Style(
+			s.Width(12),
+			s.Height(12),
 			s.TextColor(s.Palette.TextMuted),
 			s.Dynamic(func() s.Attr {
 				if open.Get() {
@@ -115,13 +123,139 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 	parts.Panel(func(panel ui.Element) {
 		panel.Style(
 			s.Width(s.Fill),
-			s.Margin(2, 0, 0, 1),
-			s.Padding(0, 0, 0, 13),
-			s.BorderColor(s.Palette.Border),
+			s.Margin(2, 0, 0, 6),
+			s.Padding(0, 0, 0, 12),
+			s.BorderColor(theme.Colors.BorderDefault),
 			s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
-			s.Gap(3),
+			s.Gap(2),
 		)
 		content()
+	})
+}
+
+// TraceRowProps configures one tool row and its optional expandable output.
+// ExpandLabel is non-empty when the verb text should reflect open state.
+type TraceRowProps struct {
+	Icon                      *ui.SVG
+	Verb, Detail, ExpandLabel string
+	CollapseLabel             string
+	Add, Del                  int
+	HasAdd                    bool
+	Output                    string
+	Open                      *ui.Signal[bool]
+}
+
+// TraceRow renders a clean icon + verb + detail line with inline +/− stats and
+// optional progressive-disclosure tool output.
+func TraceRow(p TraceRowProps) {
+	expandable := p.Output != "" && p.Open != nil
+	verbText := func() string {
+		if p.ExpandLabel == "" {
+			return p.Verb
+		}
+		if p.Open != nil && p.Open.Get() {
+			return p.CollapseLabel
+		}
+		return p.ExpandLabel
+	}
+	if expandable {
+		btn := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(
+			s.Width(s.Fill),
+			s.Height(28),
+			s.Justify(s.Start),
+			s.Gap(8),
+			s.Padding(0, 4, 0, 0),
+			s.Radius(theme.RadiusSM),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(theme.Colors.Card)),
+		).Key("trace-row:" + p.Verb + ":" + p.Detail)
+		if p.ExpandLabel != "" {
+			btn.Label(verbText).Tooltip(p.Detail)
+		}
+		btn.Children(func() { traceRowContent(p, true) })
+		btn.OnClick(func() { p.Open.Set(!p.Open.Peek()) })
+		ui.Show(p.Open.Get, func() { traceOutputPanel(p.Output) })
+		return
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(28),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, 4, 0, 0),
+		s.Radius(theme.RadiusSM),
+	).Children(func() { traceRowContent(p, false) })
+}
+
+func verbLabel(p TraceRowProps) string {
+	if p.ExpandLabel == "" {
+		return p.Verb
+	}
+	if p.Open != nil && p.Open.Get() {
+		return p.CollapseLabel
+	}
+	return p.ExpandLabel
+}
+
+func traceRowContent(p TraceRowProps, expandable bool) {
+	if p.Icon != nil {
+		ui.Icon(p.Icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+	}
+	ui.Text(func() string { return verbLabel(p) }).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+	if p.Detail != "" {
+		ui.Text(p.Detail).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Ellipsis("…"))
+	}
+	if p.HasAdd {
+		ui.Row().Style(s.Gap(5), s.NoShrink(true)).Children(func() {
+			ui.Textf("+%d", p.Add).Style(s.FontSize(11.5), s.TextColor(s.Palette.Success))
+			ui.Textf("−%d", p.Del).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+		})
+	}
+	if expandable {
+		ui.Icon(phosphor.CaretRight).Style(
+			s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted),
+			s.Dynamic(func() s.Attr {
+				if p.Open.Get() {
+					return s.Rotate(90)
+				}
+				return s.Rotate(0)
+			}),
+		)
+	}
+}
+
+// StarterRow renders a borderless, icon-led prompt starter row for the new-task view.
+func StarterRow(icon *ui.SVG, label, key string, disabled bool, onClick func()) {
+	b := action.ButtonSlot(label, action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG}).Style(
+		s.Width(s.Fill),
+		s.Height(38),
+		s.Justify(s.Start),
+		s.Gap(10),
+		s.Padding(0, 8),
+		s.Radius(theme.RadiusLG),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(theme.Colors.Component)),
+	).Key(key).Disabled(disabled)
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		}
+		ui.Text(label).Style(s.FontSize(13.5), s.TextColor(s.Palette.Text), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+	})
+	b.OnClick(onClick)
+}
+
+func traceOutputPanel(output string) {
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Margin(2, 0, 6, 22),
+		s.Padding(8, 10),
+		s.Radius(theme.RadiusMD),
+		s.Background(theme.Colors.Card),
+	).Children(func() {
+		layout.ScrollAreaMax(200).Children(func() {
+			display.Text(output).Selectable().Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		})
 	})
 }
 
@@ -158,7 +292,11 @@ func markdownOptions(size float32) *markdown.Options {
 // Editor mounts a read-only or editable code editor view.
 func Editor(state *editor.State) { editor.View(state).Style(s.Grow(1), s.Width(s.Fill)) }
 
-// EditorDiff mounts a side-by-side or unified diff viewer.
+// EditorDiff mounts a side-by-side or unified diff viewer with classic +/- gutters.
 func EditorDiff(state *editor.DiffState) {
+	if state != nil {
+		state.Indicators = editor.DiffClassic
+		state.Wrap = true
+	}
 	editor.DiffView(state).Style(s.Grow(1), s.Width(s.Fill))
 }

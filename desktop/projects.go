@@ -12,8 +12,8 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/feedback"
 	"github.com/QinYangWang/brus/components/field"
-	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -145,14 +145,14 @@ func (a *app) buildSessionMenu(m *ui.Menu, sess durable.Session) {
 		}
 		return it
 	}
-	item(a.tr("rename"), lucide.Pencil).OnClick(func() {
+	item(a.tr("rename"), phosphor.Pencil).OnClick(func() {
 		a.openRenameDialog(sess)
 	})
 	pinLabel := a.tr("pin")
 	if a.isPinned(sess.ID) {
 		pinLabel = a.tr("unpin")
 	}
-	item(pinLabel, lucide.Pin).OnClick(func() {
+	item(pinLabel, phosphor.Pin).OnClick(func() {
 		a.togglePinSession(sess.ID)
 	})
 	m.Separator()
@@ -162,22 +162,22 @@ func (a *app) buildSessionMenu(m *ui.Menu, sess durable.Session) {
 		sub.Item(a.tr("copyConvID")).OnClick(func() { a.copyToClipboard(sess.ID) })
 		sub.Item(a.tr("copyProjectName")).OnClick(func() { a.copyToClipboard(sess.Workspace) })
 	})
-	if ic := menuIcon(lucide.Copy); ic != nil {
+	if ic := menuIcon(phosphor.Copy); ic != nil {
 		copySub.Icon(ic)
 	}
-	item(a.tr("forkSession"), lucide.Git).Disabled(a.c == nil || a.busy).OnClick(func() {
+	item(a.tr("forkSession"), phosphor.Git).Disabled(a.c == nil || a.busy).OnClick(func() {
 		a.forkSessionByID(sess)
 	})
 	m.Separator()
 	if sess.Status == "running" && sess.Run != "" {
-		item(a.tr("stop"), lucide.StopCircle).Disabled(a.c == nil).OnClick(func() {
+		item(a.tr("stop"), phosphor.StopCircle).Disabled(a.c == nil).OnClick(func() {
 			a.stopSessionRun(sess)
 		})
 	}
-	item(a.tr("archive"), lucide.Archive).OnClick(func() {
+	item(a.tr("archive"), phosphor.Archive).OnClick(func() {
 		a.archiveSession(sess.ID)
 	})
-	del := item(a.tr("delete"), lucide.Trash).Danger()
+	del := item(a.tr("delete"), phosphor.Trash).Danger()
 	if sess.Status == "running" || a.c == nil || a.busy {
 		del.Disabled(true)
 	}
@@ -554,7 +554,7 @@ func (a *app) createProjectDialog() {
 					action.Button(a.tr("chooseFolder"), action.ButtonProps{
 						Variant: action.Secondary,
 						Size:    action.SizeLG,
-						Icon:    lucide.FolderPlus,
+						Icon:    phosphor.FolderPlus,
 					}).Style(s.Height(34)).Disabled(a.newProjPicking || a.newProjBusy).OnClick(a.pickProjectFolder)
 				})
 			})

@@ -287,6 +287,12 @@ func TestSettingsWithoutModelsOpensProviders(t *testing.T) {
 func TestThemeSwitchingSystemLightDark(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	a := &app{page: "appearance", preferencesState: preferencesState{path: path}}
+	t.Cleanup(func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for !a.preferencesState.idle() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+	})
 	var isDark bool
 	v := ui.NewTester(func() {
 		a.view()

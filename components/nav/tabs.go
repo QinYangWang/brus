@@ -1,7 +1,7 @@
 package nav
 
 import (
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -128,26 +128,24 @@ func TabTitle(title func() string, icon *ui.SVG) {
 		if icon != nil {
 			ui.Icon(icon).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 		}
-		ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
 
 // WorkspaceTab renders a closable right-sidebar workspace tab.
 func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTab func()) {
-	bg, border := s.Transparent, s.Transparent
+	bg := s.Transparent
 	if active {
-		bg, border = theme.Colors.Component, s.Palette.Border
+		bg = theme.Colors.Component
 	}
 	pill := ui.Row().Style(
-		s.Height(30),
+		s.Height(28),
 		s.MaxWidth(230),
-		s.Padding(0, 3, 0, 10),
-		s.Gap(2),
+		s.Padding(0, 4, 0, 10),
+		s.Gap(4),
 		s.Align(s.Center),
-		s.Radius(theme.RadiusMD),
+		s.Radius(theme.RadiusLG),
 		s.Background(bg),
-		s.BorderWidth(1),
-		s.BorderColor(border),
 	)
 	pill.Children(func() {
 		tb := ui.ButtonBase().Label(label).Style(
@@ -173,7 +171,7 @@ func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTa
 			s.Hover(s.Background(theme.Colors.ComponentHover)),
 		).Tooltip(tip)
 		cb.Children(func() {
-			ui.Icon(lucide.Close).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+			ui.Icon(phosphor.Close).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 		})
 		cb.OnClick(closeTab)
 	})

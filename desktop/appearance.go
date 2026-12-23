@@ -9,8 +9,9 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	kitTheme "github.com/QinYangWang/brus/components/theme"
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,9 +25,9 @@ type appearanceOptions struct {
 
 var (
 	themeIcons = []*ui.SVG{
-		lucide.Monitor,
-		lucide.Sun,
-		lucide.Moon,
+		phosphor.Monitor,
+		phosphor.Sun,
+		phosphor.Moon,
 	}
 	fontSizes = []string{"12px", "13px", "14px", "15px", "16px", "17px", "18px"}
 )
@@ -34,11 +35,11 @@ var (
 func fontOptions() []string {
 	switch runtime.GOOS {
 	case "darwin":
-		return []string{"系统默认", "PingFang SC", "Songti SC", "Helvetica Neue", "Menlo"}
+		return []string{"系统默认", "Inter Variable", "PingFang SC", "Songti SC", "Helvetica Neue", "Menlo"}
 	case "windows":
-		return []string{"系统默认", "Microsoft YaHei", "SimSun", "Segoe UI", "Consolas"}
+		return []string{"系统默认", "Inter Variable", "Microsoft YaHei", "SimSun", "Segoe UI", "Consolas"}
 	default:
-		return []string{"系统默认", "Noto Sans CJK SC", "Noto Serif CJK SC", "DejaVu Sans", "DejaVu Sans Mono"}
+		return []string{"系统默认", "Inter Variable", "Noto Sans CJK SC", "Noto Serif CJK SC", "DejaVu Sans", "DejaVu Sans Mono"}
 	}
 }
 
@@ -58,9 +59,25 @@ func (a *app) bodySize() float32 {
 	return float32(a.Size)
 }
 
+func (a *app) syncWindowButtonTheme(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	src := mygo.ThemeSystem
+	switch a.theme {
+	case 1:
+		src = mygo.ThemeLight
+	case 2:
+		src = mygo.ThemeDark
+	}
+	win.SetWindowButtonsTheme(src)
+}
+
 func (a *app) applyAppearance() {
 	kitTheme.ApplyCustom(a.theme, func(t *ui.Theme) {
-		t.Font = a.Font
+		if a.Font != "" {
+			t.Font = a.Font
+		}
 		if a.Strong {
 			if t.Dark {
 				t.Text, t.TextMuted, t.Border = s.Hex("#ffffff"), s.Hex("#dadada"), s.Hex("#777777")

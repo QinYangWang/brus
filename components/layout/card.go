@@ -21,7 +21,7 @@ const (
 // CardProps configures Card.
 type CardProps struct {
 	Surface CardSurface
-	Flat    bool // When true, omits default elevation shadow.
+	Flat    bool // When true, omits border and elevation shadow.
 }
 
 // Card renders a framed surface container.
@@ -47,7 +47,9 @@ func Card(props ...CardProps) ui.Element {
 		s.Radius(theme.RadiusLG),
 		s.Overflow(s.Clip),
 	)
-	if !p.Flat && p.Surface != CardSubtle {
+	if p.Flat {
+		attrs = s.Of(attrs, s.BorderWidth(0))
+	} else if p.Surface != CardSubtle {
 		attrs = s.Of(attrs, theme.ShadowDefault)
 	}
 	return ui.Column().Style(attrs)

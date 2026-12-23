@@ -6,8 +6,7 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/field"
-	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -24,6 +23,8 @@ type ModelDropdownText struct {
 	ClearLabel        string
 	Clear             string
 	EmptyText         string
+	ScrollUp          string
+	ScrollDown        string
 }
 
 func (t *ModelDropdownText) defaults() ModelDropdownText {
@@ -68,6 +69,15 @@ func (t *ModelDropdownText) defaults() ModelDropdownText {
 	if t.EmptyText != "" {
 		out.EmptyText = t.EmptyText
 	}
+	if t.ScrollUp != "" {
+		out.ScrollUp = t.ScrollUp
+	}
+	if t.ScrollDown != "" {
+		out.ScrollDown = t.ScrollDown
+	}
+	if out.ScrollUp == "" || out.ScrollDown == "" {
+		out.ScrollUp, out.ScrollDown = field.DefaultScrollLabels()
+	}
 	return out
 }
 
@@ -88,7 +98,11 @@ func (st *ModelDropdownState) init() {
 }
 
 // ModelDropdown renders a compact searchable multi/single-select model picker.
-func ModelDropdown(label string, options, selected []string, st *ModelDropdownState, single bool, disabled bool, onChange func([]string)) {
+func ModelDropdown(label string, options, selected []string, st *ModelDropdownState, single bool, disabled bool, onChange func([]string), fallbackBrand ...string) {
+	brandFallback := ""
+	if len(fallbackBrand) > 0 {
+		brandFallback = fallbackBrand[0]
+	}
 	if st == nil {
 		st = &ModelDropdownState{}
 	}
@@ -101,10 +115,24 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 		summary = fmt.Sprintf(txt.SelectedCountFmt, len(selected))
 	}
 
-	trigger := ui.ButtonBase().Label(label).Style(field.SelectTriggerStyle(), s.Width(160), s.MinWidth(108)).Disabled(disabled || len(options) == 0).Tooltip(summary)
+	trigger := ui.ButtonBase().Label(label).Style(
+		s.Height(30),
+		s.Width(168),
+		s.MinWidth(104),
+		s.Shrink(1),
+		s.Radius(theme.RadiusLG),
+		s.Padding(0, 10),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.Background(theme.Colors.ComponentOnContainerStrong),
+		theme.ShadowDefault,
+		s.Hover(s.Background(theme.Colors.ComponentOnContainerStrongHv)),
+		theme.FocusRing,
+	).Disabled(disabled || len(options) == 0).Tooltip(summary)
 	trigger.Children(func() {
-		ui.Text(summary).Style(field.SelectLabelStyle())
-		field.SelectArrow()
+		ui.Text(summary).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.TextColor(s.Palette.Text))
+		ui.Icon(phosphor.CaretDown).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 	})
 	trigger.OnClick(func() {
 		st.Open.Set(!st.Open.Peek())
@@ -112,10 +140,18 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 	})
 
 	ui.PopoverBase(trigger, st.Open, func(panel ui.Element) {
-		panel.Style(field.SelectPanelStyle(), s.Width(280), s.Gap(4))
+		panel.Style(field.SelectPanelStyle(), s.Width(380), s.MaxWidth(s.Percent(92)), s.Padding(8), s.Gap(8))
 
-		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 6), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Icon(lucide.Search).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(34),
+			s.Padding(0, 10),
+			s.Gap(8),
+			s.Align(s.Center),
+			s.Radius(theme.RadiusMD),
+			s.Background(theme.Colors.Component),
+		).Children(func() {
+			ui.Icon(phosphor.Search).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 			qi := ui.TextInputBase(st.Query).Placeholder(txt.SearchPlaceholder).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
 					st.Open.Set(false)
@@ -123,30 +159,33 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 				}
 				return false
 			})
-			qi.Label(label+txt.SearchSuffix).Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.Padding(2, 0)).AutoFocus()
+			qi.Label(label+txt.SearchSuffix).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.Padding(2, 0)).AutoFocus()
 		})
 
-		layout.Divider()
-
 		if !single {
-			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 4), s.Gap(6), s.Align(s.Center)).Children(func() {
-				action.Button(txt.SelectAll, action.ButtonProps{Variant: action.Tertiary, Size: action.SizeSM}).Label(txt.SelectAllLabel).OnClick(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 6), s.Gap(14), s.Align(s.Center)).Children(func() {
+				selAll := action.Button(txt.SelectAll, action.ButtonProps{Variant: action.Link, Size: action.SizeSM}).Label(txt.SelectAllLabel).Style(s.Height(24))
+				selAll.OnClick(func() {
 					if onChange != nil {
 						onChange(append([]string(nil), options...))
 					}
 				})
-				action.Button(txt.Clear, action.ButtonProps{Variant: action.Tertiary, Size: action.SizeSM}).Label(txt.ClearLabel).OnClick(func() {
+				clr := action.Button(txt.Clear, action.ButtonProps{Variant: action.Link, Size: action.SizeSM}).Label(txt.ClearLabel).Style(s.Height(24))
+				clr.OnClick(func() {
 					if onChange != nil {
 						onChange(nil)
 					}
 				})
+				ui.Spacer()
+				ui.Text(fmt.Sprintf(txt.SelectedCountFmt, len(selected))).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 			})
 		}
 
-		layout.ScrollAreaMax(240).Scrollbars(false).Children(func() {
+		// Six complete 44px rows with 4px gaps = 284px: never half-clips a row.
+		field.ScrollArrows(ui.NewScrollState(), 284, txt.ScrollUp, txt.ScrollDown, func() {
 			ui.Dynamic(func() {
 				query := strings.ToLower(strings.TrimSpace(st.Query.Get()))
-				ui.Column().Style(s.Width(s.Fill), s.Gap(field.SelectOptionGap)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					count := 0
 					for _, opt := range options {
 						if query != "" && !strings.Contains(strings.ToLower(opt), query) {
@@ -154,12 +193,30 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 						}
 						count++
 						opt := opt
+						name, route := splitModelRoute(opt)
 						isSel := containsString(selected, opt)
-						row := ui.ButtonBase().Label(opt).Key("model-opt:"+opt).Role(ui.RoleOption).Checked(isSel).Style(field.SelectRowStyle(), s.Width(s.Fill), s.Height(30), s.Hover(s.Background(theme.Colors.Component))).Tooltip(opt)
+						row := ui.ButtonBase().Label(opt).Key("model-opt:"+opt).Role(ui.RoleOption).Checked(isSel).Style(
+							s.Width(s.Fill),
+							s.Height(44),
+							s.NoShrink(true),
+							s.Radius(theme.RadiusMD),
+							s.Padding(0, 12),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Background(s.Transparent),
+							s.Hover(s.Background(theme.Colors.Component)),
+							theme.FocusRing,
+						).Tooltip(opt)
 						row.Children(func() {
-							ui.Text(opt).Style(field.SelectLabelStyle())
+							providerLogoSlot(ModelBrandKey(opt, brandFallback), 16, 28)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Justify(s.Center)).Children(func() {
+								ui.Text(name).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+								if route != "" {
+									ui.Text(route).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Ellipsis("…"))
+								}
+							})
 							if isSel {
-								field.SelectCheck()
+								ui.Icon(phosphor.Check).Style(s.Width(15), s.Height(15), s.NoShrink(true), s.TextColor(theme.Colors.ForegroundBrand))
 							}
 						})
 						row.OnClick(func() {
@@ -175,12 +232,19 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 						})
 					}
 					if count == 0 {
-						ui.Text(txt.EmptyText).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8, 6))
+						ui.Text(txt.EmptyText).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(10, 8))
 					}
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
+}
+
+func splitModelRoute(id string) (name, route string) {
+	if i := strings.LastIndex(id, "/"); i > 0 && i < len(id)-1 {
+		return id[i+1:], id[:i]
+	}
+	return id, ""
 }
 
 func containsString(list []string, v string) bool {
@@ -206,4 +270,38 @@ func toggleString(list []string, v string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+// ModelBrandKey resolves the brand icon key for a model from its route/model
+// family first, then from the provider fallback label or base URL.
+func ModelBrandKey(modelID, fallbackProvider string) string {
+	if k, ok := normalizeBrandKey(modelID); ok {
+		return k
+	}
+	if k, ok := normalizeBrandKey(fallbackProvider); ok {
+		return k
+	}
+	return fallbackProvider
+}
+
+// ModelChip renders a model tag with its provider logo for the Devices page.
+func ModelChip(label, modelID, fallbackProvider string) ui.Element {
+	return ui.Row().Style(
+		s.Height(26),
+		s.Padding(0, 9),
+		s.Gap(0),
+		s.Align(s.Center),
+		s.Radius(theme.RadiusMD),
+		s.Background(theme.Colors.ComponentOnContainerStrong),
+		theme.ShadowDefault,
+	).Children(func() {
+		providerLogoSlot(ModelBrandKey(modelID, fallbackProvider), 14, 20)
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+	})
+}
+
+func providerLogoSlot(brandKey string, iconSize, slotWidth float32) ui.Element {
+	return ui.Box().Style(s.Width(slotWidth), s.Height(iconSize+2), s.NoShrink(true)).Children(func() {
+		ProviderBrandIcon(brandKey, iconSize, s.Palette.Text)
+	})
 }

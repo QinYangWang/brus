@@ -11,11 +11,9 @@ import (
 func SegmentedControl(active *ui.Signal[int], labels []string, icons []*ui.SVG) ui.Element {
 	parts := ui.SegmentedBase(active)
 	parts.Group.Style(
-		s.Padding(3),
+		s.Padding(2),
 		s.Radius(theme.RadiusLG),
-		s.Background(theme.Colors.Sunken),
-		s.BorderWidth(1),
-		s.BorderColor(theme.Colors.BorderSubtle),
+		s.Background(theme.Colors.Component),
 	).Children(func() {
 		for i, label := range labels {
 			parts.Segment().Label(label).Tooltip(label).Style(
@@ -25,11 +23,10 @@ func SegmentedControl(active *ui.Signal[int], labels []string, icons []*ui.SVG) 
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.TextColor(s.Palette.TextMuted),
+				s.Hover(s.TextColor(s.Palette.Text)),
 				s.Checked(
 					s.Background(s.Palette.Surface),
 					s.TextColor(s.Palette.Text),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
 					theme.ShadowDefault,
 				),
 				theme.FocusRing,
