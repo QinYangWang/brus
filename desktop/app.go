@@ -26,6 +26,7 @@ type app struct {
 	prov        providersUIState
 	preferencesState
 	appearanceOptions
+	botAvatarState
 	shortcuts                map[string][]string
 	recording, shortcutError string
 	conversationState
@@ -134,6 +135,7 @@ func (a *app) init() {
 		a.sidebarScroll = ui.NewScrollState()
 	}
 	a.prov.init()
+	a.initAvatar()
 }
 
 func setSig[T comparable](sig *ui.Signal[T], v T) {
@@ -172,6 +174,7 @@ func (a *app) syncState() {
 	setSig(a.renameOpenSig, a.renameOpen)
 	setSig(a.renameTitleSig, a.renameTitle)
 	a.prov.sync()
+	setSig(a.avatarOpenSig, a.avatarOpen)
 	a.rev.Set(a.rev.Peek() + 1)
 }
 
@@ -210,6 +213,7 @@ func (a *app) bindSignals() {
 	ui.Watch(a.renameOpenSig.Get, func(v, _ bool) { a.renameOpen = v })
 	ui.Watch(a.renameTitleSig.Get, func(v, _ string) { a.renameTitle = v })
 	a.prov.bind()
+	ui.Watch(a.avatarOpenSig.Get, func(v, _ bool) { a.avatarOpen = v })
 }
 
 func Run(c client.Client, host string) error {

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/QinYangWang/brus/desktop/dogart"
 )
 
 const preferencesFileName = "preferences.json"
@@ -23,12 +25,13 @@ type preferencesState struct {
 
 type savedPreferences struct {
 	appearanceOptions
-	Shortcuts        map[string][]string `json:"shortcuts,omitempty"`
-	ArchivedSessions []string            `json:"archivedSessions,omitempty"`
-	PinnedSessions   []string            `json:"pinnedSessions,omitempty"`
-	Theme            string              `json:"theme"`
-	Effort           string              `json:"effort"`
-	Language         string              `json:"language,omitempty"`
+	Shortcuts        map[string][]string  `json:"shortcuts,omitempty"`
+	ArchivedSessions []string             `json:"archivedSessions,omitempty"`
+	PinnedSessions   []string             `json:"pinnedSessions,omitempty"`
+	Theme            string               `json:"theme"`
+	Effort           string               `json:"effort"`
+	Language         string               `json:"language,omitempty"`
+	BotAvatar        *dogart.AvatarConfig `json:"botAvatar,omitempty"`
 }
 
 func (s *preferencesState) resolvePath() string {
@@ -60,6 +63,9 @@ func (a *app) restorePreferences() {
 	}
 	a.appearanceOptions = saved.appearanceOptions
 	a.validateAppearance()
+	if saved.BotAvatar != nil {
+		a.avatar = saved.BotAvatar.Normalize()
+	}
 	a.shortcuts = validatedShortcuts(saved.Shortcuts)
 	a.archivedSessions = slices.Clone(saved.ArchivedSessions)
 	a.pinnedSessions = slices.Clone(saved.PinnedSessions)
@@ -95,6 +101,9 @@ func (a *app) savePreferences() {
 	s.Effort = preferenceValue(a.effort, preferenceEfforts[:])
 	if a.lang > 0 && a.lang < len(preferenceLanguages) {
 		s.Language = preferenceLanguages[a.lang]
+	}
+	if av := a.avatar.Normalize(); av != dogart.DefaultAvatar() {
+		s.BotAvatar = &av
 	}
 	a.preferencesState.save(s)
 }

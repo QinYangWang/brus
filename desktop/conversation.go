@@ -201,7 +201,7 @@ func (a *app) conversationEmpty() {
 	ui.Dynamic(func() {
 		a.rev.Get()
 		ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(4)).Children(func() {
-			display.Icon(phosphor.PaintBrush, 22).Style(style.AlignSelf(style.Start), style.TextColor(style.Palette.Text), style.Margin(0, 0, 10, 8))
+			a.welcomeHero()
 			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(22), style.FixedLineHeight(28), style.LetterSpacing(-0.3), style.Margin(0, 0, 12, 8))
 			icons := []*ui.SVG{phosphor.Code, phosphor.Search, phosphor.CheckCircle}
 			for i, key := range []string{"sug1", "sug2", "sug3"} {

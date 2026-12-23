@@ -112,7 +112,13 @@ func (a *app) appearancePage() {
 		})
 	})
 	layout.SettingsSection(a.tr("secAppearance"), func() {
-		layout.SettingsRow(true, a.tr("theme"), "", func() {
+		layout.SettingsRow(true, "Bot avatar", "Choose a line-art dog breed and accessories", func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+				a.botAvatarButton(34, "Customize bot avatar")
+				action.Button("Customize", action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).OnClick(a.openAvatarPicker)
+			})
+		})
+		layout.SettingsRow(false, a.tr("theme"), "", func() {
 			action.SegmentedControl(a.themeSig, []string{a.tr("themeSystem"), a.tr("themeLight"), a.tr("themeDark")}, themeIcons).OnChange(func() {
 				a.theme = a.themeSig.Peek()
 				a.applyAppearance()

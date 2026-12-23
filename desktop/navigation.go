@@ -368,7 +368,13 @@ func (a *app) view() {
 	a.handleShortcuts()
 
 	layout.SidebarShell(sidebarWidth, showSidebar, func() {
-		display.Icon(phosphor.PaintBrush, 17).Style(style.TextColor(style.Palette.Text), style.Margin(0, 2, 0, 0))
+		ui.Dynamic(func() {
+			a.rev.Get()
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				brusLogoMark(20)
+				a.botAvatarButton(22, "Customize bot avatar")
+			})
+		})
 		ui.Spacer()
 		ui.Dynamic(func() {
 			a.rev.Get()
@@ -511,6 +517,7 @@ func (a *app) view() {
 	a.palette()
 	a.createProjectDialog()
 	a.renameSessionDialog()
+	a.botAvatarDialog()
 }
 
 func (a *app) hostName(host string) string {
