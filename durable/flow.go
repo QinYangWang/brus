@@ -62,10 +62,18 @@ type Change struct {
 	Task, Path, Original, Proposed string
 	Existed                        bool
 }
+type SubmissionProfile struct {
+	Model, Effort, Mode string
+}
+
 type Submission struct {
 	Key, Prompt string
 	Wake        int64
 	Steer       bool
+	// Profile, when non-nil, updates the session model, effort and mode in
+	// the same transaction as an immediately starting turn. Empty Effort
+	// restores default reasoning and empty Mode restores the default mode.
+	Profile *SubmissionProfile `json:",omitempty"`
 }
 
 func (r *Runtime) Submit(ctx context.Context, id, key, prompt string) (string, error) {
@@ -119,6 +127,11 @@ func (r *Runtime) Schedule(ctx context.Context, id string, v Submission) (string
 			return err
 		}
 		if active == 0 && v.Wake <= time.Now().Unix() && n == 0 {
+			if p := v.Profile; p != nil {
+				if err := r.applySubmissionProfile(t, j, id, p); err != nil {
+					return err
+				}
+			}
 			return j.begin(t, v.Key, v.Prompt)
 		}
 		if _, err = t.Exec("INSERT INTO inbox VALUES(?,?,?,?,?,?)", j.Run, id, v.Key, v.Prompt, v.Wake, v.Steer); err != nil {
@@ -143,6 +156,46 @@ func (j job) begin(t *sql.Tx, key, prompt string) error {
 	}
 	return j.queue(t, "model", "", agent.Safe)
 }
+
+func (r *Runtime) applySubmissionProfile(t *sql.Tx, j job, id string, p *SubmissionProfile) error {
+	var workspace, curModel string
+	var curEffort, curMode string
+	if err := t.QueryRow("SELECT s.workspace,s.model,coalesce(p.effort,''),coalesce(p.mode,'') FROM session s LEFT JOIN profile p ON p.session=s.id WHERE s.id=?", id).Scan(&workspace, &curModel, &curEffort, &curMode); err != nil {
+		return err
+	}
+	model, effort, mode := p.Model, p.Effort, p.Mode
+	if model == "" {
+		model = curModel
+	}
+	if r.workspaceRoot(workspace) == "" || !r.hasModel(model) {
+		return errors.New("unknown model")
+	}
+	switch effort {
+	case "", "low", "medium", "high":
+	default:
+		return errors.New("invalid effort")
+	}
+	switch mode {
+	case "":
+		mode = "ask"
+	case "ask", "read", "write":
+	default:
+		return errors.New("invalid profile mode")
+	}
+	if model == curModel && effort == curEffort && mode == curMode {
+		return nil
+	}
+	if _, err := t.Exec("UPDATE profile SET effort=?,mode=? WHERE session=?", effort, mode, id); err != nil {
+		return err
+	}
+	if model != curModel {
+		if _, err := t.Exec("UPDATE session SET model=? WHERE id=?", model, id); err != nil {
+			return err
+		}
+	}
+	return j.event(t, "session.profile", model+"/"+effort+"/"+mode)
+}
+
 func promote(t *sql.Tx) error {
 	var j job
 	var key, prompt string

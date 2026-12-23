@@ -71,7 +71,7 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 	if e := json.Unmarshal([]byte(s.input), &call); e != nil {
 		return e
 	}
-	d, err := preview(r.cfg.Roots[s.workspace], call)
+	d, err := preview(r.workspaceRoot(s.workspace), call)
 	return r.tx(ctx, func(t *sql.Tx) error {
 		var state string
 		if e := t.QueryRow("SELECT state FROM task WHERE id=?", s.ID).Scan(&state); e != nil || state != "preparing" {
@@ -96,7 +96,7 @@ func (r *Runtime) unchanged(ctx context.Context, s step) bool {
 	if r.db.QueryRowContext(ctx, "SELECT path,original,existed FROM checkpoint WHERE task=?", s.ID).Scan(&p, &old, &exists) != nil {
 		return false
 	}
-	v, ok, e := readCurrent(r.cfg.Roots[s.workspace], p)
+	v, ok, e := readCurrent(r.workspaceRoot(s.workspace), p)
 	return e == nil && v == old && ok == exists
 }
 func (r *Runtime) verify() error {
@@ -111,7 +111,7 @@ func (r *Runtime) verify() error {
 		if e = rows.Scan(&id, &path, &want, &w); e != nil {
 			return e
 		}
-		if got, ok, err := readCurrent(r.cfg.Roots[w], path); err == nil && ok && got == want {
+		if got, ok, err := readCurrent(r.workspaceRoot(w), path); err == nil && ok && got == want {
 			matches = append(matches, id)
 		}
 	}

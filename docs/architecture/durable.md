@@ -1,9 +1,11 @@
-# 调度
+# Scheduling
 
-提交键在会话内唯一，重复请求返回原运行 ID，不同内容复用同键会失败。一个未结束运行对应一次提交。任务按插入顺序领取，每轮产生一组工具任务和一个后继模型任务。默认三个 worker，写工具共享互斥锁。
+Submission keys are unique per session: duplicate requests return the original run ID, while reusing a key with different content returns an error. Only one active run executes per session at a time. Tasks are claimed in insertion order; each turn produces a set of tool tasks followed by a successor model task. Consecutive `Safe` tool tasks (except `delegate`) can run concurrently on the worker pool; non-safe tools and model tasks act as barriers. Tool results are reordered to the assistant's call order when history is loaded for the next model task. The default pool runs 3 workers, and write tools share a mutex.
 
-领取事务记录 running 与尝试次数。外部调用结束后，单次事务提交消息、任务结果、事件和后继任务。模型读取最多 600 条记录，从首个完整用户回合开始，排除取消和失败的运行。事件订阅者按已提交游标分页读取。
+Before each model call, outside any transaction, the worker builds the system prompt from the host `Config.Prompt` (`SYSTEM.md`, `APPEND_SYSTEM.md`, and a context file next to the database, optionally overridden by `BRUS_SYSTEM_PROMPT` / `BRUS_APPEND_SYSTEM_PROMPT`) and the workspace `.brus/SYSTEM.md`, `.brus/APPEND_SYSTEM.md`, and root context file. Workspace preamble/append files replace host values; context files are combined. The prompt is prepended as a system message for the request and is not stored in `entry` history. A model response with stop reason `length` and tool calls skips the tool tasks, records `agent.TruncatedToolContent` tool error entries and `tool.failed` events in call order, then queues the next model task.
 
-每个会话最多 128 个排队提交。inbox 存储唤醒时间，重启后按到期顺序、优先标志和插入顺序调度。同一会话运行中收到的 steer 存在 steering 表，在工具结果完整后进入下一个模型回合。连接失败和模型超时可延迟重试，尝试次数与恢复共用。超过 100 条历史时对早期回合做摘录，保留最近约 80 条完整回合，源记录仍可分页访问。
+Claim transactions record `running` and increment the attempt count. After external work completes outside the transaction, a single transaction commits the message, task outcome, events, and follow-up task. Model calls read up to 600 entries starting from the first complete user turn, excluding failed and cancelled runs. Event subscribers read committed rows by sequence cursor.
 
-delegate 创建一层只读子会话，父任务进入 children，释放 worker。子任务结束事务将结果写回父任务并解除等待。取消父任务也会取消其仍未结束的委托。fork 复制已完成消息，新会话独立接收提交。Snapshot.Tasks 包含当前任务、关联的子会话和排队提交。
+Each session allows up to 128 queued submissions. The `inbox` table stores wakeup timestamps; after restart, items dispatch by due time, priority flag, and insertion order. Mid-run `steer` messages are stored in `steering` and injected after the current tool outputs finish. Connection errors and model timeouts retry with backoff using the shared attempt counter. Past 100 entries, earlier turns are compacted for the prompt while keeping the most recent ~80 full turns (original records remain available via pagination).
+
+`delegate` spawns a single level of read-only child sessions and moves the parent task to `children`, freeing the worker. When a child finishes, its completion transaction writes the result back to the parent and resumes it. Cancelling a parent run also cancels unfinished delegated children. `fork` copies completed messages into an independent session. `Snapshot.Tasks` exposes active tasks, child sessions, and queued submissions.

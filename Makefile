@@ -1,4 +1,4 @@
-.PHONY: test race build demo desktop bench
+.PHONY: test race build desktop catalog bench
 test:
 	go test ./...
 	go vet ./...
@@ -6,10 +6,10 @@ race:
 	go test -race ./...
 build:
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/ ./cmd/...
-demo:
-	go run ./cmd/brus chat read README.md
 desktop:
 	go run ./cmd/brus-desktop
+catalog:
+	go run ./components/catalog
 bench:
 	go test ./ai ./durable -bench=. -benchmem
 

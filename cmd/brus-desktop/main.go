@@ -20,16 +20,12 @@ func main() {
 	}
 }
 func run(smoke bool) error {
-	c, close, e := config.Open()
-	if e != nil {
-		return e
-	}
-	defer close()
+
 	host := "Local"
 	if os.Getenv("BRUS_URL") != "" {
 		host = "Remote"
 	}
-	targets := []desktop.Target{{Name: host, Client: c}}
+	targets := []desktop.Target{{Name: host}}
 	servers, err := config.Servers()
 	if err != nil {
 		return err
@@ -42,5 +38,11 @@ func run(smoke bool) error {
 	if smoke {
 		mygo.App.WhenReady(func() { time.AfterFunc(2*time.Second, mygo.App.Quit) })
 	}
+	c, close, e := config.Open()
+	if e != nil {
+		return e
+	}
+	defer close()
+	targets[0].Client = c
 	return desktop.RunTargets(targets)
 }

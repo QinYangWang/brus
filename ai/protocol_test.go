@@ -50,3 +50,81 @@ data: {"type":"message_stop"}
 		})
 	}
 }
+
+func TestProviderMultimodalToolResults(t *testing.T) {
+	msgs := []Message{
+		{Role: "user", Content: "look"},
+		{Role: "assistant", Calls: []Call{{ID: "c1", Type: "function", Function: Function{Name: "computer_screenshot", Arguments: "{}"}}}},
+		{Role: "tool", CallID: "c1", Content: `{"ok":true}`, Images: []Image{{MediaType: "image/jpeg", Base64: "AA=="}}},
+		{Role: "tool", CallID: "c2", Content: "plain"},
+	}
+	t.Run("anthropic", func(t *testing.T) {
+		var got object
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Error(err)
+			}
+			fmt.Fprint(w, `data: {"type":"message_start","message":{"usage":{"input_tokens":1}}}
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}
+data: {"type":"message_stop"}
+`)
+		}))
+		defer server.Close()
+		p := Anthropic{Chat: Chat{URL: server.URL, Key: "k"}}
+		if _, err := p.Stream(t.Context(), Request{Model: "claude", Messages: msgs}, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		items := got["messages"].([]any)
+		rich := items[2].(map[string]any)["content"].([]any)[0].(map[string]any)
+		blocks := rich["content"].([]any)
+		if len(blocks) != 2 || blocks[0].(map[string]any)["type"] != "text" || blocks[1].(map[string]any)["type"] != "image" {
+			t.Fatalf("unexpected anthropic tool_result blocks: %+v", blocks)
+		}
+		plain := items[3].(map[string]any)["content"].([]any)[0].(map[string]any)
+		if plain["content"] != "plain" {
+			t.Fatalf("expected plain string content, got %#v", plain["content"])
+		}
+	})
+	t.Run("responses", func(t *testing.T) {
+		var got object
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Error(err)
+			}
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","delta":"done"}
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1},"output":[]}}
+`)
+		}))
+		defer server.Close()
+		p := Responses{Chat: Chat{URL: server.URL, Key: "k"}}
+		if _, err := p.Stream(t.Context(), Request{Model: "gpt", Messages: msgs}, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		items := got["input"].([]any)
+		rich := items[2].(map[string]any)["output"].([]any)
+		if len(rich) != 2 || rich[0].(map[string]any)["type"] != "input_text" || rich[1].(map[string]any)["image_url"] != "data:image/jpeg;base64,AA==" {
+			t.Fatalf("unexpected responses function_call_output: %+v", rich)
+		}
+		plain := items[3].(map[string]any)["output"]
+		if plain != "plain" {
+			t.Fatalf("expected plain string output, got %#v", plain)
+		}
+	})
+}
+
+func TestAnthropicLengthStop(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `data: {"type":"message_start","message":{"usage":{"input_tokens":2}}}
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}}
+data: {"type":"message_stop"}
+`)
+	}))
+	defer server.Close()
+	p := Anthropic{Chat: Chat{URL: server.URL, Key: "k"}}
+	r, err := p.Stream(t.Context(), Request{Model: "claude", Messages: []Message{{Role: "user", Content: "go"}}}, func(string) error { return nil })
+	if err != nil || r.Stop != "length" || r.Message.Content != "partial" || r.Tokens != 5 {
+		t.Fatalf("unexpected anthropic length result: %+v err=%v", r, err)
+	}
+}

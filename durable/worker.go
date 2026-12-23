@@ -133,7 +133,23 @@ func (r *Runtime) Decide(ctx context.Context, id string, allow bool) error {
 	return err
 }
 func (r *Runtime) Abort(ctx context.Context, id string) error {
-	var executing, childTask string
+	var executing, childTask []string
+	running := func(t *sql.Tx, run string) ([]string, error) {
+		rows, e := t.Query("SELECT id FROM task WHERE run=? AND state='running'", run)
+		if e != nil {
+			return nil, e
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var task string
+			if e = rows.Scan(&task); e != nil {
+				return nil, e
+			}
+			ids = append(ids, task)
+		}
+		return ids, rows.Err()
+	}
 	err := r.tx(ctx, func(t *sql.Tx) error {
 		j := job{Run: id}
 		if e := t.QueryRow("SELECT session FROM inbox WHERE id=?", id).Scan(&j.Session); e == nil {
@@ -145,7 +161,8 @@ func (r *Runtime) Abort(ctx context.Context, id string) error {
 		if e := t.QueryRow("SELECT session FROM run WHERE id=? AND finished IS NULL", id).Scan(&j.Session); e != nil {
 			return e
 		}
-		if e := t.QueryRow("SELECT id FROM task WHERE run=? AND state='running'", id).Scan(&executing); e != nil && e != sql.ErrNoRows {
+		var e error
+		if executing, e = running(t, id); e != nil {
 			return e
 		}
 		// Only cancel the original delegated run. Later activity in the child session is independent.
@@ -158,7 +175,7 @@ func (r *Runtime) Abort(ctx context.Context, id string) error {
 			return e
 		}
 		if err == nil {
-			if e := t.QueryRow("SELECT id FROM task WHERE run=? AND state='running'", child.Run).Scan(&childTask); e != nil && e != sql.ErrNoRows {
+			if childTask, e = running(t, child.Run); e != nil {
 				return e
 			}
 			return child.finish(t, "cancelled", "parent cancelled")
@@ -167,11 +184,10 @@ func (r *Runtime) Abort(ctx context.Context, id string) error {
 	})
 	if err == nil {
 		r.mu.Lock()
-		if cancel := r.active[childTask]; cancel != nil {
-			cancel()
-		}
-		if cancel := r.active[executing]; cancel != nil {
-			cancel()
+		for _, task := range append(childTask, executing...) {
+			if cancel := r.active[task]; cancel != nil {
+				cancel()
+			}
 		}
 		r.mu.Unlock()
 	}
@@ -184,7 +200,9 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 	e := t.QueryRow(`SELECT t.id,t.run,r.session,t.kind,t.input,t.policy,t.approved,s.workspace,s.model,coalesce(p.mode,''),coalesce(p.effort,''),t.attempt
  FROM task t JOIN run r ON t.run=r.id JOIN session s ON s.id=r.session LEFT JOIN profile p ON p.session=s.id LEFT JOIN retry y ON y.task=t.id
  WHERE t.state='pending' AND coalesce(y.wake,0)<=unixepoch() AND r.status='running' AND NOT EXISTS
- (SELECT 1 FROM task x WHERE x.run=t.run AND x.rowid<t.rowid AND x.state NOT IN ('done','failed','cancelled')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt)
+ (SELECT 1 FROM task x WHERE x.run=t.run AND x.rowid<t.rowid AND x.state NOT IN ('done','failed','cancelled')
+  AND NOT (x.state='running' AND x.kind='tool' AND x.policy='safe' AND t.kind='tool' AND t.policy='safe'
+   AND x.input NOT LIKE '%"function":{"name":"delegate"%' AND t.input NOT LIKE '%"function":{"name":"delegate"%')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt)
 	if e != nil {
 		return e
 	}
@@ -250,6 +268,7 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 		for _, v := range entries {
 			s.messages = append(s.messages, v.Message)
 		}
+		s.messages = orderToolResults(s.messages)
 		return s.event(t, "message.started", "")
 	}
 	return s.event(t, "tool.started", s.input)
@@ -279,6 +298,9 @@ func (r *Runtime) worker() {
 				slog.Error("preview failed", "err", err)
 			}
 			continue
+		}
+		if s.kind == "model" {
+			s.messages = withSystemPrompt(s.messages, r.systemPrompt(s))
 		}
 		r.execute(s)
 	}
@@ -340,7 +362,8 @@ func (r *Runtime) execute(s step) {
 			}
 			return ctx.Err()
 		}
-		result, failure = r.cfg.Engine.Generate(ctx, ai.Request{Model: s.model, Messages: s.messages, Effort: s.effort, Progress: progress}, func(d string) error {
+		eng := r.engineSnapshot()
+		result, failure = eng.Generate(ctx, ai.Request{Model: s.model, Messages: s.messages, Effort: s.effort, Progress: progress}, func(d string) error {
 			buf.WriteString(d)
 			if time.Since(last) > 60*time.Millisecond || buf.Len() >= 4096 {
 				return flush()
@@ -370,7 +393,7 @@ func (r *Runtime) execute(s step) {
 					if s.approved == 1 && s.policy == agent.Verify && (c.Function.Name == "write" || c.Function.Name == "edit") && !r.unchanged(ctx, s) {
 						failure = errors.New("file changed after preview")
 					} else {
-						result.Message = r.cfg.Engine.InvokeStream(ctx, r.cfg.Roots[s.workspace], c, s.approved == 1 && !r.cfg.ReadOnly && s.mode != "read", func(chunk string) error {
+						result.Message = r.cfg.Engine.InvokeStream(ctx, r.workspaceRoot(s.workspace), c, s.approved == 1 && !r.cfg.ReadOnly && s.mode != "read", func(chunk string) error {
 							return r.tx(ctx, func(t *sql.Tx) error { return s.event(t, "tool.output", chunk) })
 						})
 					}
@@ -439,6 +462,18 @@ func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
 		}
 		if n >= 16 || len(v.Message.Calls) > 32 {
 			return s.finish(t, "failed", "turn limit")
+		}
+		if v.Stop == "length" && len(v.Message.Calls) > 0 {
+			for _, c := range v.Message.Calls {
+				msg := ai.Message{Role: "tool", CallID: c.ID, Content: agent.TruncatedToolContent(c.Function.Name)}
+				if e := s.entry(t, msg, 0, ""); e != nil {
+					return e
+				}
+				if e := s.event(t, "tool.failed", msg.Content); e != nil {
+					return e
+				}
+			}
+			return s.queue(t, "model", "", agent.Safe)
 		}
 		for _, c := range v.Message.Calls {
 			b, e := json.Marshal(c)

@@ -1,0 +1,1033 @@
+package desktop
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	localeEN     = "en"
+	localeZhHans = "zh-Hans"
+)
+
+var (
+	supportedLocales    = []string{localeEN, localeZhHans}
+	preferenceLanguages = [...]string{"system", localeEN, localeZhHans}
+)
+
+func matchSupportedLocale(tag string) string {
+	norm := i18n.Normalize(tag)
+	if norm == "" {
+		return localeEN
+	}
+	if m := i18n.Match([]string{norm}, supportedLocales); m != "" {
+		return m
+	}
+	return localeEN
+}
+
+func (a *app) locale() string {
+	switch a.lang {
+	case 1:
+		return localeEN
+	case 2:
+		return localeZhHans
+	}
+	if c := ui.Current(); c != nil {
+		if loc := c.Locale(); loc != "" {
+			return matchSupportedLocale(loc)
+		}
+	}
+	if a.window != nil {
+		if loc := mygo.App.Locale(); loc != "" {
+			return matchSupportedLocale(loc)
+		}
+	}
+	// Default headless ui.Tester instances without an explicit locale to zh-Hans
+	// so existing Chinese UI assertions stay valid.
+	return localeZhHans
+}
+
+func (a *app) isEN() bool { return a.locale() == localeEN }
+
+func (a *app) setLanguage(idx int) {
+	if idx < 0 || idx >= len(preferenceLanguages) {
+		idx = 0
+	}
+	a.lang = idx
+	setSig(a.langSig, idx)
+	a.savePreferences()
+	if a.window != nil {
+		if idx == 0 {
+			mygo.App.SetLocale("")
+		} else {
+			mygo.App.SetLocale(preferenceLanguages[idx])
+		}
+	}
+	a.bump()
+}
+
+func (a *app) tr(key string) string {
+	return translate(a.locale(), key)
+}
+
+func (a *app) trf(key string, args ...any) string {
+	return fmt.Sprintf(translate(a.locale(), key), args...)
+}
+
+func translate(locale, key string) string {
+	if locale == localeEN {
+		if v, ok := messagesEN[key]; ok {
+			return v
+		}
+	}
+	if v, ok := messagesZH[key]; ok {
+		return v
+	}
+	if v, ok := messagesEN[key]; ok {
+		return v
+	}
+	return key
+}
+
+// canonicalPage maps both canonical IDs and legacy Chinese page names.
+func canonicalPage(p string) string {
+	switch p {
+	case "projects", "项目":
+		return "projects"
+	case "devices", "设备":
+		return "devices"
+	case "providers", "提供商":
+		return "providers"
+	case "appearance", "外观":
+		return "appearance"
+	case "general", "通用":
+		return "general"
+	case "shortcuts", "快捷指令":
+		return "shortcuts"
+	default:
+		return p
+	}
+}
+
+// canonicalDialog maps both canonical IDs and legacy Chinese dialog titles.
+func canonicalDialog(d string) string {
+	switch d {
+	case "model", "选择模型":
+		return "model"
+	case "search", "搜索":
+		return "search"
+	case "add-project", "添加项目":
+		return "add-project"
+	case "new-project", "新建项目":
+		return "new-project"
+	case "choose-project", "选择项目":
+		return "choose-project"
+	default:
+		return d
+	}
+}
+
+// canonicalSideTab maps both canonical IDs and legacy Chinese tab names.
+func canonicalSideTab(tab string) string {
+	switch tab {
+	case "", "new", "新标签页":
+		return "new"
+	case "changes", "变更":
+		return "changes"
+	case "inspector", "运行详情":
+		return "inspector"
+	case "output", "输出":
+		return "output"
+	case "files", "文件":
+		return "files"
+	}
+	if rest, ok := strings.CutPrefix(tab, "新标签页 "); ok {
+		return "new:" + rest
+	}
+	if rest, ok := strings.CutPrefix(tab, "文件:"); ok {
+		return "file:" + rest
+	}
+	return tab
+}
+
+func (a *app) sideTabLabel(tab string) string {
+	id := canonicalSideTab(tab)
+	switch id {
+	case "new":
+		return a.tr("tabNew")
+	case "changes":
+		return a.tr("tabChanges")
+	case "inspector":
+		return a.tr("tabInspector")
+	case "output":
+		return a.tr("tabOutput")
+	case "files":
+		return a.tr("tabFiles")
+	}
+	if n, ok := strings.CutPrefix(id, "new:"); ok {
+		return a.tr("tabNew") + " " + n
+	}
+	if p, ok := strings.CutPrefix(id, "file:"); ok {
+		return a.tr("tabFiles") + ":" + p
+	}
+	return tab
+}
+
+func (a *app) pageLabel(page string) string {
+	switch canonicalPage(page) {
+	case "projects":
+		return a.tr("pageProjects")
+	case "devices":
+		return a.tr("pageDevices")
+	case "providers":
+		return a.tr("pageProviders")
+	case "appearance":
+		return a.tr("pageAppearance")
+	case "general":
+		return a.tr("pageGeneral")
+	case "shortcuts":
+		return a.tr("pageShortcuts")
+	default:
+		return page
+	}
+}
+
+func (a *app) dialogLabel(d string) string {
+	switch canonicalDialog(d) {
+	case "model":
+		return a.tr("dlgModel")
+	case "search":
+		return a.tr("dlgSearch")
+	case "add-project", "new-project":
+		return a.tr("dlgNewProject")
+	case "choose-project":
+		return a.tr("dlgChooseProject")
+	default:
+		return d
+	}
+}
+
+func formatMonthDay(locale string, month, day int) string {
+	if locale == localeEN {
+		months := [...]string{"", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+		if month >= 1 && month <= 12 {
+			return months[month] + " " + strconv.Itoa(day)
+		}
+	}
+	return strconv.Itoa(month) + "月" + strconv.Itoa(day) + "日"
+}
+
+var messagesZH = map[string]string{
+	// App / roles / errors
+	"roleUser":          "你",
+	"roleTool":          "工具",
+	"err429":            "模型限流或额度已用尽（429）。请稍后重试，或切换其他模型。",
+	"err401":            "模型认证失败（401），请检查密钥。",
+	"connError":         "连接异常",
+	"connNone":          "未连接",
+	"connConnected":     "已连接",
+	"connConnecting":    "连接中…",
+	"connReconnecting":  "正在重连…",
+	"reachedStart":      "已到会话开头",
+	"none":              "暂无",
+	"listSep":           "、",
+	"hostLocal":         "本地",
+	"hostRemote":        "远程",
+	"newConversation":   "新对话",
+	"newChat":           "新建对话",
+	"search":            "搜索",
+	"collapseSidebar":   "收起侧边栏",
+	"expandSidebar":     "展开侧边栏",
+	"settings":          "设置",
+	"closeSettings":     "关闭设置",
+	"summary":           "摘要",
+	"rightSidebar":      "右侧边栏",
+	"projects":          "项目",
+	"allSessions":       "全部会话",
+	"noSessions":        "暂无会话",
+	"noProjectSessions": "该项目暂无会话",
+	"recentChats":       "最近对话",
+	"emptyHomeTitle":    "添加项目以开始使用",
+	"emptyHomeSub":      "项目是你的一台设备上的文件夹。",
+	"emptyProjTitle":    "暂无项目",
+	"emptyProjSub":      "在设备上添加一个已授权的工作区，即可在其中开始会话。",
+	"addProject":        "添加项目",
+
+	// Status / task / policy
+	"statusCompleted": "已完成",
+	"statusRunning":   "运行中",
+	"statusWaiting":   "等待审批",
+	"statusChildren":  "等待子会话",
+	"statusFailed":    "失败",
+	"statusCancelled": "已取消",
+	"statusUnknown":   "待核实",
+	"taskTool":        "工具",
+	"taskModel":       "模型",
+	"taskSubmission":  "排队消息",
+	"taskDefault":     "任务",
+	"taskPending":     "待处理",
+	"taskPreparing":   "准备中",
+	"taskRunning":     "执行中",
+	"taskWaiting":     "等待审批",
+	"taskChildren":    "等待子会话",
+	"taskDone":        "已完成",
+	"taskFailed":      "失败",
+	"taskUnknown":     "待核实",
+	"taskCancelled":   "已取消",
+	"policySafe":      "自动执行",
+	"policyVerify":    "审批后写入",
+	"policyNever":     "逐次审批",
+
+	// Settings nav & pages
+	"backToChat":         "返回对话",
+	"groupPersonal":      "个人",
+	"groupDevice":        "设备",
+	"pageGeneral":        "通用",
+	"pageAppearance":     "外观",
+	"pageShortcuts":      "快捷指令",
+	"pageDevices":        "设备",
+	"pageProviders":      "提供商",
+	"pageProjects":       "项目",
+	"projectsDesc":       "你的会话所在的文件夹，按设备列出。",
+	"findProject":        "查找项目",
+	"noProjectFound":     "未找到项目",
+	"unselected":         "未选择",
+	"refresh":            "刷新",
+	"connStatus":         "连接状态",
+	"workspace":          "工作区",
+	"model":              "模型",
+	"readOnly":           "只读",
+	"yes":                "是",
+	"no":                 "否",
+	"readOnlyYesDetail":  "仅允许只读工具",
+	"readOnlyNoDetail":   "写入仍需逐次审批",
+	"switchDeviceHint":   "切换设备会关闭当前对话并清空草稿。",
+	"defaultModel":       "默认模型",
+	"configureProviders": "配置提供商",
+	"noModels":           "当前设备暂无可用模型。",
+	"availableModels":    "可用模型：",
+	"defaultModelHint":   "默认模型仅用于新对话，不会保存到本机。",
+	"newChatEffort":      "新对话的推理强度",
+	"effortLabel":        "推理强度",
+	"effortDefault":      "默认",
+	"effortLow":          "低",
+	"effortMedium":       "中",
+	"effortHigh":         "高",
+	"effortHint":         "推理强度会保存在本机，仅用于新对话。",
+	"newChatMode":        "新对话的文件权限",
+	"modeLabel":          "文件权限",
+	"modeAsk":            "询问",
+	"modeRead":           "只读",
+	"modeWrite":          "写入",
+	"modeHint":           "选择写入将预先授权工作区文件修改，Shell 和 MCP 仍需逐次批准。文件权限不会保存到本机。",
+	"language":           "语言",
+	"langSystem":         "自动",
+	"langHint":           "语言设置会保存在本机，切换后立即生效。",
+	"dlgModel":           "选择模型",
+	"dlgSearch":          "搜索",
+	"dlgNewProject":      "新建项目",
+	"dlgChooseProject":   "选择项目",
+	"grpModels":          "当前设备的模型",
+	"phModels":           "搜索模型或提供方…",
+	"current":            "当前",
+	"grpSessions":        "会话",
+	"phSessions":         "搜索会话或项目…",
+	"grpDevices":         "设备",
+	"phDevices":          "搜索设备…",
+	"grpWorkspaces":      "已授权的工作区",
+	"phWorkspaces":       "查找项目…",
+	"loading":            "正在加载…",
+	"noWorkspacesHint":   "暂无可用工作区，请检查设备的工作区配置。",
+	"noMatches":          "没有匹配结果",
+	"confirmOpen":        "打开",
+	"dismissClose":       "关闭",
+
+	// Appearance
+	"appearanceDesc": "自定义对话内容的显示方式和界面主题。",
+	"secChat":        "聊天",
+	"chatSteps":      "对话步骤",
+	"chatStepsDesc":  "选择是否默认展开工具调用详情。",
+	"optDefault":     "默认",
+	"optVerbose":     "详细",
+	"secAppearance":  "外观",
+	"theme":          "主题",
+	"themeSystem":    "跟随系统",
+	"themeLight":     "浅色",
+	"themeDark":      "深色",
+	"contrast":       "对比度",
+	"optStrong":      "增强",
+	"font":           "字体",
+	"fontSystem":     "系统默认",
+	"fontSize":       "对话字号",
+
+	// Shortcuts
+	"shortcutsDesc":       "使用键盘快捷指令快速切换对话和控制窗口。",
+	"searchShortcuts":     "搜索快捷指令…",
+	"searchShortcutsLbl":  "搜索快捷指令",
+	"secNavigation":       "导航",
+	"secChatInput":        "对话输入",
+	"actSearch":           "搜索对话",
+	"actNew":              "新建对话",
+	"actBack":             "后退",
+	"actForward":          "前进",
+	"actSidebar":          "切换侧边栏",
+	"actSettings":         "打开设置",
+	"recordHint":          "按下 %s + 字母或数字，可加 Shift。Esc 取消。",
+	"shortcutReserved":    "此组合键用于系统或文本编辑，请换一个。",
+	"shortcutConflict":    "此组合键已用于「%s」。",
+	"deleteShortcut":      "删除",
+	"cancelRecord":        "取消录制",
+	"addShortcutPrefix":   "添加",
+	"addShortcutSuffix":   "快捷键",
+	"send":                "发送",
+	"newline":             "换行",
+	"noMatchingShortcuts": "没有匹配的快捷指令",
+	"resetShortcuts":      "恢复默认快捷键",
+
+	// Conversation / inspector
+	"earlierMessages":  "更早消息",
+	"liveOutput":       "实时输出",
+	"receivingReply":   "正在接收 Brus 的回复…",
+	"runningTool":      "正在执行工具…",
+	"generatingReply":  "正在生成回复…",
+	"awaitingVerify":   "等待核实",
+	"verifyDetail":     "写入可能已生效，请先核实磁盘结果。",
+	"approvalDetail":   "检查参数与差异后再批准或拒绝。",
+	"childrenDetail":   "子会话完成后会自动继续。",
+	"runFailed":        "运行失败",
+	"runFailedDetail":  "本次运行未完成，请检查后重试。",
+	"cancelledDetail":  "本次运行已取消，可继续发送消息。",
+	"syncing":          "同步中",
+	"loadingSession":   "正在读取会话…",
+	"emptyConvTitle":   "今天想做什么？",
+	"emptyConvNoMsg":   "这个会话还没有消息。",
+	"emptyConvSub":     "点击一个建议填入草稿，或直接描述你的任务。",
+	"sug1":             "梳理项目结构与入口",
+	"sug2":             "检查当前实现的问题",
+	"sug3":             "为关键逻辑补充测试",
+	"expandToolOut":    "展开工具输出",
+	"collapseToolOut":  "折叠工具输出",
+	"toolOutputLines":  "工具输出 · %d 行",
+	"approveOnce":      "仅批准一次",
+	"approveVerified":  "我已核实执行结果",
+	"reject":           "拒绝",
+	"runDetails":       "运行详情",
+	"status":           "状态",
+	"run":              "运行",
+	"eventsFmt":        "事件  %d",
+	"parentSession":    "父会话  ",
+	"backToParent":     "返回父会话",
+	"usage":            "用量",
+	"totalTokensFmt":   "合计 %d tokens",
+	"pageTokensFmt":    "本页 %d tokens",
+	"inOutTokensFmt":   "输入 %d · 输出 %d",
+	"forkSession":      "分叉会话",
+	"tasks":            "任务",
+	"doneCountFmt":     "%d/%d 完成",
+	"noTasks":          "暂无任务",
+	"permissionPrefix": "权限 ",
+	"attemptPrefix":    "尝试 ",
+	"childPrefix":      "子会话  ",
+	"openChild":        "打开子会话",
+
+	// Prompt
+	"msgLabel":            "消息",
+	"msgPlaceholder":      "给 Brus 发送消息…",
+	"stop":                "停止",
+	"attach":              "添加附件",
+	"chooseProjectTip":    "选择项目：",
+	"removePrefix":        "移除 ",
+	"pickerOtherGroup":    "其他模型",
+	"pickerModelFallback": "模型",
+	"pickerTriggerLabel":  "选择模型与思考等级",
+	"pickerSearchPh":      "搜索模型或提供商…",
+	"pickerSearchLabel":   "搜索模型",
+	"pickerListLabel":     "模型列表",
+	"pickerEmpty":         "没有匹配的模型",
+	"pickerEffortTitle":   "思考等级",
+	"pickerEffortSlider":  "思考等级滑动条",
+	"ddSelectModels":      "选择模型",
+	"ddSelectedCountFmt":  "已选 %d 个模型",
+	"ddSearchPlaceholder": "搜索模型…",
+	"ddSearchSuffix":      "搜索",
+	"ddSelectAllLabel":    "全选模型",
+	"ddSelectAll":         "全选",
+	"ddClearLabel":        "清空模型选择",
+	"ddClear":             "清空",
+	"ddEmpty":             "没有匹配的模型",
+
+	// Trace
+	"thinking":      "思考中",
+	"thinkingDots":  "思考中…",
+	"runningSecFmt": "正在运行 %d 秒",
+	"elapsedSecFmt": "耗时 %d秒",
+	"toolOutput":    "工具输出",
+	"searched":      "已搜索",
+	"searchedFmt":   "已搜索 %s",
+	"editToInput":   "编辑到输入框",
+	"editMsgKey":    "编辑消息:",
+	"copyMessage":   "复制消息内容",
+	"copyMsgKey":    "复制消息:",
+	"copyReply":     "复制回复",
+	"copyFailed":    "复制失败：",
+	"preparingCtx":  "正在准备模型上下文…",
+
+	// Summary & side panel
+	"tabNew":           "新标签页",
+	"tabChanges":       "变更",
+	"tabInspector":     "运行详情",
+	"tabOutput":        "输出",
+	"tabFiles":         "文件",
+	"closeSummary":     "关闭摘要",
+	"changes":          "更改",
+	"viewChanges":      "查看文件变更",
+	"changeSuffix":     " · 变更",
+	"noChanges":        "暂无文件更改",
+	"outputs":          "输出内容",
+	"exportMD":         "导出会话 Markdown",
+	"createOutput":     "创建输出内容",
+	"lastReply":        "最近一次回复",
+	"sources":          "来源",
+	"addSource":        "添加来源附件",
+	"noSources":        "暂无来源",
+	"viewAll":          "查看全部",
+	"sessionInfo":      "会话信息",
+	"usageSummaryFmt":  "用量  %d tokens（输入 %d · 输出 %d）",
+	"closeTabPrefix":   "关闭标签 ",
+	"closeTabKey":      "关闭标签:",
+	"newTab":           "新建标签",
+	"collapseRight":    "收起右侧边栏",
+	"searchFileOrURL":  "搜索文件或输入 URL",
+	"link":             "链接",
+	"linkNoFetch":      "当前运行时仅连接已配置的模型与 MCP 服务，不支持直接抓取网页。可复制链接后用模型或 MCP 工具读取。",
+	"copyLink":         "复制链接",
+	"linkCopied":       "链接已复制到剪贴板",
+	"open":             "打开",
+	"sideChat":         "侧边聊天",
+	"noFileChanges":    "暂无文件变更",
+	"noFileChangeSub":  "Agent 修改工作区文件后，变更与审批会显示在这里。",
+	"changeView":       "变更视图",
+	"diff":             "差异",
+	"proposal":         "提案",
+	"exportMDBtn":      "导出 Markdown",
+	"noAssistantReply": "暂无助手回复",
+	"searchFiles":      "搜索文件",
+	"kindChange":       "变更",
+	"kindTaskFile":     "任务文件",
+	"kindAttachment":   "附件",
+	"fileBodyMissing":  "（当前快照未包含该文件正文）",
+	"noFiles":          "暂无可显示的文件。附件、变更与任务涉及的文件会列在这里。",
+	"backToFiles":      "返回文件列表",
+	"exportFailed":     "导出失败：",
+	"exportedTo":       "已导出到 ",
+
+	// Attachments
+	"attRegularOnly": "只能添加可读取的普通文件",
+	"attReadFailed":  "无法读取 %s",
+	"attTooLarge":    "附件总大小超过 128 KiB",
+	"attNotUTF8":     "%s 不是 UTF-8 文本文件",
+	"attTotalLarge":  "消息与附件合计不能超过 128 KiB",
+	"attDialogTitle": "添加文本附件",
+	"attDialogMsg":   "发送时，文件名和文本内容会随消息提交到当前设备和模型。请勿添加密钥或敏感信息。",
+	"attOpenFailed":  "无法打开文件选择器",
+
+	// Providers
+	"providersDesc":      "在 Brus 中配置 API 密钥或订阅账号。密钥在运行时所在设备上加密保存，保存后模型立即生效。",
+	"noProviders":        "尚未配置提供商",
+	"loadingProviders":   "正在加载提供商…",
+	"modelServices":      "模型服务",
+	"provIntro":          "管理 API 密钥和订阅账号。凭据在当前设备上加密保存。",
+	"modelsListPrefix":   "模型列表 ",
+	"keepOneModel":       "至少保留一个模型，或删除该提供商",
+	"updatedModelsFmt":   "已更新 %s 的模型列表（%d 个）",
+	"providerMenuPrefix": "提供商操作 ",
+	"moreActions":        "更多操作",
+	"viewModels":         "查看模型列表",
+	"noRegModels":        " 暂无已注册的模型",
+	"modelsSuffix":       " 模型：",
+	"deleteProvider":     "删除提供商",
+	"deletedProvider":    "已删除提供商 ",
+	"add":                "添加",
+	"addProvider":        "添加提供商",
+	"searchProvider":     "搜索提供商",
+	"subscription":       "订阅",
+	"apiKeySection":      "API 密钥",
+	"providerHelp":       "提供商帮助",
+	"providerHelp1":      "提供商由 Brus 独立管理，Magpie 只是 API 密钥预设之一。",
+	"providerHelp2":      "密钥与订阅令牌由运行时加密保存。保存后其模型会出现在会话输入框的模型选择器中。",
+	"addAPIProvider":     "添加 API 密钥提供商",
+	"addSubPrefix":       "添加订阅： ",
+	"closeForm":          "关闭表单",
+	"providerPreset":     "服务商预设",
+	"selectPreset":       "选择服务商预设",
+	"endpointURL":        "接口地址",
+	"apiProtocol":        "接口协议",
+	"apiKey":             "API 密钥",
+	"modelsFormLabel":    "模型（下拉选择，或点击右侧拉取最新列表）",
+	"selectModelsEnable": "选择要启用的模型",
+	"leaveEmptyFetch":    "留空则保存时自动拉取全部模型",
+	"saveProvider":       "保存提供商",
+	"addedProviderFmt":   "已添加提供商 %s，模型可在输入框切换",
+	"fetchModels":        "拉取模型列表",
+	"fetchedModelsFmt":   "已获取 %d 个模型，可在下拉框中勾选",
+	"subLoginOK":         "订阅登录成功，模型已可用",
+	"waitingLogin":       "正在等待登录完成…",
+	"deviceCodePrefix":   "设备码：",
+	"copyDeviceCode":     "复制设备码",
+	"openBrowserLogin":   "打开浏览器登录",
+	"autoCompleteHint":   "登录中会自动完成",
+	"pasteAuthURL":       "粘贴授权链接或授权码",
+	"pasteAuthURLPh":     "粘贴浏览器地址栏完整链接…",
+	"completeLogin":      "完成登录",
+	"subFormDesc":        "登录订阅账号，或从本机已登录的工具凭证导入。",
+	"browserDeviceLogin": "浏览器 / 设备登录",
+	"importLocalSub":     "从本机已登录账号导入",
+	"importedSubPrefix":  "已从本机导入 ",
+	"orPasteSubToken":    "或粘贴订阅令牌",
+	"subTokenPh":         "粘贴订阅访问令牌或 API 密钥…",
+	"subTokenLabel":      "订阅令牌",
+	"addSubscription":    "添加订阅",
+	"addedSubPrefix":     "已添加订阅 ",
+	"presetOllama":       "Ollama（本地）",
+	"presetOllamaHint":   "本地免密钥",
+	"presetMagpie":       "magpie（本机）",
+	"presetMagpieHint":   "例如 magpie",
+	"presetCustom":       "自定义 OpenAI 兼容",
+	"presetGLM":          "智谱 GLM",
+	"presetSilicon":      "硅基流动 SiliconFlow",
+
+	// Projects & session menu
+	"createProject":           "创建项目",
+	"projectName":             "项目名称",
+	"projectNamePh":           "输入项目名称",
+	"sourceFolder":            "源文件夹",
+	"server":                  "服务器",
+	"chooseFolder":            "选择文件夹",
+	"folderPath":              "文件夹路径",
+	"folderPathPh":            "/path/to/project",
+	"createProjectHint":       "项目将保存会话关联的工作区文件夹，重启后仍然保留。",
+	"cancel":                  "取消",
+	"save":                    "保存",
+	"archive":                 "归档",
+	"rename":                  "重命名",
+	"renameSession":           "重命名会话",
+	"pin":                     "置顶",
+	"unpin":                   "取消置顶",
+	"copy":                    "复制",
+	"copyConvName":            "会话名称",
+	"copyConvID":              "会话 ID",
+	"copyProjectName":         "项目名称",
+	"delete":                  "删除",
+	"addWorkspaceUnsupported": "当前连接不支持在线创建项目",
+}
+
+var messagesEN = map[string]string{
+	// App / roles / errors
+	"roleUser":          "You",
+	"roleTool":          "Tool",
+	"err429":            "Model rate limit or quota reached (429). Retry later or switch models.",
+	"err401":            "Model authentication failed (401). Check your API key.",
+	"connError":         "Connection error",
+	"connNone":          "Disconnected",
+	"connConnected":     "Connected",
+	"connConnecting":    "Connecting…",
+	"connReconnecting":  "Reconnecting…",
+	"reachedStart":      "Reached the start of this conversation",
+	"none":              "None",
+	"listSep":           ", ",
+	"hostLocal":         "Local",
+	"hostRemote":        "Remote",
+	"newConversation":   "New conversation",
+	"newChat":           "New chat",
+	"search":            "Search",
+	"collapseSidebar":   "Collapse sidebar",
+	"expandSidebar":     "Expand sidebar",
+	"settings":          "Settings",
+	"closeSettings":     "Close settings",
+	"summary":           "Summary",
+	"rightSidebar":      "Right sidebar",
+	"projects":          "Projects",
+	"allSessions":       "All chats",
+	"noSessions":        "No chats yet",
+	"noProjectSessions": "No chats in this project",
+	"recentChats":       "Recent chats",
+	"emptyHomeTitle":    "Add a project to get started",
+	"emptyHomeSub":      "A project is a folder on one of your devices.",
+	"emptyProjTitle":    "No projects yet",
+	"emptyProjSub":      "Add an authorized workspace on a device to start a chat in it.",
+	"addProject":        "Add project",
+
+	// Status / task / policy
+	"statusCompleted": "Completed",
+	"statusRunning":   "Running",
+	"statusWaiting":   "Needs approval",
+	"statusChildren":  "Waiting on child",
+	"statusFailed":    "Failed",
+	"statusCancelled": "Cancelled",
+	"statusUnknown":   "Needs verification",
+	"taskTool":        "Tool",
+	"taskModel":       "Model",
+	"taskSubmission":  "Queued message",
+	"taskDefault":     "Task",
+	"taskPending":     "Pending",
+	"taskPreparing":   "Preparing",
+	"taskRunning":     "Running",
+	"taskWaiting":     "Needs approval",
+	"taskChildren":    "Waiting on child",
+	"taskDone":        "Done",
+	"taskFailed":      "Failed",
+	"taskUnknown":     "Needs verification",
+	"taskCancelled":   "Cancelled",
+	"policySafe":      "Automatic",
+	"policyVerify":    "Approve write",
+	"policyNever":     "Approve each time",
+
+	// Settings nav & pages
+	"backToChat":         "Back to chat",
+	"groupPersonal":      "Personal",
+	"groupDevice":        "Device",
+	"pageGeneral":        "General",
+	"pageAppearance":     "Appearance",
+	"pageShortcuts":      "Shortcuts",
+	"pageDevices":        "Devices",
+	"pageProviders":      "Providers",
+	"pageProjects":       "Projects",
+	"projectsDesc":       "Folders where your chats run, grouped by device.",
+	"findProject":        "Find projects",
+	"noProjectFound":     "No projects found",
+	"unselected":         "Unselected",
+	"refresh":            "Refresh",
+	"connStatus":         "Status",
+	"workspace":          "Workspaces",
+	"model":              "Models",
+	"readOnly":           "Read-only",
+	"yes":                "Yes",
+	"no":                 "No",
+	"readOnlyYesDetail":  "Read-only tools only",
+	"readOnlyNoDetail":   "Writes still require approval each time",
+	"switchDeviceHint":   "Switching devices closes the current chat and clears the draft.",
+	"defaultModel":       "Default model",
+	"configureProviders": "Configure providers",
+	"noModels":           "No models available on this device.",
+	"availableModels":    "Available models: ",
+	"defaultModelHint":   "Default model applies only to new chats and is not saved locally.",
+	"newChatEffort":      "Reasoning effort for new chats",
+	"effortLabel":        "Effort",
+	"effortDefault":      "Default",
+	"effortLow":          "Low",
+	"effortMedium":       "Medium",
+	"effortHigh":         "High",
+	"effortHint":         "Effort is saved locally and applies only to new chats.",
+	"newChatMode":        "File permissions for new chats",
+	"modeLabel":          "File permissions",
+	"modeAsk":            "Ask",
+	"modeRead":           "Read-only",
+	"modeWrite":          "Write",
+	"modeHint":           "Write pre-authorizes workspace file edits. Shell, MCP, and computer actions still require approval each time. File permissions are not saved locally.",
+	"language":           "Language",
+	"langSystem":         "System",
+	"langHint":           "Language is saved locally and updates immediately.",
+	"dlgModel":           "Select model",
+	"dlgSearch":          "Search",
+	"dlgNewProject":      "New project",
+	"dlgChooseProject":   "Choose project",
+	"grpModels":          "Models on this device",
+	"phModels":           "Search models or providers…",
+	"current":            "Current",
+	"grpSessions":        "Chats",
+	"phSessions":         "Search chats or projects…",
+	"grpDevices":         "Devices",
+	"phDevices":          "Search devices…",
+	"grpWorkspaces":      "Authorized workspaces",
+	"phWorkspaces":       "Find project…",
+	"loading":            "Loading…",
+	"noWorkspacesHint":   "No workspaces available. Check the device configuration.",
+	"noMatches":          "No matching results",
+	"confirmOpen":        "Open",
+	"dismissClose":       "Close",
+
+	// Appearance
+	"appearanceDesc": "Customize how conversations and the interface theme look.",
+	"secChat":        "Chat",
+	"chatSteps":      "Conversation steps",
+	"chatStepsDesc":  "Choose whether tool call details start expanded.",
+	"optDefault":     "Default",
+	"optVerbose":     "Verbose",
+	"secAppearance":  "Appearance",
+	"theme":          "Theme",
+	"themeSystem":    "System",
+	"themeLight":     "Light",
+	"themeDark":      "Dark",
+	"contrast":       "Contrast",
+	"optStrong":      "Strong",
+	"font":           "Font",
+	"fontSystem":     "System default",
+	"fontSize":       "Message size",
+
+	// Shortcuts
+	"shortcutsDesc":       "Use keyboard shortcuts to switch chats and control the window.",
+	"searchShortcuts":     "Search shortcuts…",
+	"searchShortcutsLbl":  "Search shortcuts",
+	"secNavigation":       "Navigation",
+	"secChatInput":        "Chat input",
+	"actSearch":           "Search chats",
+	"actNew":              "New chat",
+	"actBack":             "Back",
+	"actForward":          "Forward",
+	"actSidebar":          "Toggle sidebar",
+	"actSettings":         "Open settings",
+	"recordHint":          "Press %s + a letter or number, optionally with Shift. Esc cancels.",
+	"shortcutReserved":    "This shortcut is reserved by the system or text editing.",
+	"shortcutConflict":    "This shortcut is already assigned to \"%s\".",
+	"deleteShortcut":      "Remove ",
+	"cancelRecord":        "Cancel recording",
+	"addShortcutPrefix":   "Add ",
+	"addShortcutSuffix":   " shortcut",
+	"send":                "Send",
+	"newline":             "New line",
+	"noMatchingShortcuts": "No matching shortcuts",
+	"resetShortcuts":      "Reset shortcuts",
+
+	// Conversation / inspector
+	"earlierMessages":  "Earlier messages",
+	"liveOutput":       "Live output",
+	"receivingReply":   "Receiving reply from Brus…",
+	"runningTool":      "Running tool…",
+	"generatingReply":  "Generating reply…",
+	"awaitingVerify":   "Needs verification",
+	"verifyDetail":     "A write or action may have already run. Verify the result first.",
+	"approvalDetail":   "Review the arguments and diff before approving or rejecting.",
+	"childrenDetail":   "Resumes automatically once child chats complete.",
+	"runFailed":        "Run failed",
+	"runFailedDetail":  "This run did not complete. Check the details and retry.",
+	"cancelledDetail":  "This run was cancelled. You can send another message.",
+	"syncing":          "Syncing",
+	"loadingSession":   "Loading chat…",
+	"emptyConvTitle":   "What would you like to do?",
+	"emptyConvNoMsg":   "This chat has no messages yet.",
+	"emptyConvSub":     "Pick a suggestion to fill the draft, or describe your task.",
+	"sug1":             "Map project structure and entrypoints",
+	"sug2":             "Inspect the current implementation for issues",
+	"sug3":             "Add tests for critical logic",
+	"expandToolOut":    "Expand tool output",
+	"collapseToolOut":  "Collapse tool output",
+	"toolOutputLines":  "Tool output · %d lines",
+	"approveOnce":      "Approve once",
+	"approveVerified":  "I verified the result",
+	"reject":           "Reject",
+	"runDetails":       "Run details",
+	"status":           "Status",
+	"run":              "Run",
+	"eventsFmt":        "Events  %d",
+	"parentSession":    "Parent  ",
+	"backToParent":     "Back to parent",
+	"usage":            "Usage",
+	"totalTokensFmt":   "Total %d tokens",
+	"pageTokensFmt":    "This page %d tokens",
+	"inOutTokensFmt":   "Input %d · Output %d",
+	"forkSession":      "Fork chat",
+	"tasks":            "Tasks",
+	"doneCountFmt":     "%d/%d done",
+	"noTasks":          "No tasks yet",
+	"permissionPrefix": "Policy ",
+	"attemptPrefix":    "Attempt ",
+	"childPrefix":      "Child  ",
+	"openChild":        "Open child chat",
+
+	// Prompt
+	"msgLabel":            "Message",
+	"msgPlaceholder":      "Message Brus…",
+	"stop":                "Stop",
+	"attach":              "Attach file",
+	"chooseProjectTip":    "Choose project: ",
+	"removePrefix":        "Remove ",
+	"pickerOtherGroup":    "Other models",
+	"pickerModelFallback": "Model",
+	"pickerTriggerLabel":  "Select model and reasoning effort",
+	"pickerSearchPh":      "Search models or providers…",
+	"pickerSearchLabel":   "Search models",
+	"pickerListLabel":     "Models",
+	"pickerEmpty":         "No matching models",
+	"pickerEffortTitle":   "Reasoning effort",
+	"pickerEffortSlider":  "Reasoning effort slider",
+	"ddSelectModels":      "Select models",
+	"ddSelectedCountFmt":  "%d models selected",
+	"ddSearchPlaceholder": "Search models…",
+	"ddSearchSuffix":      " search",
+	"ddSelectAllLabel":    "Select all models",
+	"ddSelectAll":         "Select all",
+	"ddClearLabel":        "Clear model selection",
+	"ddClear":             "Clear",
+	"ddEmpty":             "No matching models",
+
+	// Trace
+	"thinking":      "Thinking",
+	"thinkingDots":  "Thinking…",
+	"runningSecFmt": "Running for %ds",
+	"elapsedSecFmt": "Took %ds",
+	"toolOutput":    "Tool output",
+	"searched":      "Searched",
+	"searchedFmt":   "Searched %s",
+	"editToInput":   "Edit in composer",
+	"editMsgKey":    "Edit message:",
+	"copyMessage":   "Copy message",
+	"copyMsgKey":    "Copy message:",
+	"copyReply":     "Copy reply",
+	"copyFailed":    "Copy failed: ",
+	"preparingCtx":  "Preparing model context…",
+
+	// Summary & side panel
+	"tabNew":           "New tab",
+	"tabChanges":       "Changes",
+	"tabInspector":     "Run details",
+	"tabOutput":        "Output",
+	"tabFiles":         "Files",
+	"closeSummary":     "Close summary",
+	"changes":          "Changes",
+	"viewChanges":      "View file changes",
+	"changeSuffix":     " · Changes",
+	"noChanges":        "No file changes yet",
+	"outputs":          "Outputs",
+	"exportMD":         "Export transcript as Markdown",
+	"createOutput":     "Create an output",
+	"lastReply":        "Latest reply",
+	"sources":          "Sources",
+	"addSource":        "Add source attachment",
+	"noSources":        "No sources yet",
+	"viewAll":          "View all",
+	"sessionInfo":      "Chat info",
+	"usageSummaryFmt":  "Usage  %d tokens (in %d · out %d)",
+	"closeTabPrefix":   "Close tab ",
+	"closeTabKey":      "Close tab:",
+	"newTab":           "New tab",
+	"collapseRight":    "Collapse right sidebar",
+	"searchFileOrURL":  "Search files or enter URL",
+	"link":             "Link",
+	"linkNoFetch":      "The runtime connects only to configured models and MCP servers and does not fetch web pages directly. Copy the link to read it with a model or MCP tool.",
+	"copyLink":         "Copy link",
+	"linkCopied":       "Link copied to clipboard",
+	"open":             "Open",
+	"sideChat":         "Side chat",
+	"noFileChanges":    "No file changes",
+	"noFileChangeSub":  "Changes and approvals appear here when the agent edits workspace files.",
+	"changeView":       "Change view",
+	"diff":             "Diff",
+	"proposal":         "Proposal",
+	"exportMDBtn":      "Export Markdown",
+	"noAssistantReply": "No assistant reply yet",
+	"searchFiles":      "Search files",
+	"kindChange":       "Change",
+	"kindTaskFile":     "Task file",
+	"kindAttachment":   "Attachment",
+	"fileBodyMissing":  "(File contents are not included in this snapshot)",
+	"noFiles":          "No files to display. Attachments, changes, and task files appear here.",
+	"backToFiles":      "Back to files",
+	"exportFailed":     "Export failed: ",
+	"exportedTo":       "Exported to ",
+
+	// Attachments
+	"attRegularOnly": "Only readable regular files can be attached",
+	"attReadFailed":  "Unable to read %s",
+	"attTooLarge":    "Attachments exceed 128 KiB total",
+	"attNotUTF8":     "%s is not a UTF-8 text file",
+	"attTotalLarge":  "Message and attachments cannot exceed 128 KiB total",
+	"attDialogTitle": "Attach text files",
+	"attDialogMsg":   "File names and contents are sent to the current device and model when submitted. Do not attach secrets or keys.",
+	"attOpenFailed":  "Unable to open file picker",
+
+	// Providers
+	"providersDesc":      "Configure API keys or subscriptions in Brus. Keys are encrypted on the runtime device and take effect immediately.",
+	"noProviders":        "No providers configured",
+	"loadingProviders":   "Loading providers…",
+	"modelServices":      "Model services",
+	"provIntro":          "Manage API keys and subscriptions. Credentials are encrypted on this device.",
+	"modelsListPrefix":   "Models ",
+	"keepOneModel":       "Keep at least one model, or remove the provider",
+	"updatedModelsFmt":   "Updated %s models (%d)",
+	"providerMenuPrefix": "Provider actions ",
+	"moreActions":        "More actions",
+	"viewModels":         "View models",
+	"noRegModels":        " has no registered models",
+	"modelsSuffix":       " models: ",
+	"deleteProvider":     "Remove provider",
+	"deletedProvider":    "Removed provider ",
+	"add":                "Add",
+	"addProvider":        "Add provider",
+	"searchProvider":     "Search providers",
+	"subscription":       "Subscriptions",
+	"apiKeySection":      "API keys",
+	"providerHelp":       "Provider help",
+	"providerHelp1":      "Providers are managed directly by Brus; Magpie is just one API key preset.",
+	"providerHelp2":      "Keys and subscription tokens are encrypted by the runtime. Saved models appear in the composer picker.",
+	"addAPIProvider":     "Add API key provider",
+	"addSubPrefix":       "Add subscription: ",
+	"closeForm":          "Close form",
+	"providerPreset":     "Provider preset",
+	"selectPreset":       "Select provider preset",
+	"endpointURL":        "Endpoint URL",
+	"apiProtocol":        "API protocol",
+	"apiKey":             "API key",
+	"modelsFormLabel":    "Models (select from list or fetch latest)",
+	"selectModelsEnable": "Select models to enable",
+	"leaveEmptyFetch":    "Leave empty to fetch all models on save",
+	"saveProvider":       "Save provider",
+	"addedProviderFmt":   "Added provider %s. Select its models in the composer.",
+	"fetchModels":        "Fetch models",
+	"fetchedModelsFmt":   "Fetched %d models. Choose which to enable.",
+	"subLoginOK":         "Subscription connected. Models are ready.",
+	"waitingLogin":       "Waiting for login…",
+	"deviceCodePrefix":   "Device code: ",
+	"copyDeviceCode":     "Copy code",
+	"openBrowserLogin":   "Open browser login",
+	"autoCompleteHint":   "Completes automatically once authorized",
+	"pasteAuthURL":       "Paste authorization URL or code",
+	"pasteAuthURLPh":     "Paste the full URL from your browser address bar…",
+	"completeLogin":      "Complete login",
+	"subFormDesc":        "Sign in with your subscription or import credentials from a local login.",
+	"browserDeviceLogin": "Browser / device login",
+	"importLocalSub":     "Import from local login",
+	"importedSubPrefix":  "Imported local account: ",
+	"orPasteSubToken":    "Or paste a subscription token",
+	"subTokenPh":         "Paste subscription access token or API key…",
+	"subTokenLabel":      "Subscription token",
+	"addSubscription":    "Add subscription",
+	"addedSubPrefix":     "Added subscription: ",
+	"presetOllama":       "Ollama (local)",
+	"presetOllamaHint":   "No key required locally",
+	"presetMagpie":       "magpie (local)",
+	"presetMagpieHint":   "e.g. magpie",
+	"presetCustom":       "Custom OpenAI-compatible",
+	"presetGLM":          "Zhipu GLM",
+	"presetSilicon":      "SiliconFlow",
+
+	// Projects & session menu
+	"createProject":           "Create project",
+	"projectName":             "Project name",
+	"projectNamePh":           "Enter a project name",
+	"sourceFolder":            "Source folder",
+	"server":                  "Server",
+	"chooseFolder":            "Choose folder",
+	"folderPath":              "Folder path",
+	"folderPathPh":            "/path/to/project",
+	"createProjectHint":       "A project tracks a workspace folder for your chats and persists across restarts.",
+	"cancel":                  "Cancel",
+	"save":                    "Save",
+	"archive":                 "Archive",
+	"rename":                  "Rename",
+	"renameSession":           "Rename chat",
+	"pin":                     "Pin",
+	"unpin":                   "Unpin",
+	"copy":                    "Copy",
+	"copyConvName":            "Conversation Name",
+	"copyConvID":              "Conversation ID",
+	"copyProjectName":         "Project Name",
+	"delete":                  "Delete",
+	"addWorkspaceUnsupported": "This connection does not support creating projects",
+}

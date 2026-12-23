@@ -20,6 +20,8 @@ type scoped struct {
 	Grant
 }
 
+func (s scoped) scopedMarker() {}
+
 var denied = errors.New("scope denied")
 
 func (s scoped) allows(v durable.Session) bool {
@@ -79,6 +81,19 @@ func (s scoped) Fork(c context.Context, id, title string) (string, error) {
 		return "", denied
 	}
 	return s.Client.Fork(c, id, title)
+}
+func (s scoped) RenameSession(c context.Context, id, title string) error {
+	if err := s.check(c, id); err != nil {
+		return err
+	}
+	sc, ok := s.Client.(client.SessionsClient)
+	if !ok {
+		return denied
+	}
+	return sc.RenameSession(c, id, title)
+}
+func (s scoped) DeleteSession(context.Context, string) error {
+	return denied
 }
 func (s scoped) Abort(c context.Context, id string) error { return s.control(c, id, false, false) }
 func (s scoped) Decide(c context.Context, id string, yes bool) error {

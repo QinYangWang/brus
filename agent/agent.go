@@ -4,8 +4,10 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/QinYangWang/brus/ai"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -17,12 +19,34 @@ const (
 	Never  Policy = "never"
 )
 
-type Tool struct {
-	Stream  func(context.Context, string, string, ai.Emit) (string, error)
-	Schema  ai.Schema
-	Replay  Policy
-	Execute func(context.Context, string, string) (string, error)
+// ToolResult carries text output and optional images returned by a tool.
+type ToolResult struct {
+	Text   string
+	Images []ai.Image
 }
+
+type Tool struct {
+	Stream      func(context.Context, string, string, ai.Emit) (string, error)
+	Schema      ai.Schema
+	Replay      Policy
+	Execute     func(context.Context, string, string) (string, error)
+	ExecuteRich func(context.Context, string, string, ai.Emit) (ToolResult, error)
+	// Guidelines are extra rule bullets added to the system prompt while this
+	// tool is registered. Each bullet should name the tool it refers to.
+	Guidelines []string
+}
+
+// TruncatedToolContent is the tool result used when a model response hit its
+// output token limit and the call may carry truncated arguments.
+func TruncatedToolContent(name string) string {
+	return fmt.Sprintf("error: tool call %q was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.", name)
+}
+
+const (
+	maxToolImages      = 4
+	maxToolImageBase64 = 4 << 20
+)
+
 type Engine struct {
 	Providers map[string]ai.Provider
 	Tools     map[string]Tool
@@ -74,22 +98,45 @@ func (e Engine) InvokeStream(ctx context.Context, root string, c ai.Call, approv
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var out string
+	var res ToolResult
 	var err error
-	if t.Stream != nil {
-		out, err = t.Stream(ctx, root, c.Function.Arguments, send)
+	if t.ExecuteRich != nil {
+		res, err = t.ExecuteRich(ctx, root, c.Function.Arguments, send)
+	} else if t.Stream != nil {
+		res.Text, err = t.Stream(ctx, root, c.Function.Arguments, send)
 	} else if t.Execute != nil {
-		out, err = t.Execute(ctx, root, c.Function.Arguments)
+		res.Text, err = t.Execute(ctx, root, c.Function.Arguments)
 	} else {
 		err = errors.New("tool not executable")
 	}
+	if err == nil {
+		if len(res.Images) > maxToolImages {
+			err = errors.New("too many tool images")
+		} else {
+			valid := make([]ai.Image, 0, len(res.Images))
+			for _, im := range res.Images {
+				if im.MediaType == "" || im.Base64 == "" {
+					continue
+				}
+				if len(im.Base64) > maxToolImageBase64 {
+					err = errors.New("tool image too large")
+					break
+				}
+				valid = append(valid, im)
+			}
+			if err == nil {
+				res.Images = valid
+			}
+		}
+	}
 	if err != nil {
-		out = "error: " + err.Error()
+		res = ToolResult{Text: "error: " + err.Error()}
 	}
-	if len(out) > 65536 {
-		out = out[:65536] + "…"
+	if len(res.Text) > 65536 {
+		res.Text = res.Text[:65536] + "…"
 	}
-	m.Content = out
+	m.Content = res.Text
+	m.Images = res.Images
 	return m
 }
 func (e Engine) Run(ctx context.Context, root, model string, m []ai.Message, emit ai.Emit, allow func(ai.Call) bool) ([]ai.Message, error) {
@@ -102,12 +149,62 @@ func (e Engine) Run(ctx context.Context, root, model string, m []ai.Message, emi
 		if len(r.Message.Calls) == 0 {
 			return m, nil
 		}
-		for _, c := range r.Message.Calls {
-			if ctx.Err() != nil {
-				return m, ctx.Err()
+		if r.Stop == "length" {
+			for _, c := range r.Message.Calls {
+				m = append(m, ai.Message{Role: "tool", CallID: c.ID, Content: TruncatedToolContent(c.Function.Name)})
 			}
-			m = append(m, e.Invoke(ctx, root, c, allow != nil && allow(c)))
+			continue
+		}
+		results, err := e.invokeCalls(ctx, root, r.Message.Calls, allow)
+		m = append(m, results...)
+		if err != nil {
+			return m, err
 		}
 	}
 	return m, errors.New("turn limit")
+}
+
+// invokeCalls preflights calls in source order. When every call is a known safe
+// tool, the batch runs concurrently and results stay in source order. Any other
+// batch keeps the original serial execution and permission behavior.
+func (e Engine) invokeCalls(ctx context.Context, root string, calls []ai.Call, allow func(ai.Call) bool) ([]ai.Message, error) {
+	allSafe := len(calls) > 0
+	for _, c := range calls {
+		t, ok := e.Tools[c.Function.Name]
+		if !ok || t.Replay != Safe {
+			allSafe = false
+			break
+		}
+	}
+	if !allSafe {
+		out := make([]ai.Message, 0, len(calls))
+		for _, c := range calls {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			out = append(out, e.Invoke(ctx, root, c, allow != nil && allow(c)))
+		}
+		return out, nil
+	}
+	approved := make([]bool, len(calls))
+	for i, c := range calls {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		approved[i] = allow != nil && allow(c)
+	}
+	results := make([]ai.Message, len(calls))
+	var wg sync.WaitGroup
+	for i, c := range calls {
+		wg.Add(1)
+		go func(i int, c ai.Call) {
+			defer wg.Done()
+			results[i] = e.Invoke(ctx, root, c, approved[i])
+		}(i, c)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return results, err
+	}
+	return results, nil
 }

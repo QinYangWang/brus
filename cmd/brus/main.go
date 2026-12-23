@@ -105,7 +105,14 @@ func run() error {
 			w = "local"
 		}
 		if m == "" {
-			m = "fake"
+			info, err := c.Info(ctx)
+			if err != nil {
+				return err
+			}
+			if len(info.Models) == 0 {
+				return errors.New("no model configured: set MAGPIE_API_KEY or BRUS_MODEL")
+			}
+			m = info.Models[0]
 		}
 		id, e = c.Create(ctx, durable.Session{Mode: os.Getenv("BRUS_MODE"), Effort: os.Getenv("BRUS_EFFORT"), Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
 		if e != nil {

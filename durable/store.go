@@ -23,34 +23,54 @@ import (
 var schema string
 
 type Config struct {
-	Path     string
-	Roots    map[string]string
-	Engine   agent.Engine
-	Workers  int
-	ReadOnly bool
+	Path   string
+	Roots  map[string]string
+	Engine agent.Engine
+	// ProviderName labels the models registered by the host.
+	ProviderName string
+	Workers      int
+	ReadOnly     bool
+	// ProvidersPath sets the Brus provider metadata file location. When empty
+	// providers are kept in memory only.
+	ProvidersPath string
+	// Secrets overrides encrypted local storage (memory when ProvidersPath is empty).
+	Secrets SecretStore
+	// Prompt customizes the system prompt. Workspace files take precedence.
+	Prompt agent.PromptConfig
 }
 type Runtime struct {
-	cfg      Config
-	db, lock *sql.DB
-	ctx      context.Context
-	stop     context.CancelFunc
-	wg       sync.WaitGroup
-	mu       sync.Mutex
-	active   map[string]context.CancelFunc
-	writes   sync.Mutex
-	wake     chan struct{}
-	gate     chan struct{}
+	cfg          Config
+	db, lock     *sql.DB
+	ctx          context.Context
+	stop         context.CancelFunc
+	wg           sync.WaitGroup
+	mu           sync.Mutex
+	rootMu       sync.RWMutex
+	modelMu      sync.RWMutex
+	providers    *providerStore
+	storedModels map[string]bool
+	logins       providerLoginManager
+	active       map[string]context.CancelFunc
+	writes       sync.Mutex
+	wake         chan struct{}
+	gate         chan struct{}
 }
 type Info struct {
-	Workspaces, Models []string
-	ReadOnly           bool
+	Workspaces, Models  []string
+	ModelProviders      map[string]string `json:",omitempty"`
+	ModelsWithoutEffort []string          `json:",omitempty"`
+	ReadOnly            bool
 }
 type Session struct{ ID, Workspace, Title, Model, Run, Status, Parent, Effort, Mode string }
 type Entry struct {
-	ID      int64
-	Message ai.Message
-	Tokens  int
-	Stop    string
+	ID       int64
+	Message  ai.Message
+	Tokens   int
+	Stop     string
+	RunID    string `json:"run,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Created  int64  `json:"created,omitempty"`
+	Finished int64  `json:"finished,omitempty"`
 }
 type Snapshot struct {
 	Tasks                        []Task
@@ -77,7 +97,7 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if cfg.Path == "" || len(cfg.Roots) == 0 {
 		return nil, errors.New("database and workspace required")
 	}
-	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64)}
+	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64), storedModels: map[string]bool{}}
 	x.ctx, x.stop = context.WithCancel(context.Background())
 	defer func() {
 		if err != nil {
@@ -173,9 +193,19 @@ func Open(cfg Config) (r *Runtime, err error) {
 			if e = rows.Scan(&id, &path); e != nil {
 				return e
 			}
-			if x.cfg.Roots[id] != path {
-				return errors.New("missing previously registered workspace: " + id)
+			if existing, ok := x.cfg.Roots[id]; ok {
+				if existing != path {
+					return errors.New("workspace identity changed")
+				}
+				continue
 			}
+			if x.cfg.Path != ":memory:" {
+				rel, _ := filepath.Rel(path, x.cfg.Path)
+				if filepath.IsLocal(rel) {
+					return errors.New("store the database outside the workspace")
+				}
+			}
+			x.cfg.Roots[id] = path
 		}
 		if e = rows.Err(); e != nil {
 			return e
@@ -186,6 +216,9 @@ func Open(cfg Config) (r *Runtime, err error) {
 		return nil, err
 	}
 	if err = x.verify(); err != nil {
+		return nil, err
+	}
+	if err = x.initProviders(cfg.ProvidersPath, cfg.Secrets); err != nil {
 		return nil, err
 	}
 	for range cfg.Workers {
@@ -259,20 +292,56 @@ func (j job) queue(t *sql.Tx, kind, raw string, p agent.Policy) error {
 	}
 	return j.event(t, "task.created", kind)
 }
+func (r *Runtime) workspaceRoot(id string) string {
+	r.rootMu.RLock()
+	defer r.rootMu.RUnlock()
+	return r.cfg.Roots[id]
+}
+
+func (r *Runtime) workspaceRootsSnapshot() []string {
+	r.rootMu.RLock()
+	defer r.rootMu.RUnlock()
+	out := make([]string, 0, len(r.cfg.Roots))
+	for _, root := range r.cfg.Roots {
+		out = append(out, root)
+	}
+	return out
+}
+
 func (r *Runtime) Info(context.Context) (Info, error) {
-	i := Info{ReadOnly: r.cfg.ReadOnly}
+	i := Info{ReadOnly: r.cfg.ReadOnly, ModelProviders: make(map[string]string)}
+	r.rootMu.RLock()
 	for w := range r.cfg.Roots {
 		i.Workspaces = append(i.Workspaces, w)
 	}
-	for m := range r.cfg.Engine.Providers {
+	r.rootMu.RUnlock()
+	r.modelMu.RLock()
+	for m, provider := range r.cfg.Engine.Providers {
 		i.Models = append(i.Models, m)
+		name := r.cfg.ProviderName
+		// The Messages adapter does not forward Request.Effort. Unknown
+		// providers retain the existing behavior, regardless of model name.
+		switch p := provider.(type) {
+		case ai.Anthropic, *ai.Anthropic:
+			i.ModelsWithoutEffort = append(i.ModelsWithoutEffort, m)
+		case aliasedProvider:
+			name = p.providerName
+			if p.noEffort {
+				i.ModelsWithoutEffort = append(i.ModelsWithoutEffort, m)
+			}
+		}
+		if name != "" {
+			i.ModelProviders[m] = name
+		}
 	}
+	r.modelMu.RUnlock()
 	sort.Strings(i.Workspaces)
 	sort.Strings(i.Models)
+	sort.Strings(i.ModelsWithoutEffort)
 	return i, nil
 }
 func (r *Runtime) Create(ctx context.Context, s Session) (string, error) {
-	if r.cfg.Roots[s.Workspace] == "" || r.cfg.Engine.Providers[s.Model] == nil {
+	if r.workspaceRoot(s.Workspace) == "" || !r.hasModel(s.Model) {
 		return "", errors.New("unknown workspace or model")
 	}
 	j := job{Session: rand.Text()}
@@ -307,9 +376,9 @@ func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	return out, rows.Err()
 }
 func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []Entry, err error) {
-	q := "SELECT e.id,coalesce(l.body,e.body),tokens,stop FROM entry e LEFT JOIN large_output l ON l.entry=e.id JOIN run r ON r.id=e.run WHERE e.session=? AND (?=0 OR e.id<?)"
+	q := "SELECT e.id,coalesce(l.body,e.body),tokens,stop,r.id,r.status,r.created,coalesce(r.finished,0) FROM entry e LEFT JOIN large_output l ON l.entry=e.id JOIN run r ON r.id=e.run WHERE e.session=? AND (?=0 OR e.id<?)"
 	if model {
-		q += " AND r.status IN ('completed','running')"
+		q = "SELECT e.id,coalesce(l.body,e.body),tokens,stop FROM entry e LEFT JOIN large_output l ON l.entry=e.id JOIN run r ON r.id=e.run WHERE e.session=? AND (?=0 OR e.id<?) AND r.status IN ('completed','running')"
 	}
 	rows, e := t.Query(q+" ORDER BY e.id DESC LIMIT ?", id, before, before, limit)
 	if e != nil {
@@ -319,7 +388,12 @@ func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []E
 	for rows.Next() {
 		var v Entry
 		var raw string
-		if e = rows.Scan(&v.ID, &raw, &v.Tokens, &v.Stop); e != nil {
+		if model {
+			e = rows.Scan(&v.ID, &raw, &v.Tokens, &v.Stop)
+		} else {
+			e = rows.Scan(&v.ID, &raw, &v.Tokens, &v.Stop, &v.RunID, &v.Status, &v.Created, &v.Finished)
+		}
+		if e != nil {
 			return nil, e
 		}
 		if e = json.Unmarshal([]byte(raw), &v.Message); e != nil {
@@ -377,6 +451,129 @@ func (r *Runtime) Events(ctx context.Context, id string, after int64) (out []Eve
 	}
 	return out, rows.Err()
 }
+
+// AddWorkspace validates and persists a new workspace outside transactions,
+// then updates the runtime root map so subsequent sessions and restarts see it.
+func (r *Runtime) AddWorkspace(ctx context.Context, name, root string) (Info, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, `/\`) {
+		return Info{}, errors.New("invalid workspace name")
+	}
+	for _, ch := range name {
+		if ch < 0x20 || ch == 0x7f {
+			return Info{}, errors.New("invalid workspace name")
+		}
+	}
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return Info{}, errors.New("invalid workspace path")
+	}
+	path, err := filepath.Abs(root)
+	if err != nil {
+		return Info{}, err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return Info{}, err
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.IsDir() {
+		return Info{}, errors.New("workspace path is not a directory")
+	}
+	if r.cfg.Path != ":memory:" {
+		if rel, err := filepath.Rel(path, r.cfg.Path); err == nil && filepath.IsLocal(rel) {
+			return Info{}, errors.New("store the database outside the workspace")
+		}
+	}
+	if r.cfg.ProvidersPath != "" {
+		if abs, err := filepath.Abs(r.cfg.ProvidersPath); err == nil {
+			if real, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+				abs = filepath.Join(real, filepath.Base(abs))
+			}
+			for _, candidate := range []string{abs, abs + ".secrets"} {
+				if rel, err := filepath.Rel(path, candidate); err == nil && filepath.IsLocal(rel) {
+					return Info{}, errors.New("store provider credentials outside the workspace")
+				}
+			}
+		}
+	}
+	err = r.tx(ctx, func(t *sql.Tx) error {
+		_, e := t.Exec("INSERT INTO workspace(id, root) VALUES(?, ?)", name, path)
+		return e
+	})
+	if err != nil {
+		return Info{}, err
+	}
+	r.rootMu.Lock()
+	r.cfg.Roots[name] = path
+	r.rootMu.Unlock()
+	return r.Info(ctx)
+}
+
+// RenameSession updates a session title and emits session.renamed in the same transaction.
+func (r *Runtime) RenameSession(ctx context.Context, id, title string) error {
+	title = strings.TrimSpace(title)
+	if id == "" || title == "" {
+		return errors.New("invalid session title")
+	}
+	return r.tx(ctx, func(t *sql.Tx) error {
+		res, err := t.Exec("UPDATE session SET title=? WHERE id=?", title, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return sql.ErrNoRows
+		}
+		_, err = t.Exec("INSERT INTO event(session,run,task,kind,data) VALUES(?,'','','session.renamed',?)", id, title)
+		return err
+	})
+}
+
+// DeleteSession removes an idle session and all of its dependent records.
+// Sessions with an active unfinished run cannot be deleted.
+func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("invalid session id")
+	}
+	return r.tx(ctx, func(t *sql.Tx) error {
+		var exists int
+		if err := t.QueryRow("SELECT 1 FROM session WHERE id=?", id).Scan(&exists); err != nil {
+			return err
+		}
+		var active int
+		if err := t.QueryRow("SELECT count(*) FROM run WHERE session=? AND finished IS NULL", id).Scan(&active); err != nil {
+			return err
+		}
+		if active > 0 {
+			return errors.New("cannot delete running session")
+		}
+		stmts := []struct {
+			q string
+			a []any
+		}{
+			{"DELETE FROM checkpoint WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+			{"DELETE FROM accounting WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+			{"DELETE FROM retry WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+			{"DELETE FROM child WHERE session=? OR task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id, id}},
+			{"DELETE FROM large_output WHERE entry IN (SELECT id FROM entry WHERE session=?)", []any{id}},
+			{"DELETE FROM steering WHERE session=?", []any{id}},
+			{"DELETE FROM inbox WHERE session=?", []any{id}},
+			{"DELETE FROM entry WHERE session=?", []any{id}},
+			{"DELETE FROM event WHERE session=?", []any{id}},
+			{"DELETE FROM task WHERE run IN (SELECT id FROM run WHERE session=?)", []any{id}},
+			{"DELETE FROM run WHERE session=?", []any{id}},
+			{"DELETE FROM profile WHERE session=?", []any{id}},
+			{"DELETE FROM session WHERE id=?", []any{id}},
+		}
+		for _, stmt := range stmts {
+			if _, err := t.Exec(stmt.q, stmt.a...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (r *Runtime) Watch(ctx context.Context, id string, after int64, send func(Event) error) error {
 	for {
 		events, e := r.Events(ctx, id, after)

@@ -1,11 +1,11 @@
-# 服务边界
+# Service Boundary
 
-提交事务完成后由服务进程负责执行。客户端断开只结束订阅。Bearer 令牌区分管理员和只读观察者。授权边界是整个实例，内部工作区由服务端预注册。HTTP 回环端口可经 SSH 转发。Remote.Watch 定时重连并携带最近成功处理的序号，重复事件将丢弃。详见 [HTTP 路由](../protocol/http.md)。
+Once a submission transaction commits, execution is owned by the server process; client disconnection only ends event streaming. Bearer tokens distinguish owners from read-only observers. Authorization covers the entire instance, and workspaces are pre-registered by the server. The loopback HTTP port can be forwarded over SSH. `Remote.Watch` reconnects periodically with the last processed sequence cursor and drops duplicates. See [HTTP v1](../protocol/http.md).
 
-BRUS_GRANTS 为 JSON 数组，每项包含 Token、Workspaces、可选 Sessions 和 Observer。Token 至少 16 字符且不得重复。用受保护的服务配置注入实际令牌。
+`BRUS_GRANTS` is a JSON array of scoped tokens, each specifying `Token`, `Workspaces`, optional `Sessions`, and `Observer`. Tokens must be at least 16 characters long and unique. Inject real tokens through protected server configuration:
 
 ```json
 [{"Token":"<replace-with-random-token>","Workspaces":["api"],"Sessions":["<session-id>"],"Observer":true}]
 ```
 
-工作区列表非空。未指定 Sessions 时允许工作区内全部会话。指定 Sessions 时只允许交集，不能创建或分支会话。局部令牌不能创建默认允许写文件的会话。Observer 仅允许读取。会话范围限制的是会话记录访问，工作区文件对同一工作区内的 Agent 可见。需要文件隔离时使用不同根目录和实例。
+`Workspaces` must be non-empty. When `Sessions` is omitted, the token may access all sessions in those workspaces. When `Sessions` is set, access is restricted to that intersection and creating or forking sessions is disallowed. Scoped tokens cannot create sessions defaulting to `write` mode, and `Observer` tokens are strictly read-only. Session scoping restricts session record access; files within a workspace remain visible to agents running in that workspace. Use separate roots and instances for hard filesystem isolation.

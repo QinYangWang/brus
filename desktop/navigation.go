@@ -1,0 +1,729 @@
+package desktop
+
+import (
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/QinYangWang/brus/components/action"
+	"github.com/QinYangWang/brus/components/display"
+	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/nav"
+	"github.com/QinYangWang/brus/durable"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var modifier = "⌘"
+
+func init() {
+	if runtime.GOOS != "darwin" {
+		modifier = "Ctrl+"
+	}
+}
+
+type navigation struct {
+	hidden, chosen, open, focus                                 bool
+	page, forward, dialog, query, shortcutFilter, projectFilter string
+	added                                                       []string
+	sessionProject                                              string
+	history, future                                             []navEntry
+	observed                                                    navLocation
+	tracking                                                    bool
+	drafts                                                      map[navLocation]draftState
+}
+
+type navLocation struct {
+	page, session string
+	fresh         bool
+}
+
+type draftState struct {
+	input string
+	files []attachment
+}
+
+type navEntry struct {
+	location navLocation
+	draft    draftState
+}
+
+func (a *app) show(name string) {
+	a.dialog, a.query, a.open, a.focus = name, "", true, true
+	a.syncState()
+}
+
+func (a *app) settings(page string) {
+	if page == "" {
+		a.returnToConversation()
+		a.syncState()
+		return
+	}
+	a.syncNavigation()
+	a.navigate(navLocation{page: page}, false)
+	a.hidden = false
+	a.shortcutFilter = ""
+	a.syncState()
+}
+
+func (a *app) newChat() {
+	if a.busy {
+		return
+	}
+	if len(a.info.Workspaces) == 0 {
+		a.page = ""
+		a.openCreateProjectDialog()
+		return
+	}
+	a.syncNavigation()
+	target := navLocation{fresh: true}
+	current := a.location()
+	if current != target {
+		a.rememberDraft(current)
+		a.history = append(a.history, navEntry{location: current, draft: a.draftFor(current)})
+		a.future = nil
+	}
+	if a.drafts != nil {
+		delete(a.drafts, target)
+	}
+	a.applyLocation(target, draftState{})
+	a.syncState()
+}
+
+func (a *app) switchTarget(target Target) {
+	if a.host == target.Name || a.busy {
+		return
+	}
+	a.c, a.host = target.Client, target.Name
+	a.connection = "连接中…"
+	a.panel, a.model, a.workspace, a.mode = 0, 0, 0, 0
+	a.diff, a.code = nil, nil
+	a.snap, a.info = durable.Snapshot{}, durable.Info{}
+	a.sessions, a.added = nil, nil
+	a.clearDraft()
+	a.projectFilter = ""
+	a.sessionProject = ""
+	a.chosen = false
+	a.sidebarScroll = ui.NewScrollState()
+	a.resetNavigation()
+	a.syncState()
+	if a.c != nil {
+		a.load("", "", nil)
+	}
+}
+
+func (a *app) resetNavigation() {
+	a.history, a.future = nil, nil
+	a.observed = navLocation{}
+	a.tracking = false
+	a.drafts = nil
+	a.forward = ""
+}
+
+func (a *app) location() navLocation {
+	if a.page != "" {
+		return navLocation{page: a.page}
+	}
+	if a.snap.Session.ID != "" {
+		return navLocation{session: a.snap.Session.ID}
+	}
+	return navLocation{fresh: a.chosen}
+}
+
+func (a *app) snapshotDraft() draftState {
+	return draftState{input: a.input, files: slices.Clone(a.files)}
+}
+
+func (a *app) rememberDraft(location navLocation) {
+	if location.page != "" {
+		return
+	}
+	if a.drafts == nil {
+		a.drafts = map[navLocation]draftState{}
+	}
+	a.drafts[location] = a.snapshotDraft()
+}
+
+func (a *app) draftFor(location navLocation) draftState {
+	if location.page != "" {
+		return draftState{}
+	}
+	draft, ok := a.drafts[location]
+	if !ok && a.location() == location {
+		return a.snapshotDraft()
+	}
+	return draftState{input: draft.input, files: slices.Clone(draft.files)}
+}
+
+func (a *app) applyLocation(target navLocation, draft draftState) {
+	a.page = target.page
+	if target.page == "" {
+		a.draftID++
+		a.input = draft.input
+		a.files = slices.Clone(draft.files)
+		if a.drafts == nil {
+			a.drafts = map[navLocation]draftState{}
+		}
+		a.drafts[target] = draftState{input: draft.input, files: slices.Clone(draft.files)}
+		if target.session != "" {
+			a.chosen = true
+			for _, sess := range a.sessions {
+				if sess.ID == target.session {
+					if mi := slices.Index(a.info.Models, sess.Model); mi >= 0 {
+						a.model = mi
+					}
+					a.effort = effortIndexFromName(sess.Effort)
+					a.mode = modeIndexFromName(sess.Mode)
+					break
+				}
+			}
+			if a.snap.Session.ID != target.session {
+				if a.c != nil && !a.busy {
+					a.load(target.session, "", nil)
+				} else {
+					a.setSession(target.session)
+				}
+			}
+		} else {
+			a.chosen = target.fresh
+			if a.snap.Session.ID != "" {
+				a.snap = durable.Snapshot{}
+				if a.c != nil && !a.busy {
+					a.load("", "", nil)
+				}
+			}
+		}
+	}
+	a.observed = target
+	a.tracking = true
+}
+
+func (a *app) setSession(id string) {
+	for _, session := range a.sessions {
+		if session.ID == id {
+			a.snap = durable.Snapshot{Session: session}
+			return
+		}
+	}
+	a.snap = durable.Snapshot{Session: durable.Session{ID: id}}
+}
+
+func (a *app) navigate(target navLocation, keepFuture bool) {
+	a.syncNavigation()
+	current := a.location()
+	if current == target {
+		return
+	}
+	a.rememberDraft(current)
+	if !keepFuture {
+		a.future = nil
+	}
+	a.history = append(a.history, navEntry{location: current, draft: a.draftFor(current)})
+	a.applyLocation(target, a.draftFor(target))
+}
+
+func (a *app) syncNavigation() {
+	if a.busy {
+		return
+	}
+	location := a.location()
+	if !a.tracking {
+		a.observed, a.tracking = location, true
+		a.rememberDraft(location)
+		return
+	}
+	if location == a.observed {
+		a.rememberDraft(location)
+		return
+	}
+	old := a.observed
+	a.observed = location
+	created := old.page == "" && old.fresh && old.session == "" && location.page == "" && location.session != ""
+	if !created {
+		a.history = append(a.history, navEntry{location: old, draft: a.draftFor(old)})
+		a.future = nil
+	}
+	if location.page == "" {
+		a.applyDraft(location, a.draftFor(location))
+	}
+}
+
+func (a *app) applyDraft(location navLocation, draft draftState) {
+	a.draftID++
+	a.input = draft.input
+	a.files = slices.Clone(draft.files)
+	if a.drafts == nil {
+		a.drafts = map[navLocation]draftState{}
+	}
+	a.drafts[location] = draftState{input: draft.input, files: slices.Clone(draft.files)}
+}
+
+func (a *app) canGoBack() bool {
+	return len(a.history) > 0 || a.page != ""
+}
+
+func (a *app) canGoForward() bool {
+	return len(a.future) > 0
+}
+
+func (a *app) goBack() {
+	a.syncNavigation()
+	current := a.location()
+	a.rememberDraft(current)
+	if len(a.history) == 0 {
+		if a.page != "" {
+			a.returnToConversation()
+			a.syncState()
+		}
+		return
+	}
+	index := len(a.history) - 1
+	previous := a.history[index]
+	a.history = a.history[:index]
+	a.future = append(a.future, navEntry{location: current, draft: a.draftFor(current)})
+	a.applyLocation(previous.location, previous.draft)
+	a.syncState()
+}
+
+func (a *app) goForward() {
+	a.syncNavigation()
+	if len(a.future) == 0 {
+		return
+	}
+	current := a.location()
+	a.rememberDraft(current)
+	index := len(a.future) - 1
+	next := a.future[index]
+	a.future = a.future[:index]
+	a.history = append(a.history, navEntry{location: current, draft: a.draftFor(current)})
+	a.applyLocation(next.location, next.draft)
+	a.syncState()
+}
+
+func (a *app) returnToConversation() {
+	a.syncNavigation()
+	if a.page == "" {
+		return
+	}
+	current := a.location()
+	for len(a.history) > 0 {
+		index := len(a.history) - 1
+		entry := a.history[index]
+		a.history = a.history[:index]
+		if entry.location.page == "" {
+			a.future = []navEntry{{location: current}}
+			a.applyLocation(entry.location, entry.draft)
+			return
+		}
+	}
+	a.page = ""
+	a.chosen = a.chosen || a.snap.Session.ID != ""
+	a.future = []navEntry{{location: current}}
+	a.observed = a.location()
+	a.tracking = true
+}
+
+func (a *app) openSession(id string) {
+	if id == "" || a.busy {
+		return
+	}
+	a.syncNavigation()
+	current := a.location()
+	target := navLocation{session: id}
+	if current == target {
+		return
+	}
+	a.rememberDraft(current)
+	a.history = append(a.history, navEntry{location: current, draft: a.draftFor(current)})
+	a.future = nil
+	a.applyLocation(target, a.draftFor(target))
+	a.syncState()
+}
+
+func (a *app) view() {
+	c := ui.Current()
+	a.init()
+	a.bindSignals()
+	a.syncNavigation()
+
+	type appearanceKey struct {
+		theme  int
+		strong bool
+		font   string
+	}
+	ui.Watch(func() appearanceKey {
+		a.rev.Get()
+		return appearanceKey{theme: a.themeSig.Get(), strong: a.Strong, font: a.Font}
+	}, func(_, _ appearanceKey) {
+		a.applyAppearance()
+	})
+
+	size := c.Size()
+
+	sidebarWidth := func() float32 { return min(float32(260), size.Get().Width*0.27) }
+	showSidebar := func() bool { return !a.hiddenSig.Get() }
+
+	a.handleShortcuts()
+
+	layout.SidebarShell(sidebarWidth, showSidebar, func() {
+		ui.Spacer()
+		ui.Dynamic(func() {
+			a.rev.Get()
+			if a.page == "" {
+				action.IconButton(lucide.Search, a.tr("search"), action.ButtonProps{Variant: action.Transparent, Selected: a.openSig.Get() && canonicalDialog(a.dialog) == "search"}).OnClick(func() {
+					a.show("search")
+				})
+			}
+			action.IconButton(lucide.Side, a.tr("collapseSidebar")).OnClick(func() {
+				a.hidden = true
+				setSig(a.hiddenSig, true)
+				a.bump()
+			})
+		})
+	}, func() {
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(8, 7, 0)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Gap(2)).Children(func() {
+				ui.Show(func() bool {
+					a.rev.Get()
+					return a.page == ""
+				}, a.sessionNav, a.settingsNav)
+			})
+		})
+		ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Padding(4, 7, 6)).Children(func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				action.IconButton(lucide.Gear, a.tr("settings"), action.ButtonProps{Variant: action.Transparent, Selected: a.page != ""}).OnClick(func() {
+					if a.page == "" {
+						a.settings("projects")
+					} else {
+						a.settings("")
+					}
+				})
+			})
+		})
+	}, func() {
+		ui.Show(func() bool { return !showSidebar() }, func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				action.IconButton(lucide.Side, a.tr("expandSidebar")).OnClick(func() {
+					a.hidden = false
+					setSig(a.hiddenSig, false)
+					a.bump()
+				})
+			})
+		})
+		ui.Show(func() bool {
+			a.rev.Get()
+			return a.page == "" && (a.chosen || a.snap.Session.ID != "")
+		}, func() {
+			title := func() string {
+				a.rev.Get()
+				return a.conversationTitle()
+			}
+			nav.TabTitle(title, nil)
+		})
+		ui.Spacer()
+		ui.Dynamic(func() {
+			a.rev.Get()
+			if a.page != "" {
+				action.IconButton(lucide.Close, a.tr("closeSettings")).OnClick(func() { a.settings("") })
+				return
+			}
+			if !a.summaryOpen {
+				action.IconButton(lucide.Summary, a.tr("summary")).OnClick(func() {
+					a.toggleSummary()
+					a.bump()
+				})
+			}
+			if !a.summaryOpen && !a.sideOpen {
+				action.IconButton(lucide.Details, a.tr("rightSidebar")).OnClick(func() {
+					a.toggleSide()
+					a.bump()
+				})
+			}
+		})
+	}, func() {
+		layout.ContentPanel().Children(func() {
+			pageKind := ui.NewMemo(func() int {
+				a.rev.Get()
+				if a.page != "" {
+					return 1
+				}
+				if !a.chosen && a.snap.Session.ID == "" {
+					return 2
+				}
+				return 0
+			})
+			ui.DynamicOn(pageKind.Get, func(kind int) {
+				switch kind {
+				case 1:
+					a.preferences()
+				case 2:
+					ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(0, 0, 38, 0)).Children(func() {
+						ui.Dynamic(func() {
+							a.rev.Get()
+							a.empty(true)
+						})
+					})
+				default:
+					a.chat()
+				}
+			})
+			ui.Show(func() bool {
+				a.rev.Get()
+				return a.notice != "" && (a.page != "" || (!a.chosen && a.snap.Session.ID == ""))
+			}, func() {
+				display.Text(func() string {
+					a.rev.Get()
+					return a.notice
+				}).Selectable().Style(style.TextColor(style.Palette.Danger), style.Padding(12))
+			})
+		})
+	}, func() {
+		rightKind := ui.NewMemo(func() int {
+			a.rev.Get()
+			if a.page != "" {
+				return 0
+			}
+			if a.summaryOpen {
+				return 1
+			}
+			if a.sideOpen {
+				return 2
+			}
+			return 0
+		})
+		ui.DynamicOn(rightKind.Get, func(kind int) {
+			switch kind {
+			case 1:
+				a.summaryPanel()
+			case 2:
+				a.sidePanel(func() float32 { return min(float32(560), max(float32(360), size.Get().Width*0.42)) })
+			}
+		})
+	})
+	a.palette()
+	a.createProjectDialog()
+	a.renameSessionDialog()
+}
+
+func (a *app) hostName(host string) string {
+	switch host {
+	case "Local":
+		return a.tr("hostLocal")
+	case "Remote":
+		return a.tr("hostRemote")
+	}
+	return host
+}
+
+func hostName(host string) string {
+	switch host {
+	case "Local":
+		return translate(localeZhHans, "hostLocal")
+	case "Remote":
+		return translate(localeZhHans, "hostRemote")
+	}
+	return host
+}
+
+func (a *app) conversationTitle() string {
+	title := a.snap.Session.Title
+	if title == "" {
+		title = a.snap.Session.Workspace
+	}
+	if title == "" {
+		title = a.tr("newConversation")
+	}
+	return title
+}
+
+func (a *app) sessionNav() {
+	ui.Dynamic(func() {
+		a.rev.Get()
+		layout.NavItem(layout.Item{Icon: circlePlusGlyph, Label: a.tr("newChat"), Hint: a.shortcutHint("new"), Disabled: a.busy}, a.newChat)
+	})
+	layout.ScrollArea().Children(func() {
+		ui.Dynamic(func() {
+			a.rev.Get()
+			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				layout.SectionHeader(a.tr("projects"), func() {
+					action.IconButton(lucide.Plus, a.tr("createProject"), action.ButtonProps{
+						Variant: action.Transparent,
+						Size:    action.SizeIconSM,
+						Tooltip: a.tr("createProject"),
+					}).Disabled(a.busy).OnClick(a.openCreateProjectDialog)
+				})
+				groups := a.projectGroups()
+				if len(groups) == 0 {
+					display.Text(a.tr("noSessions")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(8, 10, 6))
+					return
+				}
+				for _, proj := range groups {
+					proj := proj
+					layout.NavItem(layout.Item{
+						Icon:  lucide.Folder,
+						Label: proj,
+					}, func() {
+						a.toggleProject(proj)
+					}).Key("project:" + proj)
+					if a.collapsedProjects[proj] {
+						continue
+					}
+					projectSessions := a.sessionsForProject(proj)
+					if len(projectSessions) == 0 {
+						continue
+					}
+					ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 10), style.Gap(2)).Children(func() {
+						for _, item := range projectSessions {
+							item := item
+							label := item.Title
+							if label == "" {
+								label = item.Workspace
+							}
+							layout.SessionRow(layout.SessionRowProps{
+								Label:    label,
+								Hint:     a.nonCompletedHint(item.Status),
+								Selected: a.snap.Session.ID == item.ID,
+								Running:  item.Status == "running",
+								Pinned:   a.isPinned(item.ID),
+								Disabled: a.busy,
+								OnClick:  func() { a.openSession(item.ID) },
+								HoverTrailing: func() {
+									action.IconButton(lucide.Archive, a.tr("archive")+" "+label, action.ButtonProps{
+										Variant: action.Transparent,
+										Size:    action.SizeIconSM,
+										Tooltip: a.tr("archive"),
+									}).OnClick(func() { a.archiveSession(item.ID) })
+									action.IconButton(lucide.MoreVertical, a.tr("moreActions")+" "+label, action.ButtonProps{
+										Variant: action.Transparent,
+										Size:    action.SizeIconSM,
+										Tooltip: a.tr("moreActions"),
+									}).Menu(func(m *ui.Menu) { a.buildSessionMenu(m, item) })
+								},
+							}).Key(item.ID)
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+func (a *app) nonCompletedHint(status string) string {
+	switch status {
+	case "", "idle", "completed", "running":
+		return ""
+	default:
+		return a.statusName(status)
+	}
+}
+
+var circlePlusGlyph = lucide.CirclePlus
+
+func (a *app) filterProject(name string) {
+	if name != "" && !slices.Contains(a.info.Workspaces, name) {
+		return
+	}
+	a.sessionProject = name
+	a.sidebarScroll = ui.NewScrollState()
+	if i := slices.Index(a.info.Workspaces, name); i >= 0 {
+		a.workspace = i
+	}
+	a.bump()
+}
+
+func (a *app) visibleSessions() []durable.Session {
+	if a.sessionProject == "" {
+		return a.sessions
+	}
+	out := make([]durable.Session, 0, len(a.sessions))
+	for _, session := range a.sessions {
+		if session.Workspace == a.sessionProject {
+			out = append(out, session)
+		}
+	}
+	return out
+}
+
+func (a *app) empty(home bool) {
+	size, title, sub := float32(36), a.tr("emptyProjTitle"), a.tr("emptyProjSub")
+	if home {
+		size, title, sub = 44, a.tr("emptyHomeTitle"), a.tr("emptyHomeSub")
+	}
+	act := layout.Item{Label: a.tr("addProject"), Disabled: a.busy}
+	if home {
+		act.Icon = lucide.Plus
+	}
+	layout.EmptyState(lucide.Folder, size, title, sub, act, func() {
+		a.openCreateProjectDialog()
+	})
+}
+
+func matches(s, q string) bool {
+	return strings.Contains(strings.ToLower(s), strings.ToLower(strings.TrimSpace(q)))
+}
+
+func (a *app) projects() []string {
+	return slices.Clone(a.info.Workspaces)
+}
+
+func (a *app) choose(name string, keepDraft bool) {
+	i := slices.Index(a.info.Workspaces, name)
+	if i < 0 || a.busy {
+		return
+	}
+	a.workspace = i
+	a.sessionProject = name
+	if !slices.Contains(a.added, name) {
+		a.added = append(a.added, name)
+	}
+	if !keepDraft {
+		a.newChat()
+		return
+	}
+	a.bump()
+}
+
+func (a *app) statusName(status string) string {
+	switch status {
+	case "completed":
+		return a.tr("statusCompleted")
+	case "running":
+		return a.tr("statusRunning")
+	case "waiting":
+		return a.tr("statusWaiting")
+	case "children":
+		return a.tr("statusChildren")
+	case "failed":
+		return a.tr("statusFailed")
+	case "cancelled":
+		return a.tr("statusCancelled")
+	case "unknown":
+		return a.tr("statusUnknown")
+	default:
+		return status
+	}
+}
+
+func statusName(status string) string {
+	switch status {
+	case "completed":
+		return translate(localeZhHans, "statusCompleted")
+	case "running":
+		return translate(localeZhHans, "statusRunning")
+	case "waiting":
+		return translate(localeZhHans, "statusWaiting")
+	case "children":
+		return translate(localeZhHans, "statusChildren")
+	case "failed":
+		return translate(localeZhHans, "statusFailed")
+	case "cancelled":
+		return translate(localeZhHans, "statusCancelled")
+	case "unknown":
+		return translate(localeZhHans, "statusUnknown")
+	default:
+		return status
+	}
+}

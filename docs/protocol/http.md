@@ -1,22 +1,49 @@
 # HTTP v1
 
-所有路由要求 Authorization 请求头，值为 Bearer 加空格及令牌。使用 JSON，成功返回 200。401 表示未认证，403 表示只读令牌试图写入，409 表示操作未被接受。
+All routes require an `Authorization: Bearer <token>` header and exchange JSON (returning HTTP `200` on success). `401` indicates missing/invalid authentication, `403` indicates insufficient privilege (for example a read-only observer attempting a write), and `409` indicates a rejected state transition.
 
-| 方法 | 路由 | 输入或结果 |
+| Method | Route | Input / Output |
 | --- | --- | --- |
-| GET | /v1/health | "ok" |
-| GET | /v1/info | Workspaces、Models、ReadOnly |
-| GET | /v1/workspaces | 工作区 ID 数组 |
-| GET | /v1/sessions | 会话列表 |
-| GET | /v1/sessions/{id} | 单个会话 |
-| POST | /v1/sessions/{id}/fork | JSON 字符串标题，返回新会话 ID |
-| POST | /v1/sessions | {"Workspace":"local","Model":"fake","Title":"demo"}，返回会话 ID |
-| GET | /v1/sessions/{id}/snapshot | before 可选，排除该 Entry ID，向前取 100 条 |
-| GET | /v1/sessions/{id}/events | SSE，Last-Event-ID 指定已处理游标 |
-| POST | /v1/sessions/{id}/submissions | {"Key":"unique","Prompt":"read go.mod"}，返回运行 ID |
-| POST | /v1/runs/{id}/cancel | 取消运行 |
-| POST | /v1/approvals/{id}/decision | JSON 布尔值 true 或 false |
+| `GET` | `/v1/health` | `"ok"` |
+| `GET` | `/v1/info` | `Workspaces`, `Models`, `ReadOnly`, optional `ModelsWithoutEffort`, `ModelProviders` |
+| `GET` | `/v1/workspaces` | Array of workspace IDs |
+| `POST` | `/v1/workspaces` | Owner token only. `{"name":"api","root":"/path/to/dir"}`; returns updated `Info` (`403` for observer/scoped) |
+| `GET` | `/v1/sessions` | Session list |
+| `GET` | `/v1/sessions/{id}` | Single session |
+| `POST` | `/v1/sessions/{id}/title` | `{"title":"New title"}`; renames session and emits `session.renamed` |
+| `POST` | `/v1/sessions/{id}/delete` | Owner token only. Deletes an idle session and its records (`409` if running, `403` for observer/scoped) |
+| `POST` | `/v1/sessions/{id}/fork` | JSON string title; returns new session ID |
+| `POST` | `/v1/sessions` | `{"Workspace":"local","Model":"gpt-4.1-mini","Title":"Code review"}`; returns session ID |
+| `GET` | `/v1/sessions/{id}/snapshot` | Optional `before` Entry ID (exclusive, previous 100 entries). Each entry includes `RunID`, `Status`, `Created`, `Finished` (Unix seconds) for turn grouping and duration display. |
+| `GET` | `/v1/sessions/{id}/events` | SSE stream; `Last-Event-ID` specifies the last processed cursor |
+| `POST` | `/v1/sessions/{id}/submissions` | `{"Key":"unique","Prompt":"Inspect go.mod","Profile":{"Model":"gpt-4.1-mini","Effort":"medium","Mode":"ask"}}`; returns run ID |
+| `POST` | `/v1/runs/{id}/cancel` | Cancel run |
+| `POST` | `/v1/approvals/{id}/decision` | JSON boolean `true` or `false` |
 
-先取快照再订阅[事件](events.md)。提交重试应保持相同的 Key 和 Prompt。
+Fetch a snapshot before subscribing to [events](events.md). Keep the same `Key` and `Prompt` when retrying submissions.
 
-创建时 Mode 可为 ask、read 或 write，Effort 可为 low、medium 或 high。提交可附 Wake（Unix 秒）和 Steer（布尔）。排队返回预分配的运行 ID，运行中即时指示返回当前运行 ID。快照包含 Tasks、Change 和 Usage。审批只适用于指定的 Task ID。
+On session creation, `Mode` accepts `ask`, `read`, or `write`, and `Effort` accepts `low`, `medium`, or `high`. Submissions accept optional `Wake` (Unix seconds) and `Steer` (boolean). An optional `Profile` (`Model`, `Effort`, `Mode`) updates the session profile in the same transaction and emits `session.profile` when the turn starts immediately (idle session and non-full queue); queued or steer submissions do not alter session settings. An empty `Effort` restores default reasoning. Queued submissions return a pre-allocated run ID; mid-run steering returns the active run ID. Snapshots include `Tasks`, `Change`, and `Usage`. Approvals apply strictly to the specified task ID.
+
+## Provider Configuration (Owner Token Only)
+
+Only the server owner token may call `/v1/providers*`. Unauthenticated requests return `401`; observer and `WithGrants` scoped tokens return `403` even for `GET`. No response ever contains plaintext keys or tokens.
+
+| Method | Route | Input / Output |
+| --- | --- | --- |
+| `GET` | `/v1/providers` | Array of non-sensitive `ProviderSpec` objects (ID, name, protocol, BaseURL, models, key prefix/suffix hints, quota) |
+| `POST` | `/v1/providers` | `ProviderInput` (`Name`, `Kind`, `API`, `BaseURL`, `Models`, `Key`); returns updated list |
+| `POST` | `/v1/providers/remove` | `{"id":"..."}`; deletes provider and its stored secret; returns remaining list |
+| `GET` | `/v1/providers/catalog` | Subscription presets (ChatGPT, Claude, GitHub Copilot, Grok, Kimi Code, Vercel Token Pass, MiMo Token Plan) |
+| `POST` | `/v1/providers/subscription/token` | `{"catalog":"...","token":"..."}`; adds subscription by token |
+| `POST` | `/v1/providers/subscription/import` | `{"catalog":"..."}`; imports locally logged-in credentials on the server host |
+| `POST` | `/v1/providers/login/start` | `{"catalog":"..."}`; starts OAuth PKCE or device-code login; returns `ProviderLogin` |
+| `POST` | `/v1/providers/login/status` | `{"id":"..."}`; polls login status |
+| `POST` | `/v1/providers/login/complete` | `{"id":"...","code":"..."}`; finishes login with pasted callback URL or auth code |
+| `POST` | `/v1/providers/models` | `{"baseUrl":"...","key":"..."}`; fetches candidate model IDs from `/models` |
+| `POST` | `/v1/providers/models/set` | `{"id":"...","models":["..."]}`; updates enabled model subset and rebuilds runtime provider map |
+
+### Model Grouping & Reasoning Effort
+
+`GET /v1/info`'s optional `ModelProviders` maps full model IDs to provider display names for owner tokens only (omitted for observer and scoped tokens). Selection and submission always use raw model IDs.
+
+`ModelsWithoutEffort` lists full model IDs known not to accept reasoning effort parameters (currently Anthropic Messages routes, including Claude subscriptions). Omitted when empty. Clients hide the effort control for listed routes and send an empty `Effort` on create/submit.

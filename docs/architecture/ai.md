@@ -1,5 +1,22 @@
-# 模型
+# Models
 
-Provider.Stream 接收上下文、请求和文本回调。Result 带有最终消息、总 token 数和停止原因。Chat 按 SSE data 行消费，按 index 拼接工具参数，遇到异常截断返回错误。429 和服务端错误最多重试两次，已接收的流不在连接层重试。Fake 使用同一接口。
+`Provider.Stream` receives a context, request, and text delta callback, returning a `Result` with the final message, token counts, and stop reason. `Chat` consumes SSE `data:` frames, merges streamed tool call arguments by `index`, and errors on unexpected truncation. A terminal `finish_reason: "length"` is returned as stop reason `length` without validating partial tool call arguments; Anthropic `stop_reason: "max_tokens"` also maps to `length`, so the runtime rejects the affected calls instead of executing them. HTTP `429` and `5xx` responses retry up to twice before stream acceptance; accepted streams are never retried at the connection layer.
 
-Responses 和 Anthropic 适配器使用独立的输入转换和终止事件校验。Responses 按完成事件的输出项收集函数调用，Anthropic 拼接工具 JSON 增量。Message.Images 接收媒体类型和 base64 数据。Progress 仅接收供应商公开返回的推理摘要。Usage 保存输入输出计数及可配置价格的估算费用。三种协议共用 HTTP 错误重试及取消，协议测试使用本地 HTTP 服务。
+In-stream `error` frames never expose raw upstream metadata. Rate-limit or quota errors normalize to `model HTTP 429: rate limit or quota reached`, which the desktop UI translates into a prompt to retry or switch models.
+
+`internal/config`'s Magpie integration connects only to loopback (`http://127.0.0.1:3425/v1` unless `BRUS_ENDPOINT` overrides it with another loopback URL when `BRUS_API=magpie`). When `BRUS_MODEL` is unset, it fetches `/v1/models` and registers only routes ending in `-free`, `:free`, or `/free` to avoid consuming subscription quota. When `BRUS_MODEL` is set, only that exact model is registered. Offline tests use `internal/testutil.Offline`.
+
+The Responses and Anthropic adapters apply protocol-specific input encoding and terminal event validation. `Message.Images` carries `{MediaType, Base64}` payloads. Multimodal `role: "tool"` messages are encoded per protocol:
+- **Anthropic Messages**: `tool_result.content` becomes a block array containing `text` (when non-empty) and `image` base64 source blocks.
+- **OpenAI Responses**: `function_call_output.output` becomes an array containing `input_text` (when non-empty) and `input_image` data URL blocks.
+- **OpenAI Chat Completions**: `role: "tool"` keeps string `content`; images collected across consecutive `role: "tool"` messages are flushed immediately afterward in a single follow-up `role: "user"` multimodal message (`image_url` data URLs).
+
+`Progress` receives only publicly returned reasoning summaries. `Usage` tracks input/output counts and optional estimated cost (`Rate`). All three adapters share HTTP retry and cancellation behavior.
+
+## Provider Runtime & Credential Storage
+
+The `durable` runtime holds a `providerStore`: metadata is stored at `Config.ProvidersPath` (set by `internal/config.Local()` to `providers.json` next to the database; kept in memory when empty), and sensitive credentials (API keys or subscription OAuth token JSON) live in `durable.SecretStore` (encrypted file store when `ProvidersPath` is set, in-memory otherwise). See [Storage](storage.md) for the file format.
+
+Loading metadata and rebuilding the model table do not read secrets. Credentials are loaded lazily on `Stream` outside locks and SQLite transactions, cached in memory on success, and retried on subsequent calls after failure. SDK callers may inject a custom `Config.Secrets` implementation.
+
+`AddProvider` validates HTTPS or loopback URLs, optionally probes `/models`, writes secrets to `SecretStore`, atomically updates metadata, and calls `rebuildProviders` to hot-swap `Engine.Providers`. Removing a provider deletes its stored secret and registered routes. Conflicting model IDs across providers are exposed as `<providerID>/<model>` aliases via `aliasedProvider`. Subscription adapters refresh expiring OAuth tokens and persist updated tokens through the same store. Workers snapshot providers under `modelMu.RLock()` via `engineSnapshot()`.

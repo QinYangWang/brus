@@ -32,6 +32,10 @@ func Open() (client.Client, func(), error) {
 	return r, func() { r.Close() }, e
 }
 func Local() (*durable.Runtime, error) {
+	return local(os.Getenv("MAGPIE_API_KEY"))
+}
+
+func local(magpieKey string) (*durable.Runtime, error) {
 	roots := map[string]string{"local": "."}
 	if s := os.Getenv("BRUS_ROOTS"); s != "" {
 		roots = nil
@@ -47,9 +51,21 @@ func Local() (*durable.Runtime, error) {
 		}
 		path = filepath.Join(home, ".brus", "brus.db")
 	}
-	providers := map[string]ai.Provider{"fake": ai.Fake{}}
-	if m := os.Getenv("BRUS_MODEL"); m != "" && m != "fake" {
-		api := os.Getenv("BRUS_API")
+	providers := map[string]ai.Provider{}
+	var providerName string
+	m, api := os.Getenv("BRUS_MODEL"), os.Getenv("BRUS_API")
+	if api == "magpie" || api == "" && m == "" && magpieKey != "" {
+		providerName = "Magpie"
+		base := magpieBase
+		if api == "magpie" && os.Getenv("BRUS_ENDPOINT") != "" {
+			base = os.Getenv("BRUS_ENDPOINT")
+		}
+		var err error
+		providers, err = magpieProviders(base, magpieKey, m)
+		if err != nil {
+			return nil, err
+		}
+	} else if m != "" {
 		endpoint := os.Getenv("BRUS_ENDPOINT")
 		key := os.Getenv("OPENAI_API_KEY")
 		defaults := map[string]string{"": "https://api.openai.com/v1/chat/completions", "chat": "https://api.openai.com/v1/chat/completions", "responses": "https://api.openai.com/v1/responses", "anthropic": "https://api.anthropic.com/v1/messages"}
@@ -64,6 +80,9 @@ func Local() (*durable.Runtime, error) {
 		}
 		if endpoint == "" {
 			endpoint = defaults[api]
+			providerName = map[string]string{"": "OpenAI", "chat": "OpenAI", "responses": "OpenAI", "anthropic": "Anthropic", "gemini": "Gemini", "ollama": "Ollama", "deepseek": "DeepSeek", "openrouter": "OpenRouter"}[api]
+		} else {
+			providerName = "自定义接口"
 		}
 		if !valid(endpoint) {
 			return nil, errors.New("invalid endpoint")
@@ -92,6 +111,11 @@ func Local() (*durable.Runtime, error) {
 	if os.Getenv("BRUS_SHELL") == "1" {
 		registry["shell"] = tools.Shell()
 	}
+	if os.Getenv("BRUS_COMPUTER_USE") == "1" {
+		for k, v := range tools.Computer(nil) {
+			registry[k] = v
+		}
+	}
 	if dir := os.Getenv("BRUS_SKILLS"); dir != "" {
 		skills, e := tools.Skills(dir)
 		if e != nil {
@@ -116,7 +140,22 @@ func Local() (*durable.Runtime, error) {
 		}
 	}
 	workers, _ := strconv.Atoi(os.Getenv("BRUS_WORKERS"))
-	return durable.Open(durable.Config{Path: path, Workers: workers, Roots: roots, ReadOnly: os.Getenv("BRUS_READ_ONLY") == "1", Engine: agent.Engine{Providers: providers, Tools: registry}})
+	providersPath := os.Getenv("BRUS_PROVIDERS_FILE")
+	if providersPath == "" {
+		providersPath = filepath.Join(filepath.Dir(path), "providers.json")
+	}
+	configDir := filepath.Dir(path)
+	if abs, e := filepath.Abs(configDir); e == nil {
+		configDir = abs
+	}
+	prompt := agent.LoadAgentPrompt(configDir)
+	if s := os.Getenv("BRUS_SYSTEM_PROMPT"); s != "" {
+		prompt.Preamble = s
+	}
+	if s := os.Getenv("BRUS_APPEND_SYSTEM_PROMPT"); s != "" {
+		prompt.Append = s
+	}
+	return durable.Open(durable.Config{Path: path, Workers: workers, Roots: roots, ReadOnly: os.Getenv("BRUS_READ_ONLY") == "1", ProvidersPath: providersPath, ProviderName: providerName, Prompt: prompt, Engine: agent.Engine{Providers: providers, Tools: registry}})
 }
 
 func Servers() (map[string]client.Remote, error) {

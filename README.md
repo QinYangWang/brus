@@ -1,20 +1,27 @@
 # Brus
 
-Go 编写的本地优先 Coding Agent。一个运行时支持原生 MyGo 桌面、命令行、独立服务和嵌入式 SDK。
+A local-first coding agent written in Go. One runtime powers a native MyGo desktop app, CLI, standalone HTTP/SSE server, and embedded SDK.
 
-## 快速开始
+## Quick Start
 
-安装 Go 1.27.5，在项目根目录运行。首次构建需要下载模块，之后 fake 模型完全离线。
+Install Go 1.27.5 and optionally run Magpie locally (`http://127.0.0.1:3425/v1`). The first build downloads Go modules.
 
 ```sh
-go run ./cmd/brus chat read README.md
+export MAGPIE_API_KEY=magpie
+go run ./cmd/brus chat "Read README.md and summarize the key points"
 go run ./cmd/brus list
 go run ./cmd/brus-desktop
 ```
 
-桌面使用 MyGo Native UI，需要桌面图形环境。选择工作区和模型后发送第一条消息创建会话。用 Ctrl/Cmd + Enter 发送。左侧切换会话，Details 查看运行信息，Earlier 按页读取旧消息。
+The desktop app uses MyGo Native UI (`v1.0.0-beta.15`) and requires a graphical desktop environment. On first launch, click **Add project** in the empty state or open the gear icon at the bottom left to go to **Projects** and pick an authorized workspace. Press `Ctrl/Cmd+N` to start a new chat and switch project, model, reasoning effort, and file permissions along the bottom of the composer. Press `Enter` or `Ctrl/Cmd+Enter` to send, and `Shift+Enter` for a new line. Pressing `Enter` while a run is active queues the submission. The first message creates the session. Use the search icon in the sidebar header or `Ctrl/Cmd+K` to search session titles and projects. The collapse/expand button toggles the sidebar, whose 1px divider spans the full window height. **Earlier messages** loads history in pages. The top-right toolbar keeps only **Summary** and **Right sidebar** (mutually exclusive): Summary shows change stats, outputs, source attachments/links, and usage; the right sidebar provides a new-tab opener, change review, run details, output view, and file viewer. Pending file changes automatically open the **Changes** tab for approval or rejection.
 
-fake 用于验证工具链。输入 `read go.mod` 读取指定文件，`write demo.txt hello` 发起写入审批，`delegate read go.mod` 交给只读子会话，启用隔离执行后可用 `shell pwd` 请求审批。其他输入读取 README.md。它不会推理。命令行中用以下方式继续会话。
+The sidebar contains only New chat, project filters, and recent chats. Conversations use a Notion-style layout: day dividers, centered model and timestamp headers, right-aligned user bubbles with edit-in-composer and copy actions, a collapsible `Took Ns` tool trace with real file/command/query details and edit +/- line counts, and author-less Markdown replies. Timestamps and durations come directly from database run records (`run.created` / `run.finished`). New and existing sessions share the exact same composer layout. Click the model pill to browse models grouped by provider, search by name/provider/route, navigate with `↑` / `↓`, press `Enter` to select, and `Esc` to close. Drag the reasoning effort slider or press `Tab` / `Shift+Tab` to cycle between Default, Low, Medium, and High. Models marked unsupported hide the slider. Changes on an existing session apply to the next submitted message. Click the `+` button in the composer to attach multiple local UTF-8 text files (up to 128 KiB total with the prompt). Do not attach secrets or credentials.
+
+- **Settings → General**: Switch interface language (**System**, **English**, or **简体中文**; saved locally and applied immediately), pick the default model, reasoning effort, and file permissions for new chats.
+- **Settings → Appearance**: Configure theme, contrast, font, message size, and **Verbose** mode (expand tool traces by default).
+- **Settings → Shortcuts**: Search and customize navigation shortcuts (`Ctrl/Cmd` + letter or digit, optional `Shift`). `Esc` cancels recording. Send and New line keys are fixed.
+
+Use the CLI to continue sessions, approve or deny tasks, or cancel runs:
 
 ```sh
 go run ./cmd/brus send SESSION_ID read go.mod
@@ -28,27 +35,44 @@ go run ./cmd/brus steer SESSION_ID read README.md
 go run ./cmd/brus schedule SESSION_ID 15m read go.mod
 ```
 
-events 回放后持续监听。send 在会话忙时排队，steer 在下一次模型生成前插入指示，schedule 的延迟接受 Go duration。fork 复制已完成回合。BRUS_KEY 可指定 send 的幂等键。嵌入式进程退出时任务暂停，下次打开恢复。一个数据库同一时刻只允许一个运行时。如需同时打开多个客户端，请使用服务模式。
+`events` replays and then streams new events. `send` queues when the session is busy, `steer` injects instructions before the next model turn, and `schedule` accepts any Go duration. `fork` copies completed turns. `BRUS_KEY` sets an idempotency key for `send`. In embedded mode, tasks pause when the process exits and resume on next open. Only one runtime may open a database file at a time; use server mode to connect multiple clients.
 
-## 真实模型
+## Real Models
 
-在运行 Agent 的主机设置 OPENAI_API_KEY 和 BRUS_MODEL，例 `export BRUS_MODEL=gpt-4.1-mini`。默认使用 OpenAI Chat Completions。可通过 BRUS_ENDPOINT 配置完整兼容端点，需支持流式工具调用和 stream_options.include_usage。除回环地址外要求 HTTPS。桌面创建会话时可选 fake 或配置的模型。
+Set `OPENAI_API_KEY` and `BRUS_MODEL` (for example `export BRUS_MODEL=gpt-4.1-mini`) on the host running the agent. OpenAI Chat Completions is the default protocol. Set `BRUS_ENDPOINT` to override the full endpoint URL (must support streaming tool calls and `stream_options.include_usage`; HTTPS is required except for loopback addresses).
 
-| BRUS_API | 接口 | 密钥环境变量 |
+For local Magpie (`http://127.0.0.1:3425/v1`):
+- Setting `MAGPIE_API_KEY` without `BRUS_MODEL` queries `/v1/models` and registers only routes ending in `-free`, `:free`, or `/free` to avoid accidentally consuming paid quota.
+- Setting `BRUS_MODEL` (optionally with `BRUS_API=magpie`) registers only that exact model.
+- Launching the desktop app without `MAGPIE_API_KEY` or `BRUS_MODEL` opens straight into the main UI where history remains readable and the send button stays disabled until a provider is configured.
+
+### Built-in Providers & Local Credentials
+
+Provider configuration is managed directly by Brus (no Magpie CLI required) under **Settings → Providers** (and **Settings → Devices**):
+
+- **Subscriptions**: ChatGPT, Claude, GitHub Copilot (OAuth / device code login, token refresh, or local login import), plus Grok, Kimi Code, Vercel Token Pass, and MiMo Token Plan (token or local import).
+- **API keys**: OpenAI, Anthropic, DeepSeek, OpenRouter, Gemini, xAI, Kimi, Zhipu GLM, SiliconFlow, Ollama, local Magpie (`http://127.0.0.1:3425/v1`), and custom OpenAI / Responses / Anthropic compatible endpoints.
+
+API keys and subscription tokens are encrypted at rest by the runtime. In remote mode, credentials live on the server and only owner tokens can manage `/v1/providers*` (observer and scoped tokens receive `403`). Non-sensitive metadata defaults to `providers.json` next to the SQLite database (`BRUS_PROVIDERS_FILE` overrides it), ciphertexts live in `<ProvidersPath>.secrets`, and the master key lives at `<UserConfigDir>/brus/keys/master.key`.
+
+Keep provider metadata, ciphertexts, and master key outside registered workspaces, and back up the master key separately from the ciphertexts.
+
+| `BRUS_API` | Protocol | Key Env Var |
 | --- | --- | --- |
-| chat（默认） | OpenAI Chat Completions | OPENAI_API_KEY |
-| responses | OpenAI Responses | OPENAI_API_KEY |
-| anthropic | Anthropic Messages | ANTHROPIC_API_KEY |
-| gemini | Gemini 兼容接口 | GEMINI_API_KEY |
-| deepseek | DeepSeek 兼容接口 | DEEPSEEK_API_KEY |
-| openrouter | OpenRouter 兼容接口 | OPENROUTER_API_KEY |
-| ollama | 本机 11434 兼容接口 | OLLAMA_API_KEY（可选） |
+| `chat` (default) | OpenAI Chat Completions | `OPENAI_API_KEY` |
+| `responses` | OpenAI Responses | `OPENAI_API_KEY` |
+| `anthropic` | Anthropic Messages | `ANTHROPIC_API_KEY` |
+| `gemini` | Gemini compatible | `GEMINI_API_KEY` |
+| `deepseek` | DeepSeek compatible | `DEEPSEEK_API_KEY` |
+| `openrouter` | OpenRouter compatible | `OPENROUTER_API_KEY` |
+| `ollama` | Local `11434` compatible | `OLLAMA_API_KEY` (optional) |
+| `magpie` | Local Magpie (`http://127.0.0.1:3425/v1`) | `MAGPIE_API_KEY` |
 
-BRUS_ENDPOINT 覆盖所选接口的完整地址。BRUS_RATE 接受每百万输入和输出 token 的美元价格，如 `{"Input":1,"Output":4}`。估算不计缓存、阶梯价格和额外服务费。BRUS_EFFORT 可设 low、medium 或 high，需模型支持。各兼容服务的工具和流式选项取决于具体模型。
+`BRUS_ENDPOINT` overrides the full endpoint URL. `BRUS_RATE` accepts per-million-token USD pricing such as `{"Input":1,"Output":4}` (excluding cache/tier/extra fees). `BRUS_EFFORT` accepts `low`, `medium`, or `high`.
 
-## 工作区与权限
+## Workspaces & Permissions
 
-默认把首次启动目录注册为 local，数据库为 ~/.brus/brus.db。重启时保持工作区配置一致。切换项目集合时指定另一份数据库。
+By default, the first launch directory is registered as `local` and the database is stored at `~/.brus/brus.db`. Keep workspace mappings consistent across restarts, or point `BRUS_DB` at a separate database for a different project set.
 
 ```sh
 export BRUS_DB="$HOME/.brus/team.db"
@@ -56,28 +80,40 @@ export BRUS_ROOTS='{"api":"/projects/api","web":"/projects/web"}'
 export BRUS_WORKSPACE=api
 ```
 
-仅注册信任且不含密钥的项目目录。模型可读取其中的文件，包括隐藏文件。真实模型会收到对话和工具结果，SQLite 会保留这些数据。工作区内的硬链接和挂载点也可能包含敏感数据。数据库应保存在工作区外的私有目录。
+Only register trusted directories free of secrets. Models can read files inside registered workspaces (including hidden files), and conversation/tool outputs are persisted in SQLite. Keep databases outside workspaces.
 
-内置 read、list、glob、grep 可直接执行，write 和 edit 逐次审批。BRUS_READ_ONLY=1 禁止工具写入。审批前核对完整路径和参数。unknown 表示之前的写入可能已生效，先核对磁盘，再用 approve 确认已生效或 deny 取消，不会自动重放。服务不提供直接执行命令的 HTTP 路由。
+Built-in `read`, `list`, `glob`, and `grep` execute directly (`safe`). `write` and `edit` require approval (`verify`). `BRUS_READ_ONLY=1` disables write tools. Tasks entering `unknown` after a crash may already have taken effect: verify the result before approving or rejecting; they are never auto-replayed. No HTTP route executes arbitrary commands directly.
 
-新会话可选 ask（默认）、read 或 write。CLI 用 BRUS_MODE 选择。write 预先授权工作区文件写入，Shell 和 MCP 仍逐条审批。fork 会把 write 恢复为 ask。BRUS_WORKERS 控制后台并发数，默认 3，上限 64。
+New sessions default to `ask` (or `read` / `write`, configurable via `BRUS_MODE`). `write` pre-authorizes workspace file edits while Shell, MCP, and computer actions still require approval each time. `fork` resets `write` back to `ask`. `BRUS_WORKERS` sets background worker concurrency (default `3`, max `64`).
 
-## 扩展
+## Instructions & System Prompt
 
-- BRUS_SKILLS 指向受信任的技能根目录。每个子目录中的 SKILL.md 注册为 skill_目录名 工具。
-- BRUS_MCP 指向可信的 MCP Streamable HTTP 服务。发现的工具以 mcp_ 开头。批准前检查传出参数。外部服务独立管理权限。
-- BRUS_SHELL=1 启用 Linux Bubblewrap 工具。要求系统安装 bwrap 并允许创建隔离命名空间。命令可以修改挂载到 /work 的工作区，系统命令目录只读，网络隔离，环境变量使用固定白名单。隔离失败时停止执行。只在可信项目启用。
-- 可在 Go 中注册自定义模型和工具，通过 Engine.Before、After、Transform 接入模型调用。详见 [扩展说明](docs/architecture/agent.md)。
+Before each model call, Brus builds a system prompt containing the preamble, available tools, derived and custom rules, an optional addendum, project context files, the model, and the working directory. Instruction files are read through `os.Root` with a 64 KiB per-file cap; blank, oversized, and non-regular files are skipped.
 
-## 持久服务
+- Workspace files: `.brus/SYSTEM.md` replaces the preamble, `.brus/APPEND_SYSTEM.md` replaces the addendum, and the first root context file among `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, and `CLAUDE.MD` is added as project context.
+- Host files next to the database: `SYSTEM.md`, `APPEND_SYSTEM.md`, and a context file. `BRUS_SYSTEM_PROMPT` and `BRUS_APPEND_SYSTEM_PROMPT` override the host preamble and addendum.
 
-在服务端设置 BRUS_TOKEN 为至少 16 字符的随机令牌。可另设 BRUS_OBSERVER 只读令牌。两者必须不同，均覆盖整个实例。BRUS_GRANTS 可配置额外的工作区或会话令牌，详见 [授权与连接](docs/architecture/remote.md)。不同信任域请使用独立实例。
+Workspace preamble/addendum files take precedence over host values, while context files combine. The prompt is prepended for each request and is not stored in session entries. Treat workspace instruction files as trusted input that is sent to model providers; do not put secrets in them.
+
+Within one model turn, consecutive `Safe` tool tasks can run concurrently on the worker pool (non-safe tools and model turns remain barriers), and history is reordered to the assistant's call order. If a model response stops at the output token limit (`length`), its tool calls are not executed; each receives an error tool result so the model can re-issue it.
+
+## Extensions
+
+- `BRUS_SKILLS`: Trusted skills root directory. Each subdirectory's `SKILL.md` is registered as `skill_<dir>`.
+- `BRUS_MCP`: Trusted MCP Streamable HTTP endpoint. Discovered tools are prefixed with `mcp_` and require approval each time (`never`).
+- `BRUS_SHELL=1`: Enables the Linux Bubblewrap tool (`bwrap` required, network isolated, read-only system dirs, workspace bound at `/work`, allowlisted environment). Refuses to fall back to the host shell.
+- `BRUS_COMPUTER_USE=1`: Enables opt-in desktop inspection and control tools (`computer_windows` and `computer_screenshot` as `safe`, `computer_action` as `never`). Backed by MyGo's `plugins/screencapture` and Brus's upstream-ready, zero-CGO [`plugins/osinput`](docs/plugins/osinput.md). On macOS, grant Screen Recording and Accessibility permissions in System Settings.
+- Custom Go providers and tools can be registered directly with `Engine.Before`, `After`, and `Transform`. See [Execution Engine](docs/architecture/agent.md).
+
+## Persistent Server Mode
+
+Set `BRUS_TOKEN` to a random token of at least 16 characters on the server host. Optionally set a distinct `BRUS_OBSERVER` read-only token, or `BRUS_GRANTS` for workspace/session-scoped tokens (see [Service Boundary](docs/architecture/remote.md)).
 
 ```sh
 go run ./cmd/brus-server
 ```
 
-服务仅监听 127.0.0.1:7331。跨主机先执行 `ssh -N -L 7331:127.0.0.1:7331 user@host`。客户端设置相应 BRUS_TOKEN 后运行以下命令。客户端无需模型密钥。
+The server listens only on `127.0.0.1:7331`. Forward over SSH for remote hosts: `ssh -N -L 7331:127.0.0.1:7331 user@host`. Clients need only `BRUS_URL` and `BRUS_TOKEN` (no model API keys required):
 
 ```sh
 export BRUS_URL=http://127.0.0.1:7331
@@ -85,8 +121,12 @@ go run ./cmd/brus info
 go run ./cmd/brus-desktop
 ```
 
-桌面也支持在本地实例旁添加多台服务器。保持 BRUS_URL 为空，设置 BRUS_SERVERS 为 `{"团队":{"URL":"http://127.0.0.1:7332","TokenEnv":"TEAM_BRUS_TOKEN"}}`，从左栏切换。令牌值单独存入 TEAM_BRUS_TOKEN。
+The desktop app can also list additional servers alongside the local instance by leaving `BRUS_URL` unset and setting `BRUS_SERVERS='{"Team":{"URL":"http://127.0.0.1:7332","TokenEnv":"TEAM_BRUS_TOKEN"}}'`.
 
-## 开发
+## Development
 
-`make test race build` 运行离线测试、vet、竞态检测及三个无 CGO 构建。竞态检测自身需要 C 工具链。运行 `make bench` 测量流解析和万条历史分页。运行 `make cross` 生成 Windows amd64、macOS arm64 二进制。详见 [架构与 SDK](docs/architecture/overview.md)、[HTTP](docs/protocol/http.md)。
+- `make test race build`: Runs offline tests, `go vet`, race detector, and zero-CGO builds (race detection itself requires a C toolchain).
+- `make bench`: Benchmarks stream parsing and 10k-entry history pagination.
+- `make cross`: Cross-builds `windows/amd64` and `darwin/arm64` binaries (`CGO_ENABLED=0`).
+- Public UI kit: [`components/`](components/README.md) (`github.com/QinYangWang/brus/components/...`) is a modular, standalone MyGo component library with an interactive showcase app (`make catalog`).
+- See [Architecture & SDK](docs/architecture/overview.md), [HTTP v1](docs/protocol/http.md), and [osinput Plugin](docs/plugins/osinput.md).

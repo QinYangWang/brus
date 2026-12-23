@@ -1,10 +1,10 @@
-# 事件
+# Events
 
-每个事件包含 Sequence、Session、Run、Task、Type、Data。序号在库内递增，会话内可以跳号。Snapshot 返回一致的 Sequence，之后读取大于该值的事件。单页 64 条，慢客户端可从游标继续。
+Each event carries `Sequence`, `Session`, `Run`, `Task`, `Type`, and `Data`. Sequences increase monotonically across the database (per-session streams may have gaps). `Snapshot` returns a consistent `Sequence`; subsequent reads fetch events strictly greater than that cursor. Pages return up to 64 events so slow clients can catch up safely.
 
-- session.created、submission.accepted、run.started、run.completed、run.failed、run.cancelled 记录生命周期。
-- message.started 开始或重置草稿，message.delta 追加文本，message.completed 后以快照为准。usage.updated 为 token 总数。增量在收到数据时按 60 ms 或 4096 字节合并，结束时刷新。
-- task.created、task.completed、task.recovered 记录任务边界。tool.requested、tool.started、tool.completed、tool.failed、tool.unknown、tool.verified 记录工具状态。
-- approval.requested 包含调用 JSON。approval.resolved 包含布尔文本。审批 ID 取 Task。
+- Lifecycle: `session.created`, `submission.accepted`, `run.started`, `run.completed`, `run.failed`, `run.cancelled`.
+- Output & usage: `message.started` begins or resets a draft, `message.delta` appends text, and `message.completed` finalizes the snapshot. `usage.updated` reports cumulative token counts. Deltas are coalesced every 60 ms or 4,096 bytes and flushed at completion.
+- Tasks & tools: `task.created`, `task.completed`, `task.recovered`, `tool.requested`, `tool.started`, `tool.completed`, `tool.failed`, `tool.unknown`, `tool.verified`. `tool.failed` is also recorded for each call skipped because a model response hit the output token limit (`length`).
+- Approvals: `approval.requested` carries the call JSON; `approval.resolved` carries the boolean decision text. Approval IDs equal the task ID.
 
-session.updated 在运行终止事件之前提交。session.forked 携带来源会话 ID。submission.queued 和 submission.steered 区分排队与中途指示。task.updated、task.retrying、child.started、child.completed 记录尝试与依赖。tool.output 传输增量输出。thinking.started、thinking.delta、thinking.completed 用于公开推理摘要。Go 可用 Event.Kind() 比较类型常量，Event.Decode 仅用于 JSON 载荷。
+`session.updated` commits before run termination events. `session.forked` records the source session ID. `submission.queued` and `submission.steered` distinguish queued vs. mid-run steering submissions. `task.updated`, `task.retrying`, `child.started`, and `child.completed` record retries and delegation. `tool.output` streams incremental tool output. `thinking.started`, `thinking.delta`, and `thinking.completed` carry public reasoning summaries. In Go, use `Event.Kind()` for typed comparisons and `Event.Decode` for JSON payloads.

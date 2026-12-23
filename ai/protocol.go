@@ -51,9 +51,31 @@ func (p Chat) generate(ctx context.Context, q Request, emit Emit, claude bool) (
 		}
 		if m.Role == "tool" {
 			if claude {
-				items = append(items, object{"role": "user", "content": []object{{"type": "tool_result", "tool_use_id": m.CallID, "content": m.Content}}})
+				var content any = m.Content
+				if len(m.Images) > 0 {
+					blocks := make([]object, 0, len(m.Images)+1)
+					if m.Content != "" {
+						blocks = append(blocks, object{"type": "text", "text": m.Content})
+					}
+					for _, im := range m.Images {
+						blocks = append(blocks, object{"type": "image", "source": object{"type": "base64", "media_type": im.MediaType, "data": im.Base64}})
+					}
+					content = blocks
+				}
+				items = append(items, object{"role": "user", "content": []object{{"type": "tool_result", "tool_use_id": m.CallID, "content": content}}})
 			} else {
-				items = append(items, object{"type": "function_call_output", "call_id": m.CallID, "output": m.Content})
+				var output any = m.Content
+				if len(m.Images) > 0 {
+					blocks := make([]object, 0, len(m.Images)+1)
+					if m.Content != "" {
+						blocks = append(blocks, object{"type": "input_text", "text": m.Content})
+					}
+					for _, im := range m.Images {
+						blocks = append(blocks, object{"type": "input_image", "image_url": im.URL()})
+					}
+					output = blocks
+				}
+				items = append(items, object{"type": "function_call_output", "call_id": m.CallID, "output": output})
 			}
 			continue
 		}
@@ -218,6 +240,8 @@ func decodeEvents(src io.Reader, emit Emit, progress Emit, claude bool) (Result,
 					r.Stop = "stop"
 				case "tool_use":
 					r.Stop = "tool_calls"
+				case "max_tokens":
+					r.Stop = "length"
 				default:
 					return r, bad
 				}

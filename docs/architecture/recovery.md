@@ -1,3 +1,7 @@
-# 中断恢复
+# Crash Recovery
 
-pending 等待调度，waiting 保留审批。中断的 safe 任务在少于三次尝试时重新入队，模型可能重新计费。preparing 可重新生成预览。verify 写入和 never 操作中断后进入 unknown。若目标内容与已持久化提案逐字一致，自动确认文件结果，否则需操作者核实，确认后合成工具回执或取消。取消不能撤销已产生的外部效果。提交遇到存储错误时检查磁盘、修复后重启。测试包含领取后状态注入和真实子进程退出。TestRealCrash 在文件已替换、任务尚未提交时终止进程，重启时若再次执行写入会直接失败。
+`pending` tasks wait for scheduling; `waiting` tasks preserve pending approvals across restarts. Interrupted `safe` tasks are re-queued when `attempt < 3` (model calls may be billed again). `preparing` tasks regenerate their change preview.
+
+Interrupted `verify` writes and `never` actions (such as `shell`, `mcp_*`, and `computer_action`) transition to `unknown`. For file writes, if on-disk content matches the persisted proposal byte-for-byte, the outcome is automatically confirmed; otherwise an operator must inspect the result and either approve (confirming it took effect) or deny (cancelling). Neither case auto-replays external side effects. Cancellation cannot undo effects that already happened.
+
+On storage errors, inspect disk health and free space before restarting. Recovery tests cover both injected post-claim database state (`TestInterrupted`, `TestComputerActionNeverPolicyRecoversToUnknown`) and real child-process termination (`TestRealCrash`, which fails if a replaced file is written a second time on restart).

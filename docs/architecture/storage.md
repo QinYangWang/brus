@@ -1,7 +1,13 @@
-# SQLite
+# SQLite Storage
 
-modernc.org/sqlite 配合 database/sql 单连接、WAL、外键和 3 秒忙等待。schema.sql 在事务内初始化版本 2，既有版本 1 自动补齐新表，保留旧记录。拒绝高于版本 2 的数据库。独立 .lock 数据库的排他事务限制并行运行时，勿在运行时删除或改名。使用本地磁盘，避免网络共享与数据库硬链接。
+Brus uses `modernc.org/sqlite` via `database/sql` with a single connection, WAL mode, foreign keys enabled, and a 3-second busy timeout. `schema.sql` initializes schema version 2 inside a transaction; existing version 1 databases migrate automatically while preserving prior rows. Databases newer than version 2 are rejected. An exclusive transaction on a sibling `.lock` database prevents multiple runtimes from opening the same database concurrently — do not delete or rename it while running. Use local disks only (avoid network shares and database hard links).
 
-备份和升级前停止全部客户端及服务，复制数据库及存在的 -wal、-shm 文件到私有目录。恢复时保持文件集一致，先在副本验证会话和工作区路径。:memory: 仅用于临时运行。
+Before backing up or upgrading, stop all clients and servers and copy the database along with any `-wal` and `-shm` files into a private directory. Verify sessions and workspace paths on a copy before restoring. `:memory:` is intended for ephemeral runs and tests.
 
-同一时刻最多 64 个事务进入数据库队列。超过 8 KiB 的工具消息单独存储在 large_output 中，按页关联读取。事件日志仍包含工具消息，需预留磁盘空间。内存模式与文件模式使用同一 SQL 实现及一致性测试。Runtime.Get 和 Put 按 namespace、key 访问文档，版本 0 创建，后续更新比较版本号并递增。
+Up to 64 transactions may queue concurrently. Tool messages larger than 8 KiB — including base64 images returned by `ExecuteRich` tools such as `computer_screenshot` — are stored in `large_output` and joined on read without requiring a schema change. Event rows remain short and store only text summaries. In-memory and file-backed modes share identical SQL queries and conformance tests. `Runtime.Get` and `Put` store versioned documents keyed by `(namespace, key)` (version `0` creates; updates compare-and-increment).
+
+## Provider Credentials
+
+The default secret store is separate from SQLite. Each `provider/<id>` entry maps to `<ProvidersPath>.secrets/<sha256-hex>.enc`. The file format is `brus-v1` plus a zero byte, followed by a random nonce, ciphertext, and authentication tag produced by Go's `cipher.NewGCMWithRandomNonce`. AES-256-GCM associated data binds the header and full credential identifier. Writes go to a private temp file, `fsync`, and rename atomically. Unknown versions, tag mismatches, or missing master keys when ciphertexts exist fail closed.
+
+Runtimes sharing a user configuration directory share `<UserConfigDir>/brus/keys/master.key`. First write generates a 32-byte random key and publishes it via hard link to prevent concurrent overwrites. Unix directories and files use `0700` and `0600` permissions; Windows relies on user-profile ACLs. Back up ciphertexts and master keys separately. The default store refuses to write credentials inside any registered workspace.

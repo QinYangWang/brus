@@ -24,6 +24,33 @@ type Client interface {
 	Abort(context.Context, string) error
 	Decide(context.Context, string, bool) error
 }
+
+// WorkspacesClient is an optional client extension for registering workspaces at runtime.
+type WorkspacesClient interface {
+	AddWorkspace(context.Context, string, string) (durable.Info, error)
+}
+
+// SessionsClient is an optional client extension for renaming and deleting sessions.
+type SessionsClient interface {
+	RenameSession(context.Context, string, string) error
+	DeleteSession(context.Context, string) error
+}
+
+// ProvidersClient is an optional client extension for Brus-owned provider
+// configuration. Providers never receive raw secrets from the runtime.
+type ProvidersClient interface {
+	Providers(context.Context) ([]durable.ProviderSpec, error)
+	AddProvider(context.Context, durable.ProviderInput) ([]durable.ProviderSpec, error)
+	RemoveProvider(context.Context, string) ([]durable.ProviderSpec, error)
+	SetProviderModels(context.Context, string, []string) ([]durable.ProviderSpec, error)
+	AddSubscriptionToken(context.Context, string, string) ([]durable.ProviderSpec, error)
+	ImportProviderSubscription(context.Context, string) ([]durable.ProviderSpec, error)
+	StartProviderLogin(context.Context, string) (durable.ProviderLogin, error)
+	ProviderLoginStatus(context.Context, string) (durable.ProviderLogin, error)
+	CompleteProviderLogin(context.Context, string, string) (durable.ProviderLogin, error)
+	SubscriptionCatalog(context.Context) ([]durable.SubscriptionCatalogItem, error)
+	FetchProviderModels(context.Context, string, string) ([]string, error)
+}
 type Remote struct {
 	URL, Token string
 	Status     func(string)
@@ -153,4 +180,59 @@ func (r Remote) Schedule(c context.Context, id string, in durable.Submission) (v
 func (r Remote) Fork(c context.Context, id, title string) (v string, e error) {
 	e = r.do(c, "sessions/"+id+"/fork", title, &v)
 	return
+}
+
+func (r Remote) Providers(c context.Context) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers", nil, &v)
+	return
+}
+func (r Remote) AddProvider(c context.Context, in durable.ProviderInput) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers", in, &v)
+	return
+}
+func (r Remote) RemoveProvider(c context.Context, id string) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers/remove", map[string]string{"id": id}, &v)
+	return
+}
+func (r Remote) SetProviderModels(c context.Context, id string, models []string) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers/models/set", map[string]any{"id": id, "models": models}, &v)
+	return
+}
+func (r Remote) AddSubscriptionToken(c context.Context, catalog, token string) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers/subscription/token", map[string]string{"catalog": catalog, "token": token}, &v)
+	return
+}
+func (r Remote) ImportProviderSubscription(c context.Context, catalog string) (v []durable.ProviderSpec, e error) {
+	e = r.do(c, "providers/subscription/import", map[string]string{"catalog": catalog}, &v)
+	return
+}
+func (r Remote) StartProviderLogin(c context.Context, catalog string) (v durable.ProviderLogin, e error) {
+	e = r.do(c, "providers/login/start", map[string]string{"catalog": catalog}, &v)
+	return
+}
+func (r Remote) ProviderLoginStatus(c context.Context, id string) (v durable.ProviderLogin, e error) {
+	e = r.do(c, "providers/login/status", map[string]string{"id": id}, &v)
+	return
+}
+func (r Remote) CompleteProviderLogin(c context.Context, id, code string) (v durable.ProviderLogin, e error) {
+	e = r.do(c, "providers/login/complete", map[string]string{"id": id, "code": code}, &v)
+	return
+}
+func (r Remote) SubscriptionCatalog(c context.Context) (v []durable.SubscriptionCatalogItem, e error) {
+	e = r.do(c, "providers/catalog", nil, &v)
+	return
+}
+func (r Remote) FetchProviderModels(c context.Context, base, key string) (v []string, e error) {
+	e = r.do(c, "providers/models", map[string]string{"baseUrl": base, "key": key}, &v)
+	return
+}
+func (r Remote) AddWorkspace(c context.Context, name, root string) (v durable.Info, e error) {
+	e = r.do(c, "workspaces", map[string]string{"name": name, "root": root}, &v)
+	return
+}
+func (r Remote) RenameSession(c context.Context, id, title string) error {
+	return r.do(c, "sessions/"+id+"/title", map[string]string{"title": title}, nil)
+}
+func (r Remote) DeleteSession(c context.Context, id string) error {
+	return r.do(c, "sessions/"+id+"/delete", true, nil)
 }

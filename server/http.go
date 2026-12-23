@@ -8,6 +8,7 @@ import (
 	"github.com/QinYangWang/brus/durable"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -33,8 +34,32 @@ func Handler(c client.Client, token, observer string) http.Handler {
 		return true
 	}
 	mux.HandleFunc("GET /v1/health", func(w W, r R) { reply(w)("ok", nil) })
-	mux.HandleFunc("GET /v1/info", func(w W, r R) { reply(w)(c.Info(r.Context())) })
+	matches := func(r R, k string) bool {
+		return k != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+k)) == 1
+	}
+	mux.HandleFunc("GET /v1/info", func(w W, r R) {
+		info, err := c.Info(r.Context())
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall || !matches(r, token) {
+			info.ModelProviders = nil
+		}
+		reply(w)(info, err)
+	})
 	mux.HandleFunc("GET /v1/workspaces", func(w W, r R) { i, e := c.Info(r.Context()); reply(w)(i.Workspaces, e) })
+	wc, isWC := c.(client.WorkspacesClient)
+	mux.HandleFunc("POST /v1/workspaces", func(w W, r R) {
+		var in struct{ Name, Root string }
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return
+		}
+		if !isWC {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(wc.AddWorkspace(r.Context(), in.Name, in.Root))
+		}
+	})
 	mux.HandleFunc("GET /v1/sessions", func(w W, r R) { reply(w)(c.List(r.Context())) })
 	mux.HandleFunc("POST /v1/sessions", func(w W, r R) {
 		var v durable.Session
@@ -43,6 +68,28 @@ func Handler(c client.Client, token, observer string) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /v1/sessions/{id}", func(w W, r R) { snap, e := c.Snapshot(r.Context(), r.PathValue("id"), 0); reply(w)(snap.Session, e) })
+	sc, isSC := c.(client.SessionsClient)
+	mux.HandleFunc("POST /v1/sessions/{id}/title", func(w W, r R) {
+		var in struct{ Title string }
+		if !isSC {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(true, sc.RenameSession(r.Context(), r.PathValue("id"), in.Title))
+		}
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/delete", func(w W, r R) {
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return
+		}
+		if !isSC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(true, sc.DeleteSession(r.Context(), r.PathValue("id")))
+	})
 	mux.HandleFunc("POST /v1/sessions/{id}/fork", func(w W, r R) {
 		var title string
 		if read(w, r, &title) {
@@ -66,6 +113,86 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(true, c.Decide(r.Context(), r.PathValue("id"), a))
 		}
 	})
+	// Provider configuration requires an owner token (never observer or scoped grants).
+	pc, isPC := c.(client.ProvidersClient)
+	denyScoped := func(w W, r R) bool {
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return false
+		}
+		if !isPC {
+			http.NotFound(w, r)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/providers", func(w W, r R) {
+		if denyScoped(w, r) {
+			reply(w)(pc.Providers(r.Context()))
+		}
+	})
+	mux.HandleFunc("GET /v1/providers/catalog", func(w W, r R) {
+		if denyScoped(w, r) {
+			reply(w)(pc.SubscriptionCatalog(r.Context()))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers", func(w W, r R) {
+		var in durable.ProviderInput
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.AddProvider(r.Context(), in))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/remove", func(w W, r R) {
+		var in struct{ ID string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.RemoveProvider(r.Context(), in.ID))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/models/set", func(w W, r R) {
+		var in struct {
+			ID     string
+			Models []string
+		}
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.SetProviderModels(r.Context(), in.ID, in.Models))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/subscription/token", func(w W, r R) {
+		var in struct{ Catalog, Token string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.AddSubscriptionToken(r.Context(), in.Catalog, in.Token))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/subscription/import", func(w W, r R) {
+		var in struct{ Catalog string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.ImportProviderSubscription(r.Context(), in.Catalog))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/login/start", func(w W, r R) {
+		var in struct{ Catalog string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.StartProviderLogin(r.Context(), in.Catalog))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/login/status", func(w W, r R) {
+		var in struct{ ID string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.ProviderLoginStatus(r.Context(), in.ID))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/login/complete", func(w W, r R) {
+		var in struct{ ID, Code string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.CompleteProviderLogin(r.Context(), in.ID, in.Code))
+		}
+	})
+	mux.HandleFunc("POST /v1/providers/models", func(w W, r R) {
+		var in struct{ BaseURL, Key string }
+		if read(w, r, &in) && denyScoped(w, r) {
+			reply(w)(pc.FetchProviderModels(r.Context(), in.BaseURL, in.Key))
+		}
+	})
 	mux.HandleFunc("GET /v1/sessions/{id}/events", func(w W, r R) {
 		seq, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -82,11 +209,13 @@ func Handler(c client.Client, token, observer string) http.Handler {
 		})
 	})
 	return http.HandlerFunc(func(w W, r R) {
-		match := func(k string) bool {
-			return k != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+k)) == 1
+		observerCall := !matches(r, token) && matches(r, observer)
+		if observerCall && strings.HasPrefix(r.URL.Path, "/v1/providers") {
+			http.Error(w, "observer", 403)
+			return
 		}
-		if !match(token) {
-			if !match(observer) {
+		if !matches(r, token) {
+			if !matches(r, observer) {
 				http.Error(w, "unauthorized", 401)
 				return
 			}

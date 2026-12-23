@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/internal/testutil"
 	"github.com/QinYangWang/brus/tools"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ func config(t *testing.T) Config {
 	if e := os.WriteFile(filepath.Join(d, "demo"), []byte("hello"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	return Config{Path: filepath.Join(t.TempDir(), "test.db"), Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}, Tools: tools.Files()}}
+	return Config{Path: filepath.Join(t.TempDir(), "test.db"), Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}}
 }
 func start(t *testing.T, c Config) *Runtime {
 	r, e := Open(c)
@@ -28,7 +29,7 @@ func start(t *testing.T, c Config) *Runtime {
 	return r
 }
 func session(t *testing.T, r *Runtime) string {
-	id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "fake"})
+	id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "test-model"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -177,7 +178,7 @@ func (h hold) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result
 func TestCancel(t *testing.T) {
 	c := config(t)
 	h := hold{make(chan struct{})}
-	c.Engine.Providers["fake"] = h
+	c.Engine.Providers["test-model"] = h
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)

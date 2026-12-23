@@ -1,0 +1,113 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/QinYangWang/brus/agent"
+	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/tools"
+)
+
+func TestBuildSystemPromptSections(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".brus/SYSTEM.md", "\ufeffproject rules")
+	write(".brus/APPEND_SYSTEM.md", "extra instruction")
+	write("AGENTS.md", "always write tests")
+	write("AGENTS.override.md", "override instruction")
+
+	wp := agent.LoadWorkspacePrompt(root)
+	if wp.Preamble != "project rules" || wp.Append != "extra instruction" {
+		t.Fatalf("unexpected workspace prompt: %+v", wp)
+	}
+	if wp.ContextFile == nil || wp.ContextFile.Content != "override instruction" || !strings.HasSuffix(wp.ContextFile.Path, "AGENTS.override.md") {
+		t.Fatalf("override context file not selected: %+v", wp.ContextFile)
+	}
+
+	files := tools.Files()
+	files["snap"] = agent.Tool{Schema: ai.Schema{Name: "snap", Description: "Take a snapshot"}, Guidelines: []string{"Use snap before edits."}}
+	list := make([]agent.Tool, 0, len(files))
+	for _, tool := range files {
+		list = append(list, tool)
+	}
+	opts := agent.PromptOptions{
+		PromptConfig: agent.PromptConfig{
+			Preamble:     "custom preamble",
+			Append:       "host append",
+			Guidelines:   []string{"Keep answers short."},
+			ContextFiles: []agent.ContextFile{{Path: "/host/AGENTS.md", Content: "host context"}},
+		},
+		Tools: list,
+		Model: "test-model",
+		Cwd:   "/tmp/work",
+	}
+	opts.ContextFiles = append(opts.ContextFiles, *wp.ContextFile)
+	prompt := agent.BuildSystemPrompt(opts)
+	for _, want := range []string{
+		"custom preamble",
+		"<tools>\n- edit:",
+		"- snap: Take a snapshot",
+		"<rules>",
+		"Use read to examine files instead of cat or sed.",
+		"Use snap before edits.",
+		"Keep answers short.",
+		"<addendum>\nhost append\n</addendum>",
+		"<project_context>",
+		"<project_instructions path=\"/host/AGENTS.md\">\nhost context\n</project_instructions>",
+		"<project_instructions path=\"" + wp.ContextFile.Path + "\">\noverride instruction\n</project_instructions>",
+		"<model>\nYou are powered by the model test-model.\n</model>",
+		"<cwd>\n/tmp/work\n</cwd>",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Index(prompt, "<tools>") > strings.Index(prompt, "<rules>") || strings.Index(prompt, "<rules>") > strings.Index(prompt, "<project_context>") {
+		t.Fatalf("section order changed:\n%s", prompt)
+	}
+	if sections := agent.BuildPromptSections(opts); sections[0].Name != "preamble" || sections[0].Content != "custom preamble" {
+		t.Fatalf("unexpected sections: %+v", sections)
+	}
+}
+
+func TestLoadAgentPromptAndBounds(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("host system"), 0600)
+	os.WriteFile(filepath.Join(dir, "APPEND_SYSTEM.md"), []byte("host append"), 0600)
+	os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("claude context"), 0600)
+	cfg := agent.LoadAgentPrompt(dir)
+	if cfg.Preamble != "host system" || cfg.Append != "host append" || len(cfg.ContextFiles) != 1 || cfg.ContextFiles[0].Content != "claude context" {
+		t.Fatalf("unexpected host prompt: %+v", cfg)
+	}
+
+	empty := t.TempDir()
+	os.WriteFile(filepath.Join(empty, "SYSTEM.md"), []byte("   "), 0600)
+	os.WriteFile(filepath.Join(empty, "APPEND_SYSTEM.md"), []byte(strings.Repeat("x", agent.MaxPromptFile+1)), 0600)
+	os.WriteFile(filepath.Join(empty, "AGENTS.md"), []byte(strings.Repeat("y", agent.MaxPromptFile+1)), 0600)
+	cfg = agent.LoadAgentPrompt(empty)
+	if cfg.Preamble != "" || cfg.Append != "" || len(cfg.ContextFiles) != 0 {
+		t.Fatalf("blank and oversized files must be skipped: %+v", cfg)
+	}
+
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	os.WriteFile(outside, []byte("secret"), 0600)
+	root := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skip(err)
+	}
+	if wp := agent.LoadWorkspacePrompt(root); wp.ContextFile != nil {
+		t.Fatalf("symlink escaped workspace: %+v", wp.ContextFile)
+	}
+}

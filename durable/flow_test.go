@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/internal/testutil"
 	"github.com/QinYangWang/brus/tools"
 	"os"
 	"os/exec"
@@ -99,7 +100,7 @@ func TestDocument(t *testing.T) {
 }
 func TestRealCrash(t *testing.T) {
 	if root := os.Getenv("BRUS_CRASH_TEST_ROOT"); root != "" {
-		c := Config{Path: filepath.Join(root, "data.db"), Roots: map[string]string{"w": filepath.Join(root, "work")}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}, Tools: tools.Files()}}
+		c := Config{Path: filepath.Join(root, "data.db"), Roots: map[string]string{"w": filepath.Join(root, "work")}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}}
 		tool := c.Engine.Tools["write"]
 		original := tool.Execute
 		tool.Execute = func(ctx context.Context, dir, raw string) (string, error) {
@@ -111,7 +112,7 @@ func TestRealCrash(t *testing.T) {
 		}
 		c.Engine.Tools["write"] = tool
 		r := start(t, c)
-		id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "fake", Mode: "write"})
+		id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "test-model", Mode: "write"})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -148,12 +149,12 @@ func TestRealCrash(t *testing.T) {
 	wait(t, r, list[0].ID, "completed")
 }
 func BenchmarkHistory(b *testing.B) {
-	r, e := Open(Config{Path: ":memory:", Roots: map[string]string{"w": b.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}}})
+	r, e := Open(Config{Path: ":memory:", Roots: map[string]string{"w": b.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}}})
 	if e != nil {
 		b.Fatal(e)
 	}
 	defer r.Close()
-	id, e := r.Create(b.Context(), Session{Workspace: "w", Model: "fake"})
+	id, e := r.Create(b.Context(), Session{Workspace: "w", Model: "test-model"})
 	if e != nil {
 		b.Fatal(e)
 	}
@@ -213,10 +214,18 @@ func TestV1Migration(t *testing.T) {
 	if _, e = db.Exec(old + "PRAGMA user_version=1;"); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec("INSERT INTO workspace VALUES('w',?)", c.Roots["w"]); e != nil {
+	root, e := filepath.Abs(c.Roots["w"])
+	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec("INSERT INTO session(id,workspace,title,model) VALUES('legacy','w','demo','fake')"); e != nil {
+	root, e = filepath.EvalSymlinks(root)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec("INSERT INTO workspace VALUES('w',?)", root); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec("INSERT INTO session(id,workspace,title,model) VALUES('legacy','w','demo','test-model')"); e != nil {
 		t.Fatal(e)
 	}
 	db.Close()

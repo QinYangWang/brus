@@ -1,0 +1,246 @@
+package components
+
+import (
+	"strings"
+
+	"github.com/QinYangWang/brus/components/action"
+	"github.com/QinYangWang/brus/components/feedback"
+	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/theme"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var arrowUpIcon = lucide.ArrowUp
+
+// PromptOptions leaves attachment data, model selection and submission policy
+// with the caller. Both new and existing conversations render the same layout.
+type PromptOptions struct {
+	Label, Placeholder, SendLabel, StopLabel, AttachLabel string
+	RemovePrefix                                          string
+	PickerText                                            *ModelPickerText
+	Focus                                                 bool
+	Files                                                 []string
+	FilesFunc                                             func() []string
+	Models                                                []PromptModel
+	ModelsFunc                                            func() []PromptModel
+	Model                                                 string
+	ModelFunc                                             func() string
+	Effort                                                string // "", "low", "medium", "high"
+	EffortFunc                                            func() string
+	OnModel                                               func(string)
+	OnEffort                                              func(string)
+	Leading                                               func()
+	Attach                                                func()
+	Remove                                                func(int)
+	Submit                                                func(string)
+	Stop                                                  func()
+	HasStopFunc                                           func() bool
+	Busy, Disabled, LockProfile                           bool
+	BusyFunc, DisabledFunc, LockProfileFunc               func() bool
+	State                                                 *PromptState
+}
+
+func (o PromptOptions) files() []string {
+	if o.FilesFunc != nil {
+		return o.FilesFunc()
+	}
+	return o.Files
+}
+
+func (o PromptOptions) isBusy() bool {
+	if o.BusyFunc != nil {
+		return o.BusyFunc()
+	}
+	return o.Busy
+}
+
+func (o PromptOptions) isDisabled() bool {
+	if o.DisabledFunc != nil {
+		return o.DisabledFunc()
+	}
+	return o.Disabled
+}
+
+func (o PromptOptions) isLockProfile() bool {
+	if o.LockProfileFunc != nil {
+		return o.LockProfileFunc()
+	}
+	return o.LockProfile
+}
+
+func (o PromptOptions) hasStop() bool {
+	if o.HasStopFunc != nil {
+		return o.HasStopFunc()
+	}
+	return o.Stop != nil
+}
+
+func attachmentChips(o PromptOptions) {
+	ui.Show(func() bool { return len(o.files()) > 0 }, func() {
+		layout.ScrollAreaMax(62).Children(func() {
+			ui.Dynamic(func() {
+				files := o.files()
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+					for i, name := range files {
+						i, name := i, name
+						ui.Row().Key(i).Style(
+							s.Height(25),
+							s.MaxWidth(220),
+							s.Padding(0, 7),
+							s.Gap(5),
+							s.Align(s.Center),
+							s.Radius(theme.RadiusMD),
+							s.Background(theme.Colors.Component),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+						).Children(func() {
+							ui.Icon(lucide.FileText).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+							ui.Text(name).Style(s.FontSize(11.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+							if o.Remove != nil {
+								prefix := o.RemovePrefix
+								if prefix == "" {
+									prefix = "移除 "
+								}
+								b := action.ButtonSlot(prefix+name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeXS}).Style(s.Width(18), s.Height(18), s.Radius(theme.RadiusSM), s.Padding(0)).Disabled(o.isBusy)
+								b.Children(func() {
+									ui.Icon(lucide.Close).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+								})
+								b.OnClick(func() { o.Remove(i) })
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+// PromptInput renders the unified composer used by both new and existing
+// conversations. The caller updates the bound draft on submission.
+func PromptInput(draft *ui.Signal[string], o PromptOptions) {
+	if draft == nil {
+		draft = ui.NewSignal("")
+	}
+	st := o.State
+	if st == nil {
+		st = &PromptState{}
+	}
+	st.init()
+	canSend := func(text string) bool {
+		return !o.isBusy() && !o.isDisabled() && o.Submit != nil && (strings.TrimSpace(text) != "" || len(o.files()) > 0)
+	}
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Radius(theme.Radius2XL),
+		s.Padding(10),
+		s.Gap(8),
+		theme.ShadowLarge,
+		s.FocusWithin(s.BorderColor(s.Palette.Focus)),
+	).Children(func() {
+		attachmentChips(o)
+
+		var inputEl ui.Element
+		input := ui.TextAreaBase(draft).Placeholder(o.Placeholder).Lines(2, 6).ReadOnly(o.isBusy).OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEscape && st.Open.Peek() {
+				st.Open.Set(false)
+				return true
+			}
+			if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
+				if text := k.Text(); canSend(text) {
+					o.Submit(text)
+					st.Open.Set(false)
+				}
+				return true
+			}
+			return false
+		})
+		inputEl = input.Label(o.Label).Style(s.Padding(2, 4), s.FontSize(14), s.Width(s.Fill))
+		if o.Focus {
+			inputEl.AutoFocus()
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			plusLabel := o.AttachLabel
+			if plusLabel == "" {
+				plusLabel = "添加附件"
+			}
+			if o.Attach != nil {
+				action.IconButton(lucide.Plus, plusLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(s.Width(28), s.Height(28), s.Padding(0)).Disabled(o.isBusy).OnClick(func() {
+					o.Attach()
+				})
+			}
+			if o.Leading != nil {
+				o.Leading()
+			}
+			ui.Spacer()
+
+			thinkingModelSelect(o, st, func() {
+				if inputEl.Valid() {
+					inputEl.Focus()
+				}
+			})
+
+			sendLabel := func() string {
+				if o.hasStop() {
+					if o.StopLabel != "" {
+						return o.StopLabel
+					}
+					return "停止"
+				}
+				if o.SendLabel != "" {
+					return o.SendLabel
+				}
+				return "发送"
+			}
+			sendDisabled := func() bool {
+				if o.hasStop() {
+					return false
+				}
+				return !canSend(draft.Get())
+			}
+			sb := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Label(sendLabel).Tooltip(sendLabel).Disabled(sendDisabled).Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(theme.RadiusMD),
+				s.Padding(0),
+				s.Dynamic(func() s.Attr {
+					if sendDisabled() {
+						return s.Of(s.Background(theme.Colors.Disabled), s.TextColor(theme.Colors.ForegroundDisabled))
+					}
+					return s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.Hover(s.Background(s.Palette.AccentHover)), theme.ShadowDefault)
+				}),
+			)
+			sb.Children(func() {
+				ui.Dynamic(func() {
+					fg := s.Palette.AccentText
+					if sendDisabled() {
+						fg = theme.Colors.ForegroundDisabled
+					}
+					if o.isBusy() && !o.hasStop() {
+						feedback.Spinner(feedback.SpinnerProps{Size: 14})
+					} else if o.hasStop() {
+						ui.Box().Style(s.Width(10), s.Height(10), s.Radius(theme.RadiusXS), s.Background(fg))
+					} else {
+						ui.Icon(arrowUpIcon).Style(s.Width(16), s.Height(16), s.TextColor(fg))
+					}
+				})
+			})
+			sb.OnClick(func() {
+				if sendDisabled() {
+					return
+				}
+				if o.hasStop() && o.Stop != nil {
+					o.Stop()
+				} else if o.Submit != nil {
+					o.Submit(draft.Peek())
+					st.Open.Set(false)
+				}
+			})
+		})
+	})
+}

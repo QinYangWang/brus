@@ -7,6 +7,7 @@ import (
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
+	"github.com/QinYangWang/brus/internal/testutil"
 	"github.com/QinYangWang/brus/tools"
 	"net/http/httptest"
 	"os"
@@ -17,7 +18,7 @@ import (
 func TestReconnect(t *testing.T) {
 	d := t.TempDir()
 	os.WriteFile(d+"/demo", []byte("ok"), 0600)
-	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}, Tools: tools.Files()}})
+	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -30,7 +31,7 @@ func TestReconnect(t *testing.T) {
 	if _, e = c.List(ctx); e == nil {
 		t.Fatal("unauthenticated")
 	}
-	spec := durable.Session{Workspace: "w", Model: "fake"}
+	spec := durable.Session{Workspace: "w", Model: "test-model"}
 	c.Token = "guest"
 	if _, e = c.Create(ctx, spec); e == nil {
 		t.Fatal("guest write")
@@ -73,17 +74,17 @@ func TestReconnect(t *testing.T) {
 }
 
 func TestScopedAPI(t *testing.T) {
-	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"fake": ai.Fake{}}, Tools: tools.Files()}})
+	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}})
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer r.Close()
 	ctx := t.Context()
-	id, e := r.Create(ctx, durable.Session{Workspace: "one", Model: "fake"})
+	id, e := r.Create(ctx, durable.Session{Workspace: "one", Model: "test-model"})
 	if e != nil {
 		t.Fatal(e)
 	}
-	other, e := r.Create(ctx, durable.Session{Workspace: "two", Model: "fake"})
+	other, e := r.Create(ctx, durable.Session{Workspace: "two", Model: "test-model"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -113,5 +114,73 @@ func TestScopedAPI(t *testing.T) {
 	c.Token = "owner"
 	if _, e = c.Fork(ctx, id, "branch"); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestWorkspaceAndSessionPermissions(t *testing.T) {
+	r, e := durable.Open(durable.Config{
+		Path:  ":memory:",
+		Roots: map[string]string{"one": t.TempDir()},
+		Engine: agent.Engine{
+			Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
+			Tools:     tools.Files(),
+		},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	ctx := t.Context()
+	id, e := r.Create(ctx, durable.Session{Workspace: "one", Model: "test-model", Title: "Initial"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := Grant{Token: "scoped-test-operator", Workspaces: []string{"one"}, Sessions: []string{id}}
+	srv := httptest.NewServer(WithGrants(r, "owner", "guest", []Grant{g}))
+	defer srv.Close()
+
+	extraDir := t.TempDir()
+	// Observer cannot add workspace, rename, or delete.
+	c := client.Remote{URL: srv.URL, Token: "guest"}
+	if _, e = c.AddWorkspace(ctx, "extra", extraDir); e == nil {
+		t.Fatal("observer should be denied AddWorkspace")
+	}
+	if e = c.RenameSession(ctx, id, "Guest rename"); e == nil {
+		t.Fatal("observer should be denied RenameSession")
+	}
+	if e = c.DeleteSession(ctx, id); e == nil {
+		t.Fatal("observer should be denied DeleteSession")
+	}
+
+	// Scoped grant can rename its allowed session, but cannot add workspace or delete.
+	c.Token = g.Token
+	if _, e = c.AddWorkspace(ctx, "extra", extraDir); e == nil {
+		t.Fatal("scoped grant should be denied AddWorkspace")
+	}
+	if e = c.DeleteSession(ctx, id); e == nil {
+		t.Fatal("scoped grant should be denied DeleteSession")
+	}
+	if e = c.RenameSession(ctx, id, "Scoped rename"); e != nil {
+		t.Fatalf("scoped grant rename failed: %v", e)
+	}
+
+	// Owner can add workspace and delete session.
+	c.Token = "owner"
+	info, e := c.AddWorkspace(ctx, "extra", extraDir)
+	if e != nil {
+		t.Fatalf("owner AddWorkspace failed: %v", e)
+	}
+	found := false
+	for _, w := range info.Workspaces {
+		if w == "extra" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("extra workspace missing from response: %v", info.Workspaces)
+	}
+	if e = c.DeleteSession(ctx, id); e != nil {
+		t.Fatalf("owner DeleteSession failed: %v", e)
 	}
 }
