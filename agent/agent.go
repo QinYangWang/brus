@@ -31,9 +31,30 @@ type Tool struct {
 	Replay      Policy
 	Execute     func(context.Context, string, string) (string, error)
 	ExecuteRich func(context.Context, string, string, ai.Emit) (ToolResult, error)
+	// Timeout overrides the default 30-second execution timeout when positive.
+	Timeout time.Duration
+	// Classify computes the effective recovery/approval policy for a call's JSON
+	// arguments. When nil or returning empty, Replay is used (default Never).
+	Classify func(raw string) Policy
+	// SandboxWrite reports whether a call classified as Never is a sandboxed
+	// workspace-scoped command eligible for auto-approval in write mode.
+	SandboxWrite func(raw string) bool
 	// Guidelines are extra rule bullets added to the system prompt while this
 	// tool is registered. Each bullet should name the tool it refers to.
 	Guidelines []string
+}
+
+// PolicyFor returns the effective recovery/approval policy for a tool call.
+func (t Tool) PolicyFor(raw string) Policy {
+	if t.Classify != nil {
+		if p := t.Classify(raw); p != "" {
+			return p
+		}
+	}
+	if t.Replay != "" {
+		return t.Replay
+	}
+	return Never
 }
 
 // TruncatedToolContent is the tool result used when a model response hit its
@@ -48,11 +69,12 @@ const (
 )
 
 type Engine struct {
-	Providers map[string]ai.Provider
-	Tools     map[string]Tool
-	Before    func(context.Context, *ai.Request) error
-	After     func(context.Context, *ai.Result) error
-	Transform func([]ai.Message) []ai.Message
+	Providers      map[string]ai.Provider
+	Tools          map[string]Tool
+	Before         func(context.Context, *ai.Request) error
+	After          func(context.Context, *ai.Result) error
+	Transform      func([]ai.Message) []ai.Message
+	BeforeToolCall ToolGate
 }
 
 func (e Engine) Step(ctx context.Context, model string, m []ai.Message, emit ai.Emit) (ai.Result, error) {
@@ -92,11 +114,47 @@ func (e Engine) InvokeStream(ctx context.Context, root string, c ai.Call, approv
 		m.Content = "error: unknown tool"
 		return m
 	}
-	if t.Replay != Safe && !approved {
+	policy := t.PolicyFor(c.Function.Arguments)
+	judgeAllowed := false
+	if e.BeforeToolCall != nil {
+		res := e.BeforeToolCall(ctx, ToolGateInput{
+			ToolName:  c.Function.Name,
+			Arguments: c.Function.Arguments,
+			Workspace: root,
+			Policy:    policy,
+		})
+		switch res.Decision {
+		case GateBlock:
+			reason := res.Reason
+			if reason == "" {
+				reason = "blocked by policy"
+			}
+			m.Content = "error: blocked: " + reason
+			return m
+		case GateAsk:
+			if !approved {
+				if res.Reason != "" {
+					m.Content = "error: permission denied: " + res.Reason
+				} else {
+					m.Content = "error: permission denied"
+				}
+				return m
+			}
+		case GateAllow:
+			if (res.Source == "judge" || res.Source == "beagle") && t.SandboxWrite != nil && t.SandboxWrite(c.Function.Arguments) {
+				judgeAllowed = true
+			}
+		}
+	}
+	if policy != Safe && !approved && !judgeAllowed {
 		m.Content = "error: permission denied"
 		return m
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	if t.Timeout > 0 {
+		timeout = t.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var res ToolResult
 	var err error
@@ -171,7 +229,7 @@ func (e Engine) invokeCalls(ctx context.Context, root string, calls []ai.Call, a
 	allSafe := len(calls) > 0
 	for _, c := range calls {
 		t, ok := e.Tools[c.Function.Name]
-		if !ok || t.Replay != Safe {
+		if !ok || t.PolicyFor(c.Function.Arguments) != Safe {
 			allSafe = false
 			break
 		}

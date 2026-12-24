@@ -77,7 +77,7 @@ func TestReviewEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait(func() bool { return a.snap.Approval != "" })
-			if !a.sideOpen || a.sideTab != "变更" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "before" || a.snap.Change.Proposed != "你好" {
+			if !a.sideOpen || canonicalSideTab(a.sideTab) != "files" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "before" || a.snap.Change.Proposed != "你好" {
 				t.Fatal(a.snap.Change)
 			}
 			if b, e := os.ReadFile(path); e != nil || string(b) != "before" {

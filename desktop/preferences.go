@@ -28,10 +28,13 @@ type savedPreferences struct {
 	Shortcuts        map[string][]string  `json:"shortcuts,omitempty"`
 	ArchivedSessions []string             `json:"archivedSessions,omitempty"`
 	PinnedSessions   []string             `json:"pinnedSessions,omitempty"`
+	PinnedProjects   []string             `json:"pinnedProjects,omitempty"`
 	Theme            string               `json:"theme"`
 	Effort           string               `json:"effort"`
 	Language         string               `json:"language,omitempty"`
 	BotAvatar        *dogart.AvatarConfig `json:"botAvatar,omitempty"`
+	Squad            []SquadMember        `json:"squad,omitempty"`
+	LegacyCaptains   []SquadMember        `json:"captains,omitempty"`
 }
 
 func (s *preferencesState) resolvePath() string {
@@ -66,9 +69,18 @@ func (a *app) restorePreferences() {
 	if saved.BotAvatar != nil {
 		a.avatar = saved.BotAvatar.Normalize()
 	}
+	if len(saved.Squad) > 0 {
+		a.squad = slices.Clone(saved.Squad)
+	} else if len(saved.LegacyCaptains) > 0 {
+		a.squad = slices.Clone(saved.LegacyCaptains)
+	}
+	for i := range a.squad {
+		a.squad[i].Avatar = a.squad[i].Avatar.Normalize()
+	}
 	a.shortcuts = validatedShortcuts(saved.Shortcuts)
 	a.archivedSessions = slices.Clone(saved.ArchivedSessions)
 	a.pinnedSessions = slices.Clone(saved.PinnedSessions)
+	a.pinnedProjects = slices.Clone(saved.PinnedProjects)
 	if theme, ok := parsePreferenceIndex(saved.Theme, preferenceThemes[:]); ok {
 		a.theme = theme
 	}
@@ -87,6 +99,7 @@ func (a *app) savePreferences() {
 		appearanceOptions: a.appearanceOptions,
 		ArchivedSessions:  slices.Clone(a.archivedSessions),
 		PinnedSessions:    slices.Clone(a.pinnedSessions),
+		PinnedProjects:    slices.Clone(a.pinnedProjects),
 	}
 	defaults := defaultShortcuts()
 	for id, keys := range a.shortcuts {
@@ -104,6 +117,9 @@ func (a *app) savePreferences() {
 	}
 	if av := a.avatar.Normalize(); av != dogart.DefaultAvatar() {
 		s.BotAvatar = &av
+	}
+	if len(a.squad) > 0 {
+		s.Squad = slices.Clone(a.squad)
 	}
 	a.preferencesState.save(s)
 }

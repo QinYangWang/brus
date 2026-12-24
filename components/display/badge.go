@@ -97,6 +97,17 @@ func Badge(label string, props ...BadgeProps) ui.Element {
 	return ui.Text(label).Style(attrs)
 }
 
+// StatusDot renders a compact 6px semantic status indicator dot.
+func StatusDot(color s.Color) ui.Element {
+	return ui.Box().Style(
+		s.Width(6),
+		s.Height(6),
+		s.Radius(theme.RadiusFull),
+		s.Background(color),
+		s.NoShrink(true),
+	)
+}
+
 // StatusBadge renders a pill status badge colored with a semantic foreground color.
 func StatusBadge(label string, color s.Color) ui.Element {
 	return ui.Text(label).Style(

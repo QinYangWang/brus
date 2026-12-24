@@ -37,6 +37,12 @@ type Config struct {
 	Secrets SecretStore
 	// Prompt customizes the system prompt. Workspace files take precedence.
 	Prompt agent.PromptConfig
+	// AutoTitle generates a concise session title asynchronously after the
+	// first completed run when the session has not been manually renamed.
+	AutoTitle bool
+	// TitleModel optionally selects a specific provider model ID for auto-titling.
+	// When empty, the session's active model is reused.
+	TitleModel string
 }
 type Runtime struct {
 	cfg          Config
@@ -72,6 +78,13 @@ type Entry struct {
 	Created  int64  `json:"created,omitempty"`
 	Finished int64  `json:"finished,omitempty"`
 }
+type Question struct {
+	TaskID      string   `json:"taskId"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	MultiSelect bool     `json:"multiSelect,omitempty"`
+}
+
 type Snapshot struct {
 	Tasks                        []Task
 	Change                       *Change
@@ -80,6 +93,8 @@ type Snapshot struct {
 	Sequence                     int64
 	Entries                      []Entry
 	Approval, Arguments, Partial string
+	ApprovalReason               string    `json:",omitempty"`
+	Question                     *Question `json:",omitempty"`
 }
 type Event struct {
 	Sequence                       int64
@@ -94,8 +109,8 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if cfg.Workers > 64 {
 		return nil, errors.New("too many workers")
 	}
-	if cfg.Path == "" || len(cfg.Roots) == 0 {
-		return nil, errors.New("database and workspace required")
+	if cfg.Path == "" {
+		return nil, errors.New("database required")
 	}
 	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64), storedModels: map[string]bool{}}
 	x.ctx, x.stop = context.WithCancel(context.Background())
@@ -416,8 +431,36 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 			return e
 		}
 		if s.Status == "waiting" || s.Status == "unknown" {
-			if e := t.QueryRow("SELECT id,input FROM task WHERE run=? AND state=?", s.Run, s.Status).Scan(&v.Approval, &v.Arguments); e != nil {
+			var taskID, rawInput string
+			if e := t.QueryRow("SELECT id,input FROM task WHERE run=? AND state=?", s.Run, s.Status).Scan(&taskID, &rawInput); e != nil {
 				return e
+			}
+			var call ai.Call
+			if s.Status == "waiting" && json.Unmarshal([]byte(rawInput), &call) == nil && call.Function.Name == "ask_user" {
+				var q struct {
+					Question    string   `json:"question"`
+					Options     []string `json:"options"`
+					MultiSelect bool     `json:"multi_select"`
+				}
+				if e := json.Unmarshal([]byte(call.Function.Arguments), &q); e != nil {
+					return e
+				}
+				v.Question = &Question{
+					TaskID:      taskID,
+					Question:    q.Question,
+					Options:     q.Options,
+					MultiSelect: q.MultiSelect,
+				}
+			} else {
+				v.Approval = taskID
+				v.Arguments = rawInput
+				var judgedRaw string
+				if err := t.QueryRow("SELECT data FROM event WHERE task=? AND kind='tool.judged' ORDER BY seq DESC LIMIT 1", taskID).Scan(&judgedRaw); err == nil {
+					var jr agent.ToolGateResult
+					if json.Unmarshal([]byte(judgedRaw), &jr) == nil {
+						v.ApprovalReason = jr.Reason
+					}
+				}
 			}
 		}
 		if s.Status == "running" {
@@ -529,6 +572,94 @@ func (r *Runtime) RenameSession(ctx context.Context, id, title string) error {
 	})
 }
 
+// deleteSessionTx removes a session and all of its dependent records inside an existing transaction.
+func deleteSessionTx(t *sql.Tx, id string) error {
+	stmts := []struct {
+		q string
+		a []any
+	}{
+		{"DELETE FROM checkpoint WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+		{"DELETE FROM accounting WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+		{"DELETE FROM retry WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
+		{"DELETE FROM child WHERE session=? OR task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id, id}},
+		{"DELETE FROM large_output WHERE entry IN (SELECT id FROM entry WHERE session=?)", []any{id}},
+		{"DELETE FROM steering WHERE session=?", []any{id}},
+		{"DELETE FROM inbox WHERE session=?", []any{id}},
+		{"DELETE FROM entry WHERE session=?", []any{id}},
+		{"DELETE FROM event WHERE session=?", []any{id}},
+		{"DELETE FROM task WHERE run IN (SELECT id FROM run WHERE session=?)", []any{id}},
+		{"DELETE FROM run WHERE session=?", []any{id}},
+		{"DELETE FROM profile WHERE session=?", []any{id}},
+		{"DELETE FROM session WHERE id=?", []any{id}},
+	}
+	for _, stmt := range stmts {
+		if _, err := t.Exec(stmt.q, stmt.a...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveWorkspace unregisters a workspace and clears its idle sessions from the database
+// without deleting or modifying any local files or folders on disk.
+func (r *Runtime) RemoveWorkspace(ctx context.Context, name string) (Info, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Info{}, errors.New("invalid workspace name")
+	}
+	err := r.tx(ctx, func(t *sql.Tx) error {
+		var exists int
+		if err := t.QueryRow("SELECT 1 FROM workspace WHERE id=?", name).Scan(&exists); err != nil {
+			return err
+		}
+		var active int
+		if err := t.QueryRow("SELECT count(*) FROM run WHERE session IN (SELECT id FROM session WHERE workspace=?) AND finished IS NULL", name).Scan(&active); err != nil {
+			return err
+		}
+		if active > 0 {
+			return errors.New("cannot remove workspace with running session")
+		}
+		rows, err := t.Query("SELECT id FROM session WHERE workspace=?", name)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			if err := deleteSessionTx(t, id); err != nil {
+				return err
+			}
+		}
+		res, err := t.Exec("DELETE FROM workspace WHERE id=?", name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+	if err != nil {
+		return Info{}, err
+	}
+	r.rootMu.Lock()
+	delete(r.cfg.Roots, name)
+	r.rootMu.Unlock()
+	return r.Info(ctx)
+}
+
 // DeleteSession removes an idle session and all of its dependent records.
 // Sessions with an active unfinished run cannot be deleted.
 func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
@@ -547,30 +678,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 		if active > 0 {
 			return errors.New("cannot delete running session")
 		}
-		stmts := []struct {
-			q string
-			a []any
-		}{
-			{"DELETE FROM checkpoint WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
-			{"DELETE FROM accounting WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
-			{"DELETE FROM retry WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
-			{"DELETE FROM child WHERE session=? OR task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id, id}},
-			{"DELETE FROM large_output WHERE entry IN (SELECT id FROM entry WHERE session=?)", []any{id}},
-			{"DELETE FROM steering WHERE session=?", []any{id}},
-			{"DELETE FROM inbox WHERE session=?", []any{id}},
-			{"DELETE FROM entry WHERE session=?", []any{id}},
-			{"DELETE FROM event WHERE session=?", []any{id}},
-			{"DELETE FROM task WHERE run IN (SELECT id FROM run WHERE session=?)", []any{id}},
-			{"DELETE FROM run WHERE session=?", []any{id}},
-			{"DELETE FROM profile WHERE session=?", []any{id}},
-			{"DELETE FROM session WHERE id=?", []any{id}},
-		}
-		for _, stmt := range stmts {
-			if _, err := t.Exec(stmt.q, stmt.a...); err != nil {
-				return err
-			}
-		}
-		return nil
+		return deleteSessionTx(t, id)
 	})
 }
 

@@ -29,6 +29,32 @@ func Delegate() agent.Tool {
 	}}
 }
 
+// AskUser pauses execution to ask the user a structured clarifying question.
+// It is intercepted by the durable scheduler and unavailable in memory-only loops.
+func AskUser() agent.Tool {
+	schema := ai.Schema{
+		Name:        "ask_user",
+		Description: "Ask the user a structured clarifying question and wait for their answer",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"question":     map[string]any{"type": "string", "description": "Clear, concise question for the user"},
+				"options":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional selectable choices"},
+				"multi_select": map[string]any{"type": "boolean", "description": "Allow selecting multiple options when true"},
+			},
+			"required":             []string{"question"},
+			"additionalProperties": false,
+		},
+	}
+	return agent.Tool{
+		Schema: schema,
+		Replay: agent.Safe,
+		Execute: func(context.Context, string, string) (string, error) {
+			return "", errors.New("requires durable scheduler")
+		},
+	}
+}
+
 type output struct {
 	mu   sync.Mutex
 	buf  bytes.Buffer
@@ -49,38 +75,96 @@ func (w *output) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// Shell requires Linux user namespaces. Never fall back to the host shell.
+// Shell runs commands inside an OS-native workspace sandbox (Seatbelt on macOS,
+// Bubblewrap on Linux) without network access unless bypass_sandbox is approved.
 func Shell() agent.Tool {
-	return agent.Tool{Schema: one("shell", "Run a command in an isolated Linux workspace without networking", "command"), Replay: agent.Never, Stream: func(ctx context.Context, root, raw string, send ai.Emit) (string, error) {
-		var a struct{ Command string }
-		if json.Unmarshal([]byte(raw), &a) != nil || a.Command == "" {
-			return "", errors.New("missing command")
-		}
-		exe, err := exec.LookPath("bwrap")
-		if err != nil {
-			return "", errors.New("bubblewrap required")
-		}
-		if root == "/" || !filepath.IsAbs(root) {
-			return "", errors.New("invalid shell workspace")
-		}
-		args := []string{"--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/home/user"}
-		for _, dir := range []string{"/usr", "/bin", "/lib", "/lib64", "/sbin"} {
-			if _, e := os.Stat(dir); e == nil {
-				args = append(args, "--ro-bind", dir, dir)
+	type shellArgs struct {
+		Command       string `json:"command"`
+		Workdir       string `json:"workdir"`
+		TimeoutSec    int    `json:"timeout_sec"`
+		BypassSandbox bool   `json:"bypass_sandbox"`
+	}
+	schema := ai.Schema{
+		Name:        "shell",
+		Description: "Run a command in a sandboxed workspace without networking (read-only inspection commands auto-run; mutating or bypass_sandbox commands require approval)",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"command":        map[string]any{"type": "string", "description": "Shell command to execute"},
+				"workdir":        map[string]any{"type": "string", "description": "Optional relative subdirectory within the workspace"},
+				"timeout_sec":    map[string]any{"type": "integer", "description": "Optional timeout in seconds (default 120, range 1..600)"},
+				"bypass_sandbox": map[string]any{"type": "boolean", "description": "Set true only when host/network access is required (always requires approval)"},
+			},
+			"required":             []string{"command"},
+			"additionalProperties": false,
+		},
+	}
+	return agent.Tool{
+		Schema:  schema,
+		Replay:  agent.Never,
+		Timeout: 10 * time.Minute,
+		Classify: func(raw string) agent.Policy {
+			var a shellArgs
+			if json.Unmarshal([]byte(raw), &a) != nil || !SandboxAvailable() {
+				return agent.Never
 			}
-		}
-		args = append(args, "--bind", root, "/work", "--chdir", "/work", "--", "/bin/sh", "-c", a.Command)
-		cmd := exec.CommandContext(ctx, exe, args...)
-		cmd.Env = []string{"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/user", "LANG=C.UTF-8", "TMPDIR=/tmp"}
-		cmd.WaitDelay = time.Second
-		w := &output{send: send}
-		cmd.Stdout = w
-		cmd.Stderr = w
-		if err = cmd.Run(); err != nil {
-			return "error: " + err.Error() + "\n" + w.buf.String(), nil
-		}
-		return w.buf.String(), nil
-	}}
+			if ClassifyShellCommand(a.Command, a.BypassSandbox) == ShellReadOnly {
+				return agent.Safe
+			}
+			return agent.Never
+		},
+		SandboxWrite: func(raw string) bool {
+			var a shellArgs
+			if json.Unmarshal([]byte(raw), &a) != nil || !SandboxAvailable() {
+				return false
+			}
+			return ClassifyShellCommand(a.Command, a.BypassSandbox) == ShellWorkspaceWrite
+		},
+		Stream: func(ctx context.Context, root, raw string, send ai.Emit) (string, error) {
+			var a shellArgs
+			if json.Unmarshal([]byte(raw), &a) != nil || strings.TrimSpace(a.Command) == "" {
+				return "", errors.New("missing command")
+			}
+			realRoot, realWorkdir, err := resolveShellWorkdir(root, a.Workdir)
+			if err != nil {
+				return "", err
+			}
+			timeout := 120 * time.Second
+			if a.TimeoutSec > 0 {
+				sec := min(max(a.TimeoutSec, 1), 600)
+				timeout = time.Duration(sec) * time.Second
+			}
+			runCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+
+			var cmd *exec.Cmd
+			cleanup := func() {}
+			if a.BypassSandbox {
+				cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", a.Command)
+				cmd.Dir = realWorkdir
+				tmpDir, terr := os.MkdirTemp("", "brus-cmd-*")
+				if terr != nil {
+					return "", terr
+				}
+				cleanup = func() { _ = os.RemoveAll(tmpDir) }
+				cmd.Env = safeShellEnv(tmpDir, tmpDir)
+			} else {
+				cmd, cleanup, err = buildSandboxedCmd(runCtx, realRoot, realWorkdir, a.Command)
+				if err != nil {
+					return "", err
+				}
+			}
+			defer cleanup()
+			cmd.WaitDelay = time.Second
+			w := &output{send: send}
+			cmd.Stdout = w
+			cmd.Stderr = w
+			if err = cmd.Run(); err != nil {
+				return "error: " + err.Error() + "\n" + w.buf.String(), nil
+			}
+			return w.buf.String(), nil
+		},
+	}
 }
 
 // MCP discovers tools from a trusted, operator-configured Streamable HTTP endpoint.

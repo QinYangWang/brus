@@ -38,7 +38,7 @@ func TestControlsBelongToComponents(t *testing.T) {
 				return true
 			}
 			switch pkg.Name + "." + sel.Sel.Name {
-			case "s.Radius", "style.Radius", "ui.Button", "ui.ButtonBase", "ui.PrimaryButton", "ui.TextInputBase", "ui.TextAreaBase", "ui.SelectBase", "ui.SegmentedBase", "ui.Popover", "ui.PopoverBase", "ui.DialogBase", "ui.SliderBase", "ui.Switch", "ui.SwitchBase", "ui.CheckboxBase", "ui.CheckboxStateBase", "ui.RadioBase", "ui.AccordionBase", "ui.TabsBase", "ui.ToastViewportBase", "ui.TooltipBase", "ui.Collapsible", "ui.CollapsibleBase", "ui.Icon", "ui.Text", "ui.Textf", "ui.List", "ui.ScrollView", "editor.View", "editor.DiffView", "markdown.View", "markdown.Stream":
+			case "s.Radius", "style.Radius", "ui.Button", "ui.ButtonBase", "ui.PrimaryButton", "ui.TextInputBase", "ui.TextAreaBase", "ui.SelectBase", "ui.SegmentedBase", "ui.Popover", "ui.PopoverBase", "ui.DialogBase", "ui.SliderBase", "ui.Switch", "ui.SwitchBase", "ui.CheckboxBase", "ui.CheckboxStateBase", "ui.RadioBase", "ui.AccordionBase", "ui.TabsBase", "ui.ToastViewportBase", "ui.TooltipBase", "ui.Collapsible", "ui.CollapsibleBase", "ui.Icon", "ui.Text", "ui.Textf", "ui.List", "ui.ScrollView", "editor.View", "editor.DiffView", "markdown.View", "markdown.Stream", "terminal.View":
 				t.Errorf("%s: move %s.%s into components or desktop/components", fs.Position(call.Pos()), pkg.Name, sel.Sel.Name)
 			}
 			return true

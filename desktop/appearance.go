@@ -9,7 +9,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	kitTheme "github.com/QinYangWang/brus/components/theme"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -25,9 +25,9 @@ type appearanceOptions struct {
 
 var (
 	themeIcons = []*ui.SVG{
-		phosphor.Monitor,
-		phosphor.Sun,
-		phosphor.Moon,
+		lucide.Monitor,
+		lucide.Sun,
+		lucide.Moon,
 	}
 	fontSizes = []string{"12px", "13px", "14px", "15px", "16px", "17px", "18px"}
 )

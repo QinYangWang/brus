@@ -8,8 +8,10 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/nav"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/overlay"
+	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -368,22 +370,17 @@ func (a *app) view() {
 	a.handleShortcuts()
 
 	layout.SidebarShell(sidebarWidth, showSidebar, func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-				brusLogoMark(20)
-				a.botAvatarButton(22, "Customize bot avatar")
-			})
-		})
+		brusLogoMark(22)
 		ui.Spacer()
 		ui.Dynamic(func() {
 			a.rev.Get()
 			if a.page == "" {
-				action.IconButton(phosphor.Search, a.tr("search"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Selected: a.openSig.Get() && canonicalDialog(a.dialog) == "search"}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
+				action.IconButton(lucide.Search, a.tr("search"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Selected: a.openSig.Get() && canonicalDialog(a.dialog) == "search"}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.show("search")
 				})
+				action.IconButton(lucide.Compose, a.tr("newChat"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Tooltip: a.tr("newChat")}).Style(style.Width(28), style.Height(28), style.Padding(0)).Disabled(a.busy).OnClick(a.newChat)
 			}
-			action.IconButton(phosphor.Side, a.tr("collapseSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
+			action.IconButton(lucide.Side, a.tr("collapseSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 				a.hidden = true
 				setSig(a.hiddenSig, true)
 				a.bump()
@@ -401,7 +398,7 @@ func (a *app) view() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(6, 8)).Children(func() {
 			ui.Dynamic(func() {
 				a.rev.Get()
-				layout.NavItem(layout.Item{Icon: phosphor.Gear, Label: a.tr("settings"), Selected: false}, func() {
+				layout.NavItem(layout.Item{Icon: lucide.Gear, Label: a.tr("settings"), Selected: false}, func() {
 					if a.page == "" {
 						a.settings("projects")
 					} else {
@@ -414,7 +411,7 @@ func (a *app) view() {
 		ui.Show(func() bool { return !showSidebar() }, func() {
 			ui.Dynamic(func() {
 				a.rev.Get()
-				action.IconButton(phosphor.Side, a.tr("expandSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
+				action.IconButton(lucide.Side, a.tr("expandSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.hidden = false
 					setSig(a.hiddenSig, false)
 					a.bump()
@@ -435,17 +432,17 @@ func (a *app) view() {
 		ui.Dynamic(func() {
 			a.rev.Get()
 			if a.page != "" {
-				action.IconButton(phosphor.Close, a.tr("closeSettings")).OnClick(func() { a.settings("") })
+				action.IconButton(lucide.Close, a.tr("closeSettings")).OnClick(func() { a.settings("") })
 				return
 			}
 			if !a.summaryOpen {
-				action.IconButton(phosphor.Summary, a.tr("summary"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
+				action.IconButton(lucide.Summary, a.tr("summary"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.toggleSummary()
 					a.bump()
 				})
 			}
 			if !a.summaryOpen && !a.sideOpen {
-				action.IconButton(phosphor.Details, a.tr("rightSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
+				action.IconButton(lucide.Details, a.tr("rightSidebar"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.toggleSide()
 					a.bump()
 				})
@@ -516,7 +513,9 @@ func (a *app) view() {
 	})
 	a.palette()
 	a.createProjectDialog()
+	a.removeProjectDialog()
 	a.renameSessionDialog()
+	a.squadDialog()
 	a.botAvatarDialog()
 }
 
@@ -552,42 +551,103 @@ func (a *app) conversationTitle() string {
 }
 
 func (a *app) sessionNav() {
-	ui.Dynamic(func() {
-		a.rev.Get()
-		layout.NavItem(layout.Item{Icon: circlePlusGlyph, Label: a.tr("newChat"), Hint: a.shortcutHint("new"), Disabled: a.busy}, a.newChat)
-	})
 	layout.ScrollArea().Children(func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
-			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-				layout.SectionHeader(a.tr("projects"), func() {
-					action.IconButton(phosphor.Plus, a.tr("createProject"), action.ButtonProps{
-						Variant: action.Transparent,
-						Size:    action.SizeIconSM,
-						Tooltip: a.tr("createProject"),
-					}).Disabled(a.busy).OnClick(a.openCreateProjectDialog)
+			a.initAvatar()
+			ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(2, 0, 8, 0)).Children(func() {
+				// Paw Squad section (compact avatar rows)
+				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+					dcomp.SidebarSectionHeader(a.tr("squad"), func() {
+						action.IconButton(lucide.Plus, a.tr("newSquadMember"), action.ButtonProps{
+							Variant: action.Transparent,
+							Size:    action.SizeIconSM,
+							Tooltip: a.tr("newSquadMember"),
+						}).Disabled(a.busy).OnClick(a.openNewSquadDialog)
+						action.IconButton(lucide.MoreHorizontal, a.tr("squadOptions"), action.ButtonProps{
+							Variant: action.Transparent,
+							Size:    action.SizeIconSM,
+							Tooltip: a.tr("squadOptions"),
+						}).Menu(func(m *ui.Menu) {
+							overlay.StyleMenu(m)
+							m.Item(a.tr("newSquadMember")).OnClick(a.openNewSquadDialog)
+							m.Item(a.tr("customizeAvatar")).OnClick(a.openAvatarPicker)
+						})
+					})
+					if len(a.squad) == 0 {
+						dcomp.SquadRow(dcomp.SquadRowProps{
+							Avatar:   a.avatar,
+							Title:    a.tr("newSquadMember"),
+							Subtitle: a.tr("newSquadMemberSub"),
+							Disabled: a.busy,
+							OnClick:  a.openNewSquadDialog,
+						}).Key("squad:new")
+					} else {
+						for _, member := range a.squad {
+							member := member
+							dcomp.SquadRow(dcomp.SquadRowProps{
+								Avatar:   member.Avatar,
+								Title:    member.Name,
+								Subtitle: a.squadMemberSubtitle(member),
+								Selected: a.activeSquadID == member.ID,
+								Disabled: a.busy,
+								OnClick:  func() { a.activateSquadMember(member) },
+								HoverTrailing: func() {
+									action.IconButton(lucide.MoreVertical, a.tr("moreActions")+" "+member.Name, action.ButtonProps{
+										Variant: action.Transparent,
+										Size:    action.SizeIconSM,
+										Tooltip: a.tr("moreActions"),
+									}).Menu(func(m *ui.Menu) { a.buildSquadMenu(m, member) })
+								},
+							}).Key("squad:" + member.ID)
+						}
+					}
 				})
-				groups := a.projectGroups()
-				if len(groups) == 0 {
-					display.Text(a.tr("noSessions")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(8, 10, 6))
-					return
-				}
-				for _, proj := range groups {
-					proj := proj
-					layout.NavItem(layout.Item{
-						Icon:  phosphor.Folder,
-						Label: proj,
-					}, func() {
-						a.toggleProject(proj)
-					}).Key("project:" + proj)
-					if a.collapsedProjects[proj] {
-						continue
+
+				// Projects section (grouped conversations)
+				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+					dcomp.ProjectsSectionHeader(a.tr("projects"), a.allProjectsCollapsed(), a.toggleCollapseAllProjects, func() {
+						action.IconButton(lucide.Sliders, a.tr("projectOptions"), action.ButtonProps{
+							Variant: action.Transparent,
+							Size:    action.SizeIconSM,
+							Tooltip: a.tr("projectOptions"),
+						}).Menu(a.buildProjectsHeaderMenu)
+						action.IconButton(lucide.Plus, a.tr("createProject"), action.ButtonProps{
+							Variant: action.Transparent,
+							Size:    action.SizeIconSM,
+							Tooltip: a.tr("createProject"),
+						}).Disabled(a.busy).OnClick(a.openCreateProjectDialog)
+					})
+					groups := a.projectGroups()
+					if len(groups) == 0 {
+						display.Text(a.tr("emptyProjTitle")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(8, 10, 6))
+						return
 					}
-					projectSessions := a.sessionsForProject(proj)
-					if len(projectSessions) == 0 {
-						continue
-					}
-					ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 24), style.Gap(2)).Children(func() {
+					for _, proj := range groups {
+						proj := proj
+						layout.ProjectRow(layout.ProjectRowProps{
+							Icon:     lucide.Folder,
+							Label:    proj,
+							Pinned:   a.isProjectPinned(proj),
+							Disabled: a.busy,
+							OnClick:  func() { a.toggleProject(proj) },
+							HoverTrailing: func() {
+								action.IconButton(lucide.MoreHorizontal, a.tr("moreActions")+" "+proj, action.ButtonProps{
+									Variant: action.Transparent,
+									Size:    action.SizeIconSM,
+									Tooltip: a.tr("moreActions"),
+								}).Menu(func(m *ui.Menu) { a.buildProjectMenu(m, proj) })
+								action.IconButton(lucide.Compose, a.tr("newChat")+" "+proj, action.ButtonProps{
+									Variant: action.Transparent,
+									Size:    action.SizeIconSM,
+									Tooltip: a.tr("newChat"),
+								}).Disabled(a.busy).OnClick(func() { a.choose(proj, false) })
+							},
+						}).Key("project:" + proj)
+						if a.collapsedProjects[proj] {
+							continue
+						}
+						projectSessions := a.sessionsForProject(proj)
 						for _, item := range projectSessions {
 							item := item
 							label := item.Title
@@ -596,6 +656,7 @@ func (a *app) sessionNav() {
 							}
 							layout.SessionRow(layout.SessionRowProps{
 								Label:    label,
+								Indent:   24,
 								DotColor: sessionAttentionColor(item.Status),
 								Selected: a.snap.Session.ID == item.ID,
 								Running:  item.Status == "running",
@@ -603,12 +664,12 @@ func (a *app) sessionNav() {
 								Disabled: a.busy,
 								OnClick:  func() { a.openSession(item.ID) },
 								HoverTrailing: func() {
-									action.IconButton(phosphor.Archive, a.tr("archive")+" "+label, action.ButtonProps{
+									action.IconButton(lucide.Archive, a.tr("archive")+" "+label, action.ButtonProps{
 										Variant: action.Transparent,
 										Size:    action.SizeIconSM,
 										Tooltip: a.tr("archive"),
 									}).OnClick(func() { a.archiveSession(item.ID) })
-									action.IconButton(phosphor.MoreVertical, a.tr("moreActions")+" "+label, action.ButtonProps{
+									action.IconButton(lucide.MoreVertical, a.tr("moreActions")+" "+label, action.ButtonProps{
 										Variant: action.Transparent,
 										Size:    action.SizeIconSM,
 										Tooltip: a.tr("moreActions"),
@@ -616,8 +677,8 @@ func (a *app) sessionNav() {
 								},
 							}).Key(item.ID)
 						}
-					})
-				}
+					}
+				})
 			})
 		})
 	})
@@ -633,8 +694,6 @@ func sessionAttentionColor(status string) style.Color {
 		return style.Color{}
 	}
 }
-
-var circlePlusGlyph = phosphor.CirclePlus
 
 func (a *app) filterProject(name string) {
 	if name != "" && !slices.Contains(a.info.Workspaces, name) {
@@ -668,9 +727,9 @@ func (a *app) empty(home bool) {
 	}
 	act := layout.Item{Label: a.tr("addProject"), Disabled: a.busy}
 	if home {
-		act.Icon = phosphor.Plus
+		act.Icon = lucide.Plus
 	}
-	layout.EmptyState(phosphor.Folder, size, title, sub, act, func() {
+	layout.EmptyState(lucide.Folder, size, title, sub, act, func() {
 		a.openCreateProjectDialog()
 	})
 }

@@ -9,7 +9,7 @@ import (
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -97,12 +97,11 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 }
 
 var (
-	pencilIcon      = phosphor.Pencil
-	copyIcon        = phosphor.Copy
-	traceHeaderIcon = phosphor.Terminal
-	checkIcon       = phosphor.Check
-	fileSearchIcon  = phosphor.FileSearch
-	globeIcon       = phosphor.Globe
+	pencilIcon     = lucide.Pencil
+	copyIcon       = lucide.Copy
+	checkIcon      = lucide.Check
+	fileSearchIcon = lucide.FileSearch
+	globeIcon      = lucide.Globe
 )
 
 func formatTurnTimeLocale(locale string, sec int64) string {
@@ -239,7 +238,7 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			row.icon = fileSearchIcon
 		case "list", "glob":
 			row.verb, row.detail = "List", strArg("path", "pattern")
-			row.icon = phosphor.Folder
+			row.icon = lucide.Folder
 		case "grep":
 			q, path := strArg("query"), strArg("path")
 			row.detail = q
@@ -248,7 +247,7 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			}
 			row.verb = translate(locale, "searched")
 			row.isSearch = true
-			row.icon = phosphor.Search
+			row.icon = lucide.Search
 		case "write":
 			p := strArg("path")
 			content := strArg("content")
@@ -267,14 +266,17 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			row.icon = checkIcon
 		case "shell", "bash":
 			row.verb, row.detail = "Run", strArg("command")
-			row.icon = phosphor.Terminal
+			row.icon = lucide.Terminal
+		case "ask_user":
+			row.verb, row.detail = translate(locale, "askVerb"), strArg("question")
+			row.icon = lucide.HelpCircle
 		default:
 			row.detail = strArg("query", "pattern", "path")
 			if strings.Contains(name, "search") {
 				row.verb = strings.ReplaceAll(translate(locale, "searchedFmt"), "%s", row.detail)
 				row.detail = ""
 				row.isSearch = true
-				row.icon = phosphor.Search
+				row.icon = lucide.Search
 			}
 			if strings.HasPrefix(name, "mcp_") {
 				row.icon = globeIcon
@@ -331,9 +333,7 @@ func (a *app) conversationTurns(scroll *ui.ScrollState, clearance *ui.Signal[flo
 				i := r.Index()
 				return turn.Created > 0 && i > 0 && i < len(turns) && !sameDay(turns[i-1].Created, turn.Created)
 			}, func() {
-				ui.Column().Style(style.Align(style.Center)).Children(func() {
-					display.TextMuted(formatDayLabelLocale(a.locale(), turn.Created))
-				})
+				dcomp.DayDivider(formatDayLabelLocale(a.locale(), turn.Created))
 			})
 			a.turnView(turn, idx, (active && turn.RunID == s.Run) || (turn.Status == "running" && turn.Partial != ""), ui.Untrack(func() bool { return r.Index() == len(turns)-1 }), c.Now())
 			ui.Show(isLast, a.conversationFooter)
@@ -346,13 +346,27 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 		locale := a.locale()
 		if turn.User != nil {
 			text := cleanUserPrompt(turn.User.Message.Content)
-			ui.Column().Style(style.Align(style.End), style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {
+			hovered := ui.NewSignal(false)
+			userCol := ui.Column().Style(style.Align(style.End), style.Width(style.Fill), style.MinWidth(0), style.Gap(3))
+			userCol.OnHover(func(in bool) { hovered.Set(in) })
+			userCol.Children(func() {
 				if text != "" {
 					dcomp.UserMessage(text, a.bodySize())
 				}
-				ui.Row().Style(style.Justify(style.End), style.AlignSelf(style.End), style.Gap(4), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(
+					style.Justify(style.End),
+					style.AlignSelf(style.End),
+					style.Gap(2),
+					style.Align(style.Center),
+					style.Dynamic(func() style.Attr {
+						if hovered.Get() {
+							return style.Opacity(1)
+						}
+						return style.Opacity(0.5)
+					}),
+				).Children(func() {
 					if tstr := formatTurnTimeLocale(locale, turn.Created); tstr != "" {
-						display.Text(tstr).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Margin(0, 2, 0, 0))
+						display.Text(tstr).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Margin(0, 3, 0, 0))
 					}
 					action.IconButton(pencilIcon, a.tr("editMsgKey")+strconv.Itoa(index), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("editToInput")}).OnClick(func() {
 						a.input = text
@@ -381,7 +395,7 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 		if a.Verbose && working && len(rows) == 0 && !open.Peek() {
 			delete(a.expanded, openKey)
 		}
-		dcomp.CollapsibleTrace(open, traceLabel, traceHeaderIcon, func() {
+		dcomp.CollapsibleTrace(open, traceLabel, nil, func() {
 			if len(rows) == 0 {
 				if working {
 					display.TextMuted(a.tr("generatingReply"))
@@ -417,8 +431,20 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 			dcomp.MarkdownStream(turn.Partial, !working, a.bodySize())
 		}
 		if turn.Answer != nil && turn.Answer.Message.Content != "" {
-			ui.Row().Style(style.Gap(4), style.Margin(-8, 0, 0, 0)).Children(func() {
-				action.IconButton(copyIcon, a.tr("copyReply")+":"+strconv.Itoa(index), action.ButtonProps{Size: action.SizeIconSM, Tooltip: a.tr("copyReply")}).OnClick(func() {
+			hovered := ui.NewSignal(false)
+			row := ui.Row().Style(
+				style.Gap(4),
+				style.Margin(-6, 0, 0, 0),
+				style.Dynamic(func() style.Attr {
+					if hovered.Get() {
+						return style.Opacity(1)
+					}
+					return style.Opacity(0.55)
+				}),
+			)
+			row.OnHover(func(in bool) { hovered.Set(in) })
+			row.Children(func() {
+				action.IconButton(copyIcon, a.tr("copyReply")+":"+strconv.Itoa(index), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("copyReply")}).OnClick(func() {
 					if err := mygo.Clipboard.Write(transfer.TextData(turn.Answer.Message.Content)); err != nil {
 						a.notice = a.tr("copyFailed") + err.Error()
 						a.bump()

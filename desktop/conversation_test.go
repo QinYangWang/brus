@@ -143,31 +143,27 @@ func TestConversationKeepsApprovalArgumentsAndDiff(t *testing.T) {
 	}
 }
 
-func TestRunInspectorShowsUsageTasksAndChildEntry(t *testing.T) {
+func TestSummaryShowsOverviewUsageAndParentEntry(t *testing.T) {
 	a := &app{
-		sessions: []durable.Session{{ID: "child", Title: "子任务", Status: "running"}},
+		summaryOpen: true,
 		snap: durable.Snapshot{
 			Session: durable.Session{
-				ID: "parent", Title: "Parent", Workspace: "demo", Model: "test-model",
+				ID: "parent", Title: "Parent", Workspace: "demo", Model: "openai/gpt-4.1",
 				Run: "run-1", Status: "completed", Parent: "root",
 			},
 			Sequence: 9,
 			Usage:    ai.Usage{Input: 100, Output: 20, CostUSD: 0.001},
 			Entries:  []durable.Entry{{Tokens: 42}},
-			Tasks: []durable.Task{{
-				ID: "task-1", Kind: "tool", State: "waiting", Policy: "verify",
-				Attempt: 2, Path: "file.go", Child: "child",
-			}},
+			Change:   &durable.Change{Path: "file.go", Original: "a\n", Proposed: "a\nb\n"},
+			Approval: "task-1",
 		},
 	}
-	v := ui.NewTester(a.runInspector, 300, 700)
+	a.init()
+	v := ui.NewTester(a.summaryPanel, 336, 700)
 	v.Frame()
 	for _, text := range []string{
-		"运行详情", "demo", "test-model", "run-1", "事件  9",
-		"合计 120 tokens", "本页 42 tokens", "输入 100 · 输出 20", "$0.00100",
-		"分叉会话", "返回父会话", "任务", "0/1 完成",
-		"工具", "等待审批", "权限 审批后写入", "尝试 2", "file.go",
-		"子会话  子任务 · 运行中", "打开子会话",
+		"摘要", "概览", "审查", "文件", "终端", "输出内容",
+		"demo", "gpt-4.1", "已完成", "120", "输入 100 · 输出 20", "$0.0010", "返回父会话",
 	} {
 		if !v.HasText(text) {
 			t.Fatal(text, v.Texts())

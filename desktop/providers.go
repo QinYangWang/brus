@@ -11,8 +11,8 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
-	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/components/theme"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
@@ -23,10 +23,10 @@ import (
 )
 
 var (
-	providerDotsIcon  = phosphor.MoreHorizontal
-	providerHelpIcon  = phosphor.HelpCircle
-	providerGlobeIcon = phosphor.Globe
-	providerCheckIcon = phosphor.Check
+	providerDotsIcon  = lucide.MoreHorizontal
+	providerHelpIcon  = lucide.HelpCircle
+	providerGlobeIcon = lucide.Globe
+	providerCheckIcon = lucide.Check
 )
 
 // Brus-owned provider presets for API keys (Magpie is only one of them).
@@ -362,7 +362,7 @@ func (a *app) renderProviderSettings() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(5, 6, 5, 14)).Children(func() {
 						layout.StatusDot(style.Palette.Success)
 						display.Text(func() string { a.rev.Get(); return a.prov.providerNotice }).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-						action.IconButton(phosphor.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
+						action.IconButton(lucide.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
 							a.prov.providerNotice = ""
 							a.bump()
 						})
@@ -380,7 +380,7 @@ func (a *app) renderProviderSettings() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(5, 6, 5, 14)).Children(func() {
 						layout.StatusDot(style.Palette.Danger)
 						display.Text(func() string { a.rev.Get(); return a.prov.providerError }).Selectable().Style(style.FontSize(12.5), style.TextColor(style.Palette.Danger), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-						action.IconButton(phosphor.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
+						action.IconButton(lucide.Close, a.tr("dismissClose"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).OnClick(func() {
 							a.prov.providerError = ""
 							a.bump()
 						})
@@ -507,7 +507,7 @@ func (a *app) renderProviderForm() {
 				}
 				dcomp.ProviderBadge(brandKey, 32, 18)
 				display.Text(title).Style(style.FontSize(15), style.FontWeight(style.Semibold), style.TextColor(style.Palette.Text), style.Grow(1))
-				action.IconButton(phosphor.Close, a.tr("closeForm"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
+				action.IconButton(lucide.Close, a.tr("closeForm"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
 					a.prov.mode = ""
 					a.prov.providerError = ""
 					a.bump()

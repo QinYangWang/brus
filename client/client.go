@@ -25,15 +25,21 @@ type Client interface {
 	Decide(context.Context, string, bool) error
 }
 
-// WorkspacesClient is an optional client extension for registering workspaces at runtime.
+// WorkspacesClient is an optional client extension for managing workspaces at runtime.
 type WorkspacesClient interface {
 	AddWorkspace(context.Context, string, string) (durable.Info, error)
+	RemoveWorkspace(context.Context, string) (durable.Info, error)
 }
 
 // SessionsClient is an optional client extension for renaming and deleting sessions.
 type SessionsClient interface {
 	RenameSession(context.Context, string, string) error
 	DeleteSession(context.Context, string) error
+}
+
+// QuestionsClient is an optional client extension for answering ask_user prompts.
+type QuestionsClient interface {
+	Answer(context.Context, string, string) error
 }
 
 // ProvidersClient is an optional client extension for Brus-owned provider
@@ -230,9 +236,16 @@ func (r Remote) AddWorkspace(c context.Context, name, root string) (v durable.In
 	e = r.do(c, "workspaces", map[string]string{"name": name, "root": root}, &v)
 	return
 }
+func (r Remote) RemoveWorkspace(c context.Context, name string) (v durable.Info, e error) {
+	e = r.do(c, "workspaces/remove", map[string]string{"name": name}, &v)
+	return
+}
 func (r Remote) RenameSession(c context.Context, id, title string) error {
 	return r.do(c, "sessions/"+id+"/title", map[string]string{"title": title}, nil)
 }
 func (r Remote) DeleteSession(c context.Context, id string) error {
 	return r.do(c, "sessions/"+id+"/delete", true, nil)
+}
+func (r Remote) Answer(c context.Context, id, answer string) error {
+	return r.do(c, "questions/"+id+"/answer", map[string]string{"answer": answer}, nil)
 }

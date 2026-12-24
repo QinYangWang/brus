@@ -8,7 +8,7 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	s "github.com/egoist/mygo/style"
@@ -87,7 +87,7 @@ func (a *app) devicePage() {
 		}
 		layout.SettingsGroup(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(14, 16)).Children(func() {
-				layout.IconTile(phosphor.Device, 40, 20)
+				layout.IconTile(lucide.Device, 40, 20)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 					display.Text(host).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -96,7 +96,7 @@ func (a *app) devicePage() {
 						display.Text(a.connectionLabel(a.connection)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 					})
 				})
-				action.Button(a.tr("refresh"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG, Icon: phosphor.Refresh}).Style(s.Background(theme.Colors.ComponentOnContainerStrong), theme.ShadowDefault).Disabled(a.busy).OnClick(func() { a.load(a.snap.Session.ID, "", nil) })
+				action.Button(a.tr("refresh"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG, Icon: lucide.Refresh}).Style(s.Background(theme.Colors.ComponentOnContainerStrong), theme.ShadowDefault).Disabled(a.busy).OnClick(func() { a.load(a.snap.Session.ID, "", nil) })
 			})
 			layout.SettingsDivider(false)
 
@@ -130,7 +130,7 @@ func (a *app) devicePage() {
 					})
 				})
 			}
-			chipBlock(a.tr("workspace"), a.info.Workspaces, phosphor.Folder, 12, showAllWorkspaces)
+			chipBlock(a.tr("workspace"), a.info.Workspaces, lucide.Folder, 12, showAllWorkspaces)
 			layout.SettingsDivider(false)
 			chipBlock(a.tr("model"), a.info.Models, nil, 4, showAllModels)
 
@@ -155,12 +155,12 @@ func (a *app) devicePage() {
 						s.Width(s.Fill), s.Height(56), s.Justify(s.Start), s.Align(s.Center), s.Padding(0, 14), s.Gap(10),
 					).Key("device-target:" + target.Name).Disabled(a.busy)
 					b.Children(func() {
-						layout.IconTile(phosphor.Device, 32, 16)
+						layout.IconTile(lucide.Device, 32, 16)
 						display.Text(a.hostName(target.Name)).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 						if active {
 							display.Badge(a.tr("current"), display.BadgeProps{Variant: display.BadgeDefault})
 						} else {
-							display.Icon(phosphor.CaretRight, 13).Style(s.TextColor(s.Palette.TextMuted))
+							display.Icon(lucide.ChevronRight, 13).Style(s.TextColor(s.Palette.TextMuted))
 						}
 					})
 					b.OnClick(func() { a.switchTarget(target) })
@@ -175,9 +175,9 @@ func (a *app) projectsPage() {
 	layout.SettingsIntro(a.tr("projectsDesc"))
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Margin(12, 0, 2, 0)).Children(func() {
 		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			field.SearchInput(a.projectFilterSig, a.tr("findProject"), field.InputProps{Placeholder: a.tr("findProject") + "…", Icon: phosphor.Search})
+			field.SearchInput(a.projectFilterSig, a.tr("findProject"), field.InputProps{Placeholder: a.tr("findProject") + "…", Icon: lucide.Search})
 		})
-		action.Button(a.tr("addProject"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG, Icon: phosphor.Plus}).Style(s.Height(34)).Disabled(func() bool { a.rev.Get(); return a.busy }).OnClick(a.openCreateProjectDialog)
+		action.Button(a.tr("addProject"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG, Icon: lucide.Plus}).Style(s.Height(34)).Disabled(func() bool { a.rev.Get(); return a.busy }).OnClick(a.openCreateProjectDialog)
 	})
 	ui.Dynamic(func() {
 		a.rev.Get()
@@ -202,10 +202,10 @@ func (a *app) projectsPage() {
 						message = a.tr("noWorkspacesHint")
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(28, 16)).Children(func() {
-						display.Icon(phosphor.Folder, 24).Style(s.TextColor(s.Palette.TextMuted))
+						display.Icon(lucide.Folder, 24).Style(s.TextColor(s.Palette.TextMuted))
 						display.Text(message).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 						if len(names) == 0 {
-							action.Button(a.tr("addProject"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG, Icon: phosphor.Plus}).OnClick(a.openCreateProjectDialog)
+							action.Button(a.tr("addProject"), action.ButtonProps{Variant: action.Primary, Size: action.SizeLG, Icon: lucide.Plus}).OnClick(a.openCreateProjectDialog)
 						}
 					})
 					return
@@ -223,26 +223,33 @@ func (a *app) projectsPage() {
 					}
 					wi := slices.Index(a.info.Workspaces, name)
 					current := wi >= 0 && wi == a.workspace
-					b := action.ButtonSlot(name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG}).Style(
-						s.Width(s.Fill), s.Height(58), s.Justify(s.Start), s.Align(s.Center), s.Padding(0, 14), s.Gap(12),
-					).Key("settings-project:" + name).Disabled(a.busy).Tooltip(name)
-					b.Children(func() {
-						layout.IconTile(phosphor.Folder, 34, 17)
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-							display.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.MaxLines(1), s.Ellipsis("…"))
-							countLabel := a.trf("projectChatCountFmt", chats)
-							if chats == 1 {
-								countLabel = a.tr("projectChatCountOne")
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 0), s.Gap(4)).Children(func() {
+						b := action.ButtonSlot(name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG}).Style(
+							s.Grow(1), s.MinWidth(0), s.Height(58), s.Justify(s.Start), s.Align(s.Center), s.Padding(0, 14), s.Gap(12),
+						).Key("settings-project:" + name).Disabled(a.busy).Tooltip(name)
+						b.Children(func() {
+							layout.IconTile(lucide.Folder, 34, 17)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+								display.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.MaxLines(1), s.Ellipsis("…"))
+								countLabel := a.trf("projectChatCountFmt", chats)
+								if chats == 1 {
+									countLabel = a.tr("projectChatCountOne")
+								}
+								display.Text(countLabel).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							})
+							if current {
+								display.Badge(a.tr("current"), display.BadgeProps{Variant: display.BadgeDefault})
+							} else {
+								display.Icon(lucide.ChevronRight, 14).Style(s.TextColor(s.Palette.TextMuted))
 							}
-							display.Text(countLabel).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						})
-						if current {
-							display.Badge(a.tr("current"), display.BadgeProps{Variant: display.BadgeDefault})
-						} else {
-							display.Icon(phosphor.CaretRight, 14).Style(s.TextColor(s.Palette.TextMuted))
-						}
+						b.OnClick(func() { a.choose(name, false) })
+						action.IconButton(lucide.Trash, a.tr("removeProject")+" "+name, action.ButtonProps{
+							Variant: action.Transparent,
+							Size:    action.SizeIconSM,
+							Tooltip: a.tr("removeProject"),
+						}).Disabled(a.c == nil || a.busy).OnClick(func() { a.openRemoveProjectDialog(name) })
 					})
-					b.OnClick(func() { a.choose(name, false) })
 				}
 			})
 		})

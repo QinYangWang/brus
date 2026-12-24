@@ -1,7 +1,7 @@
 package nav
 
 import (
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -132,16 +132,21 @@ func TabTitle(title func() string, icon *ui.SVG) {
 	})
 }
 
-// WorkspaceTab renders a closable right-sidebar workspace tab.
-func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTab func()) {
+// WorkspaceTab renders a closable right-sidebar workspace tab with an optional leading icon.
+func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTab func(), icon ...*ui.SVG) {
 	bg := s.Transparent
 	if active {
 		bg = theme.Colors.Component
 	}
+	hasIcon := len(icon) > 0 && icon[0] != nil
+	padLeft := float32(10)
+	if hasIcon {
+		padLeft = 8
+	}
 	pill := ui.Row().Style(
 		s.Height(28),
 		s.MaxWidth(230),
-		s.Padding(0, 4, 0, 10),
+		s.Padding(0, 4, 0, padLeft),
 		s.Gap(4),
 		s.Align(s.Center),
 		s.Radius(theme.RadiusLG),
@@ -153,10 +158,19 @@ func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTa
 			s.MinWidth(0),
 			s.Shrink(1),
 			s.Justify(s.Start),
+			s.Align(s.Center),
 			s.Padding(0),
+			s.Gap(6),
 			s.Background(s.Transparent),
 		)
 		tb.Children(func() {
+			if hasIcon {
+				icColor := s.Palette.TextMuted
+				if active {
+					icColor = s.Palette.Text
+				}
+				ui.Icon(icon[0]).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(icColor))
+			}
 			ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 		})
 		tb.OnClick(selectTab)
@@ -171,7 +185,7 @@ func WorkspaceTab(label, closeLabel, tip string, active bool, selectTab, closeTa
 			s.Hover(s.Background(theme.Colors.ComponentHover)),
 		).Tooltip(tip)
 		cb.Children(func() {
-			ui.Icon(phosphor.Close).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+			ui.Icon(lucide.Close).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 		})
 		cb.OnClick(closeTab)
 	})

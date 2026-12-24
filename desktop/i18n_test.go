@@ -69,7 +69,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 	a.syncState()
 	v.SetLocale("en")
 	v.Frame()
-	for _, want := range []string{"Send", "Approve once", "Reject", "Summary", "Changes"} {
+	for _, want := range []string{"Send", "Approve once", "Reject", "Summary", "Overview", "Review"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected English conversation text %q in %v", want, v.Texts())
 		}

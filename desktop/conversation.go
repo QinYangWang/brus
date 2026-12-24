@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
+	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
@@ -102,7 +104,16 @@ func (a *app) conversationFooter() {
 	})
 	ui.Show(func() bool {
 		a.rev.Get()
-		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "changes")
+		return a.snap.Question != nil
+	}, func() {
+		ui.Dynamic(func() {
+			a.rev.Get()
+			a.conversationQuestion(a.snap.Session)
+		})
+	})
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "files" && a.sideShowingChange())
 	}, func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
@@ -201,9 +212,8 @@ func (a *app) conversationEmpty() {
 	ui.Dynamic(func() {
 		a.rev.Get()
 		ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(4)).Children(func() {
-			a.welcomeHero()
-			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(22), style.FixedLineHeight(28), style.LetterSpacing(-0.3), style.Margin(0, 0, 12, 8))
-			icons := []*ui.SVG{phosphor.Code, phosphor.Search, phosphor.CheckCircle}
+			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(22), style.FixedLineHeight(28), style.LetterSpacing(-0.4), style.Margin(0, 0, 12, 8))
+			icons := []*ui.SVG{lucide.Code, lucide.Search, lucide.CheckCircle}
 			for i, key := range []string{"sug1", "sug2", "sug3"} {
 				key := key
 				suggestion := a.tr(key)
@@ -263,6 +273,9 @@ func (a *app) conversationApproval(s durable.Session) {
 				display.Text(a.tr("statusUnknown")).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 			}
 		})
+		if a.snap.ApprovalReason != "" {
+			display.Text(a.snap.ApprovalReason).Selectable().Style(style.FontSize(12.5), style.TextColor(style.Palette.Text))
+		}
 		if a.snap.Arguments != "" {
 			layout.ScrollAreaMax(120).Children(func() {
 				display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
@@ -279,87 +292,96 @@ func (a *app) conversationApproval(s durable.Session) {
 	})
 }
 
-func (a *app) runInspector() {
-	a.init()
-	ui.Dynamic(func() {
-		a.rev.Get()
-		s := a.snap.Session
-		pageTokens := 0
-		for _, entry := range a.snap.Entries {
-			pageTokens += entry.Tokens
-		}
-		totalTokens := a.snap.Usage.Input + a.snap.Usage.Output
+func (a *app) submitQuestionAnswer(sessionID, taskID, answer string) {
+	answer = strings.TrimSpace(answer)
+	if answer == "" || taskID == "" || a.c == nil || a.busy {
+		return
+	}
+	qc, ok := a.c.(client.QuestionsClient)
+	if !ok {
+		return
+	}
+	a.questionInput = ""
+	a.questionSelected = nil
+	a.questionTaskID = ""
+	setSig(a.questionInputSig, "")
+	a.load(sessionID, "", func(ctx context.Context) error {
+		return qc.Answer(ctx, taskID, answer)
+	})
+}
 
-		layout.Panel().Style(style.Width(236), style.Height(style.Percent(100)), style.Padding(16), style.Gap(12)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				display.Text(a.tr("runDetails")).Style(style.FontWeight(style.Bold), style.Grow(1))
-				a.conversationStatusPill(s.Status)
-			})
-			if a.busy && a.connection != "" {
-				display.Text(a.connectionLabel(a.connection)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+func (a *app) conversationQuestion(s durable.Session) {
+	q := a.snap.Question
+	if q == nil || q.TaskID == "" {
+		return
+	}
+	if a.questionTaskID != q.TaskID {
+		a.questionTaskID = q.TaskID
+		a.questionSelected = map[string]bool{}
+		a.questionInput = ""
+		setSig(a.questionInputSig, "")
+	}
+	composeMulti := func(custom string) string {
+		var parts []string
+		for _, opt := range q.Options {
+			if a.questionSelected[opt] {
+				parts = append(parts, opt)
 			}
-			if s.Status == "failed" {
-				layout.Card(layout.CardProps{Surface: layout.CardDanger}).Style(style.Padding(8), style.Gap(3)).Children(func() {
-					display.Text(a.tr("runFailed")).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Danger))
-					if a.notice != "" {
-						layout.ScrollAreaMax(76).Children(func() { display.Text(a.notice).Selectable().Style(style.TextColor(style.Palette.TextMuted)) })
+		}
+		custom = strings.TrimSpace(custom)
+		if custom != "" {
+			parts = append(parts, custom)
+		}
+		return strings.Join(parts, ", ")
+	}
+	layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(12, 14), style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			display.Icon(lucide.HelpCircle, 15).Style(style.TextColor(style.Palette.Accent))
+			display.Text(a.tr("questionTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(13), style.TextColor(style.Palette.Text))
+		})
+		display.Text(q.Question).Selectable().Style(style.FontSize(13), style.TextColor(style.Palette.Text))
+		if len(q.Options) > 0 {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
+				for _, opt := range q.Options {
+					opt := opt
+					variant := action.Secondary
+					if q.MultiSelect && a.questionSelected[opt] {
+						variant = action.Primary
 					}
-				})
-			}
-			ui.Column().Style(style.Gap(3)).Children(func() {
-				a.inspectorField(a.tr("workspace"), s.Workspace)
-				a.inspectorField(a.tr("model"), s.Model)
-				a.inspectorField(a.tr("status"), a.statusName(s.Status))
-				a.inspectorField(a.tr("run"), s.Run)
-				display.Textf(a.tr("eventsFmt"), a.snap.Sequence).Selectable().Style(style.FontSize(12))
-			})
-			if s.Parent != "" {
-				parent := a.sessionByID(s.Parent)
-				if parent.Title != "" {
-					display.Text(a.tr("parentSession")+parent.Title).Selectable().Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
-				}
-				action.Button(a.tr("backToParent"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(style.Fill), style.Justify(style.Start)).Disabled(a.busy).OnClick(func() {
-					a.clearDraft()
-					a.load(s.Parent, "", nil)
-				})
-			}
-			ui.Column().Style(style.Gap(3)).Children(func() {
-				display.Text(a.tr("usage")).Style(style.FontWeight(style.Bold))
-				display.Textf(a.tr("totalTokensFmt"), totalTokens).Selectable()
-				display.Textf(a.tr("pageTokensFmt"), pageTokens).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-				display.Textf(a.tr("inOutTokensFmt"), a.snap.Usage.Input, a.snap.Usage.Output).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-				if a.snap.Usage.CostUSD > 0 {
-					display.Textf("$%.5f", a.snap.Usage.CostUSD).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-				}
-			})
-			action.Button(a.tr("forkSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Style(style.Width(style.Fill), style.Justify(style.Start)).Disabled(a.busy || s.ID == "").OnClick(func() {
-				a.load(s.ID, "", func(ctx context.Context) error {
-					_, err := a.c.Fork(ctx, s.ID, "Fork · "+s.Title)
-					return err
-				})
-			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				display.Text(a.tr("tasks")).Style(style.FontWeight(style.Bold))
-				if len(a.snap.Tasks) > 0 {
-					done := 0
-					for _, task := range a.snap.Tasks {
-						if task.State == "done" {
-							done++
+					action.Button(opt, action.ButtonProps{Variant: variant, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
+						if !q.MultiSelect {
+							a.submitQuestionAnswer(s.ID, q.TaskID, opt)
+							return
 						}
-					}
-					display.Textf(a.tr("doneCountFmt"), done, len(a.snap.Tasks)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+						if a.questionSelected == nil {
+							a.questionSelected = map[string]bool{}
+						}
+						a.questionSelected[opt] = !a.questionSelected[opt]
+						a.bump()
+					})
 				}
 			})
-			layout.ScrollArea().Children(func() {
-				ui.Column().Style(style.Gap(8)).Children(func() {
-					if len(a.snap.Tasks) == 0 {
-						display.TextMuted(a.tr("noTasks"))
-						return
-					}
-					for i, task := range a.snap.Tasks {
-						a.inspectorTask(task, i)
-					}
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				field.Input(a.questionInputSig, a.tr("questionCustomPh"), field.InputProps{
+					Placeholder: a.tr("questionCustomPh"),
+					Size:        field.InputMD,
 				})
+			})
+			action.Button(a.tr("questionSubmit"), action.ButtonProps{Variant: action.Primary, Size: action.SizeMD}).Disabled(func() bool {
+				a.rev.Get()
+				custom := ""
+				if a.questionInputSig != nil {
+					custom = a.questionInputSig.Get()
+				}
+				return a.busy || composeMulti(custom) == ""
+			}).OnClick(func() {
+				custom := a.questionInput
+				if a.questionInputSig != nil {
+					custom = a.questionInputSig.Peek()
+				}
+				a.submitQuestionAnswer(s.ID, q.TaskID, composeMulti(custom))
 			})
 		})
 	})
@@ -370,48 +392,6 @@ func (a *app) inspectorField(label, value string) {
 		return
 	}
 	display.Textf("%s  %s", label, value).Selectable().Style(style.FontSize(12), style.MaxLines(2), style.Ellipsis("…"))
-}
-
-func (a *app) inspectorTask(task durable.Task, index int) {
-	layout.Card().Style(style.Padding(9), style.Gap(5)).Children(func() {
-		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			display.Text(a.taskKindName(task.Kind)).Style(style.FontWeight(style.Bold), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-			display.Text(a.taskStateName(task.State)).Style(style.FontSize(11), style.TextColor(taskStateColor(task.State)))
-		})
-		meta := ""
-		if task.Policy != "" {
-			meta = a.tr("permissionPrefix") + a.policyName(task.Policy)
-		}
-		if task.Attempt > 0 {
-			if meta != "" {
-				meta += " · "
-			}
-			meta += a.tr("attemptPrefix") + strconv.Itoa(task.Attempt)
-		}
-		if meta != "" {
-			display.Text(meta).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
-		}
-		if task.Path != "" {
-			display.Text(task.Path).Selectable().Style(style.FontSize(12), style.MaxLines(3), style.Ellipsis("…"))
-		}
-		if task.Child == "" {
-			return
-		}
-		child := a.sessionByID(task.Child)
-		summary := task.Child
-		if child.Title != "" {
-			summary = child.Title
-		}
-		if child.Status != "" {
-			summary += " · " + a.statusName(child.Status)
-		}
-		display.Text(a.tr("childPrefix")+summary).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.Ellipsis("…"))
-		key := "open-child:" + strconv.Itoa(index) + ":" + task.ID
-		action.Button(a.tr("openChild"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(style.Fill), style.Justify(style.Start)).Key(key).Disabled(a.busy).OnClick(func() {
-			a.clearDraft()
-			a.load(task.Child, "", nil)
-		})
-	})
 }
 
 func (a *app) sessionByID(id string) durable.Session {

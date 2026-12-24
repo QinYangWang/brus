@@ -8,12 +8,12 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-var trashIcon = phosphor.Trash
+var trashIcon = lucide.Trash
 
 type shortcutAction struct {
 	id, label, initial string
@@ -214,12 +214,12 @@ func (a *app) shortcutPage() {
 							}
 						})
 						if a.recording == act.id {
-							action.IconButton(phosphor.Close, a.tr("cancelRecord")).OnClick(func() {
+							action.IconButton(lucide.Close, a.tr("cancelRecord")).OnClick(func() {
 								a.recording, a.shortcutError = "", ""
 								a.bump()
 							})
 						} else {
-							action.IconButton(phosphor.Plus, a.tr("addShortcutPrefix")+label+a.tr("addShortcutSuffix")).OnClick(func() {
+							action.IconButton(lucide.Plus, a.tr("addShortcutPrefix")+label+a.tr("addShortcutSuffix")).OnClick(func() {
 								a.recording, a.shortcutError = act.id, ""
 								a.bump()
 							})

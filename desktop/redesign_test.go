@@ -15,6 +15,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/overlay"
 	"github.com/QinYangWang/brus/components/theme"
+	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -38,6 +39,8 @@ func seedRedesignShell(a *app) {
 		{ID: "s2", Workspace: "brus", Title: "Add session fork shortcut", Status: "completed", Model: a.info.Models[0]},
 		{ID: "s3", Workspace: "brus", Title: "SSE reconnect test", Status: "running", Model: a.info.Models[0]},
 		{ID: "s4", Workspace: "magpie", Title: "Stream idle timeout handling", Status: "waiting", Model: a.info.Models[0]},
+		{ID: "sub1", Parent: "s1", Workspace: "brus", Title: "Retry policy audit", Status: "completed", Model: a.info.Models[0]},
+		{ID: "sub2", Parent: "s1", Workspace: "brus", Title: "Backoff unit tests", Status: "running", Model: a.info.Models[0]},
 	}
 }
 
@@ -53,6 +56,10 @@ func seedRedesignReview(a *app) {
 		Arguments: `{"path":"client/client.go","old":"time.Sleep(time.Second)"}`,
 		Change:    &durable.Change{Path: "client/client.go", Task: "task-2", Original: orig, Proposed: prop},
 		Usage:     ai.Usage{Input: 18420, Output: 2130},
+		Tasks: []durable.Task{
+			{ID: "t1", Kind: "tool", State: "done", Path: "client/client.go"},
+			{ID: "t2", Kind: "tool", State: "waiting", Path: "client/retry_test.go"},
+		},
 		Entries: []durable.Entry{
 			{ID: 1, RunID: "r1", Status: "completed", Created: now - 900, Finished: now - 878, Message: ai.Message{Role: "user", Content: "Find where HTTP retries happen in our client and explain why 502s are retried immediately."}},
 			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "r1c1", Function: ai.Function{Name: "grep", Arguments: `{"query":"retry","path":"client"}`}}}}},
@@ -133,6 +140,9 @@ func TestNewTaskScreenRedesign(t *testing.T) {
 
 	if !v.HasText("What would you like to do?") || !v.HasText("Map project structure and entrypoints") {
 		t.Fatal("new-task hero or starters missing", v.Texts())
+	}
+	if v.HasText("Customize avatar") {
+		t.Fatal("welcome hero customize pill should be removed above What would you like to do?")
 	}
 	send, ok := accessButton(v.AccessAll(), "Send")
 	if !ok || !send.Disabled {
@@ -223,7 +233,7 @@ func TestWorkingReviewScreenRedesign(t *testing.T) {
 	}
 
 	saveDesktopPreview(t, "screen-2-changes-review", func() *ui.Tester {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}, panel: 0}
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "files", sideTabs: []string{"files"}, panel: 0}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		pv := newDesktopTester(b, false)
@@ -231,10 +241,36 @@ func TestWorkingReviewScreenRedesign(t *testing.T) {
 		return pv
 	})
 	saveDesktopPreview(t, "screen-2-changes-review-dark", func() *ui.Tester {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "变更", sideTabs: []string{"变更"}, panel: 0}
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "files", sideTabs: []string{"files"}, panel: 0}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		pv := newDesktopTester(b, true)
+		pv.SetScale(2)
+		return pv
+	})
+	saveDesktopPreview(t, "screen-3-summary", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true, summaryOpen: true}
+		seedRedesignShell(b)
+		seedRedesignReview(b)
+		pv := newDesktopTester(b, false)
+		pv.SetScale(2)
+		return pv
+	})
+	saveDesktopPreview(t, "screen-3-summary-dark", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true, summaryOpen: true}
+		seedRedesignShell(b)
+		seedRedesignReview(b)
+		pv := newDesktopTester(b, true)
+		pv.SetScale(2)
+		return pv
+	})
+	saveDesktopPreview(t, "screen-4-terminal", func() *ui.Tester {
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "terminal", sideTabs: []string{"files", "terminal"}, newTerminal: func(dir string) (*dcomp.TerminalSession, error) {
+			return dcomp.NewMockTerminalSession("zsh — brus", dir, "Ghostty terminal ready (mocked in headless test).", nil), nil
+		}}
+		seedRedesignShell(b)
+		seedRedesignReview(b)
+		pv := newDesktopTester(b, false)
 		pv.SetScale(2)
 		return pv
 	})
@@ -272,6 +308,28 @@ func TestRedesignNoUnboundSignalWarnings(t *testing.T) {
 		a.syncState()
 		v.Frame()
 	}
+	a.page = "appearance"
+	a.syncState()
+	v.Frame()
+	a.page = ""
+	a.summaryOpen = true
+	a.syncState()
+	v.Frame()
+	a.summaryOpen = false
+	a.sideOpen = true
+	a.newTerminal = func(dir string) (*dcomp.TerminalSession, error) {
+		return dcomp.NewMockTerminalSession("zsh", dir, "", nil), nil
+	}
+	a.setSideTab("terminal")
+	a.syncState()
+	v.Frame()
+	a.squadDialogOpen = true
+	a.squadPickerOpen = true
+	a.syncState()
+	v.Frame()
+	a.avatarOpen = true
+	a.syncState()
+	v.Frame()
 	if out := buf.String(); strings.Contains(out, "reads a signal outside any binding") {
 		t.Fatalf("unbound signal reads logged:\n%s", out)
 	}
@@ -322,9 +380,13 @@ func TestSideTabsDeduplicateCanonicalIDs(t *testing.T) {
 	a := &app{}
 	a.setSideTab("变更")
 	a.setSideTab("changes")
+	a.setSideTab("文件")
+	a.setSideTab("files")
 	a.setSideTab("新标签页")
 	a.setSideTab("new")
-	if len(a.sideTabs) != 2 {
+	a.setSideTab("终端")
+	a.setSideTab("terminal")
+	if len(a.sideTabs) != 3 {
 		t.Fatalf("canonical duplicate tabs created: %v", a.sideTabs)
 	}
 }
@@ -367,6 +429,50 @@ func TestSummaryExpandKeepsHeaderButtonAndTitleSize(t *testing.T) {
 	after, ok := v.Find("Summary")
 	if !ok || after.W != before.W || after.H != before.H {
 		t.Fatalf("topbar Summary button after collapse = %+v, want %+v", after, before)
+	}
+}
+
+func TestMenuHoverBackgroundIsTranslucentGray(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v := ui.NewTester(func() {
+			theme.Apply(theme.Light)
+			if dark {
+				theme.Apply(theme.Dark)
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(40)).Children(func() {
+				action.Button("悬停菜单测试", action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Menu(func(m *ui.Menu) {
+					overlay.StyleMenu(m)
+					m.Item("置顶项目").OnClick(func() {})
+					m.Item("本地项目设置").OnClick(func() {})
+				})
+			})
+		}, 480, 360)
+		v.SetLocale("zh-Hans")
+		for range 3 {
+			v.Frame()
+		}
+		if err := v.Click("悬停菜单测试"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		if err := v.Hover("本地项目设置"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		r, ok := v.Find("本地项目设置")
+		if !ok {
+			t.Fatal("menu item missing")
+		}
+		// Sample inside the right side of the hovered menu row away from text glyphs.
+		px := int(r.X + r.W - 8)
+		py := int(r.Y + r.H/2)
+		bg := v.Image().RGBAAt(px, py)
+		if !dark && (bg.R <= 210 || bg.R >= 252) {
+			t.Fatalf("light menu hover should be translucent gray, got %+v at (%d,%d)", bg, px, py)
+		}
+		if dark && (bg.R <= 25 || bg.R >= 85) {
+			t.Fatalf("dark menu hover should be translucent gray, got %+v at (%d,%d)", bg, px, py)
+		}
 	}
 }
 

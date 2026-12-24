@@ -37,22 +37,25 @@ func TestNative(t *testing.T) {
 }
 
 func TestReview(t *testing.T) {
-	a := &app{host: "Test", sideOpen: true, sideTab: "变更", diff: &editor.DiffState{Old: editor.NewBuffer("before"), New: editor.NewBuffer("after"), Layout: editor.DiffUnified}}
+	a := &app{host: "Test", sideOpen: true, sideTab: "files", diff: &editor.DiffState{Old: editor.NewBuffer("before"), New: editor.NewBuffer("after"), Layout: editor.DiffUnified}}
 	a.code = &editor.State{Buffer: a.diff.New, ReadOnly: true}
 	a.snap = durable.Snapshot{Session: durable.Session{ID: "id", Title: "Edit", Status: "waiting"}, Change: &durable.Change{Path: "file.go", Task: "task"}, Approval: "task", Tasks: []durable.Task{{Kind: "tool", State: "waiting"}}}
 	v := ui.NewTester(a.view, 1150, 780)
 	v.Frame()
-	for _, label := range []string{"仅批准一次", "file.go", "差异", "提案"} {
+	for _, label := range []string{"仅批准一次", "拒绝", "file.go", "差异", "提案", "文件与变更"} {
 		if !v.HasText(label) {
 			t.Fatal(label, v.Texts())
 		}
 	}
-	a.sideTab = "运行详情"
+	if v.HasText("运行详情") {
+		t.Fatal("run details should be removed from right sidebar", v.Texts())
+	}
+	a.sideShowFileList = true
 	a.theme = 2
 	a.syncState()
 	v.Frame()
-	if !v.HasText("任务") || !v.HasText("拒绝") {
-		t.Fatal(v.Texts())
+	if !v.HasText("file.go") || !v.HasText("仅批准一次") {
+		t.Fatal("expected inline approval when viewing file list instead of diff", v.Texts())
 	}
 }
 
@@ -125,8 +128,11 @@ func TestNativeWindowWithHistory(t *testing.T) {
 	if !v.HasText("历史对话") || !v.HasText("添加项目以开始使用") {
 		t.Fatal(v.Texts())
 	}
-	if rect, ok := v.Find("新建对话"); !ok || rect.Y < 48 || rect.Y > 62 {
-		t.Fatalf("sidebar offset: %+v", rect)
+	if rect, ok := v.Find("新建对话"); !ok || rect.Y > 40 {
+		t.Fatalf("new chat button should sit in top bar: %+v", rect)
+	}
+	if rect, ok := v.Find("汪汪队"); !ok || rect.Y < 40 {
+		t.Fatalf("sidebar squad section offset: %+v", rect)
 	}
 	a.snap.Session = a.sessions[0]
 	a.snap.Entries = []durable.Entry{{Message: ai.Message{Role: "assistant", Content: "## 内容\n\n代码示例"}}}

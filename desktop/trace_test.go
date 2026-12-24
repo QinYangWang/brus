@@ -120,8 +120,8 @@ func TestConversationDragToEndWithFloatingPrompt(t *testing.T) {
 		if !ok || !copyOK || !inputOK || action.Y+action.H > input.Y-16 {
 			t.Fatalf("last reply obscured: %v %v %v", reply, action, input)
 		}
-		// The text editor is inset by the card's 10 DIP padding and 1 DIP border.
-		if reply.X != input.X-11 || reply.W != input.W+22 {
+		// The text editor is inset by the card's 14 DIP horizontal padding and 1 DIP border.
+		if reply.X != input.X-15 || reply.W != input.W+30 {
 			t.Fatalf("mismatched columns: %v %v", reply, input)
 		}
 		return input

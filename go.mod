@@ -3,11 +3,15 @@ module github.com/QinYangWang/brus
 go 1.27.5
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.7
+	github.com/charlievieth/fastwalk v1.0.14
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.15
 	github.com/modelcontextprotocol/go-sdk v1.4.0
+	github.com/sabhiram/go-gitignore v0.0.0-20210923224102-525f6e181f06
 	golang.org/x/image v0.46.0
 	modernc.org/sqlite v1.39.1
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (

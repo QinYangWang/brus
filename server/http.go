@@ -60,6 +60,20 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(wc.AddWorkspace(r.Context(), in.Name, in.Root))
 		}
 	})
+	mux.HandleFunc("POST /v1/workspaces/remove", func(w W, r R) {
+		var in struct{ Name string }
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return
+		}
+		if !isWC {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(wc.RemoveWorkspace(r.Context(), in.Name))
+		}
+	})
 	mux.HandleFunc("GET /v1/sessions", func(w W, r R) { reply(w)(c.List(r.Context())) })
 	mux.HandleFunc("POST /v1/sessions", func(w W, r R) {
 		var v durable.Session
@@ -111,6 +125,17 @@ func Handler(c client.Client, token, observer string) http.Handler {
 		var a bool
 		if read(w, r, &a) {
 			reply(w)(true, c.Decide(r.Context(), r.PathValue("id"), a))
+		}
+	})
+	qc, isQC := c.(client.QuestionsClient)
+	mux.HandleFunc("POST /v1/questions/{id}/answer", func(w W, r R) {
+		var in struct{ Answer string }
+		if !isQC {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(true, qc.Answer(r.Context(), r.PathValue("id"), in.Answer))
 		}
 	})
 	// Provider configuration requires an owner token (never observer or scoped grants).

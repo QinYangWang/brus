@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -12,7 +14,12 @@ import (
 
 type mockWorkspacesClient struct {
 	client.Client
-	info durable.Info
+	info     durable.Info
+	sessions []durable.Session
+}
+
+func (m *mockWorkspacesClient) List(_ context.Context) ([]durable.Session, error) {
+	return slices.Clone(m.sessions), nil
 }
 
 func (m *mockWorkspacesClient) AddWorkspace(_ context.Context, name, root string) (durable.Info, error) {
@@ -20,6 +27,12 @@ func (m *mockWorkspacesClient) AddWorkspace(_ context.Context, name, root string
 		m.info.Workspaces = append(m.info.Workspaces, name)
 	}
 	_ = root
+	return m.info, nil
+}
+
+func (m *mockWorkspacesClient) RemoveWorkspace(_ context.Context, name string) (durable.Info, error) {
+	m.info.Workspaces = slices.DeleteFunc(m.info.Workspaces, func(w string) bool { return w == name })
+	m.sessions = slices.DeleteFunc(m.sessions, func(s durable.Session) bool { return s.Workspace == name })
 	return m.info, nil
 }
 
@@ -112,14 +125,84 @@ func TestSessionSidebarFiltersByProject(t *testing.T) {
 		t.Fatalf("archived session should be hidden: %v", v.Texts())
 	}
 
-	// Hovering Projects header reveals Create project button and opens the dialog.
-	if _, ok := v.Find("创建项目"); ok {
-		t.Fatal("create project button should be hidden before hover")
-	}
-	if err := v.Hover("项目"); err != nil {
+	// Project row hover shows menu + new chat button with NO hover background color.
+	sidebarBg := v.Image().RGBAAt(12, 700)
+	if err := v.Hover("demo"); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()
+	if _, ok := v.Find("更多操作 demo"); !ok {
+		t.Fatalf("hovering project row should show menu button: %v", v.Texts())
+	}
+	if _, ok := v.Find("新建对话 demo"); !ok {
+		t.Fatalf("hovering project row should show new chat button: %v", v.Texts())
+	}
+	if demoRect, ok := v.Find("demo"); ok {
+		if gotBg := v.Image().RGBAAt(int(demoRect.X+demoRect.W-6), int(demoRect.Y+demoRect.H/2)); gotBg != sidebarBg {
+			t.Fatalf("project row hover should have transparent bg: sidebar=%+v hover=%+v", sidebarBg, gotBg)
+		}
+	}
+	// Projects header shows sort/filter/collapse menu.
+	click("项目选项")
+	for _, want := range []string{"聊天排序方式", "筛选条件", "折叠所有项目"} {
+		if !v.HasText(want) {
+			t.Fatalf("projects header menu missing %q: %v", want, v.Texts())
+		}
+	}
+	v.Key(0, ui.KeyEscape)
+	v.Frame()
+
+	// Session row selected/hover background spans full project width.
+	projRect, ok1 := v.Find("service")
+	sessRect, ok2 := v.Find("服务会话")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing project or session rect: %v %v", ok1, ok2)
+	}
+	a.snap.Session = a.sessions[1]
+	a.syncState()
+	v.Frame()
+	if err := v.Hover("服务会话"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	img := v.Image()
+	rowY := int(sessRect.Y + sessRect.H/2)
+	if leftBg := img.RGBAAt(int(projRect.X+2), rowY); leftBg == sidebarBg {
+		t.Fatalf("session highlight should span full project width on left: x=%d sidebar=%+v got=%+v", int(projRect.X+2), sidebarBg, leftBg)
+	}
+	a.snap = durable.Snapshot{}
+	a.syncState()
+	v.Frame()
+	if a.squadDraft.Avatar.Swatch != "" {
+		t.Fatalf("unexpected draft swatch")
+	}
+
+	// Paw Squad sidebar: "新建成员" card is visible and opens the Paw Squad creation dialog.
+	if !v.HasText("汪汪队") || !v.HasText("新建成员") {
+		t.Fatalf("expected Paw Squad section: %v", v.Texts())
+	}
+	click("新建成员")
+	if !a.squadDialogOpen || !v.HasText("加入汪汪队") {
+		t.Fatalf("expected Paw Squad dialog open=%v texts=%v", a.squadDialogOpen, v.Texts())
+	}
+	if a.squadDraft.Avatar.Swatch != "neutral" {
+		t.Fatalf("new squad avatar should default to white neutral swatch, got %q", a.squadDraft.Avatar.Swatch)
+	}
+	if err := v.Click("成员名称"); err != nil {
+		t.Fatal(err)
+	}
+	v.Type("Scout")
+	v.Frame()
+	click("加入汪汪队")
+	if a.squadDialogOpen || len(a.squad) != 1 || a.squad[0].Name != "Scout" || !v.HasText("Scout") {
+		t.Fatalf("squad member creation failed: open=%v squad=%+v texts=%v", a.squadDialogOpen, a.squad, v.Texts())
+	}
+	click("Scout")
+	if a.activeSquadID != a.squad[0].ID || !a.chosen {
+		t.Fatalf("clicking squad member did not activate it: active=%q chosen=%v", a.activeSquadID, a.chosen)
+	}
+
+	// Projects header shows Create project button and opens the dialog.
 	click("创建项目")
 	for _, want := range []string{"项目名称", "源文件夹", "服务器", "选择文件夹", "文件夹路径"} {
 		if !v.HasText(want) {
@@ -225,5 +308,229 @@ func TestSettingsProjectSearchAndSelection(t *testing.T) {
 	v.Frame()
 	if a.page != "" || a.workspace != 1 || !a.chosen {
 		t.Fatal(a.page, a.workspace, a.chosen)
+	}
+}
+
+func TestRemoveProjectFromSidebarAndSettings(t *testing.T) {
+	dir := t.TempDir()
+	sentinel := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("stay"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initialSessions := []durable.Session{
+		{ID: "s1", Title: "演示会话", Workspace: "demo", Status: "completed"},
+		{ID: "s2", Title: "服务会话", Workspace: "service", Status: "completed"},
+	}
+	wc := &mockWorkspacesClient{
+		info:     durable.Info{Workspaces: []string{"demo", "service"}},
+		sessions: slices.Clone(initialSessions),
+	}
+	a := &app{
+		host:     "Local",
+		c:        wc,
+		info:     wc.info,
+		sessions: slices.Clone(initialSessions),
+		snap:     durable.Snapshot{Session: initialSessions[0]},
+		chosen:   true,
+	}
+	v := ui.NewTester(a.view, 1000, 720)
+	v.Frame()
+
+	// Remove "demo" via sidebar project row "..." menu.
+	if err := v.Hover("demo"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if err := v.Click("更多操作 demo"); err != nil {
+		t.Fatalf("click project more menu: %v", err)
+	}
+	v.Frame()
+	if err := v.Click("移除项目"); err != nil {
+		t.Fatalf("click remove project menu item: %v", err)
+	}
+	v.Frame()
+	if !a.removeProjOpen || a.removeProjName != "demo" {
+		t.Fatalf("expected remove dialog open for demo, got open=%v name=%q", a.removeProjOpen, a.removeProjName)
+	}
+	if !v.HasText("不会删除本地文件夹和文件") {
+		t.Fatalf("confirmation dialog should clarify local files are preserved: %v", v.Texts())
+	}
+	if err := v.Click("移除项目"); err != nil {
+		t.Fatalf("confirm remove project: %v", err)
+	}
+	v.Frame()
+	if a.removeProjOpen || slices.Contains(a.info.Workspaces, "demo") || v.HasText("演示会话") {
+		t.Fatalf("demo project or its session still present: open=%v ws=%v texts=%v", a.removeProjOpen, a.info.Workspaces, v.Texts())
+	}
+	if a.chosen || a.snap.Session.ID != "" {
+		t.Fatalf("active session in removed project should be cleared: chosen=%v id=%q", a.chosen, a.snap.Session.ID)
+	}
+	if got, err := os.ReadFile(sentinel); err != nil || string(got) != "stay" {
+		t.Fatalf("local file must remain untouched: %q %v", got, err)
+	}
+
+	// Remove "service" via Settings -> Projects.
+	a.settings("projects")
+	v.Frame()
+	if err := v.Click("移除项目 service"); err != nil {
+		t.Fatalf("click remove icon in settings: %v", err)
+	}
+	v.Frame()
+	if !a.removeProjOpen || a.removeProjName != "service" {
+		t.Fatalf("expected remove dialog open for service, got open=%v name=%q", a.removeProjOpen, a.removeProjName)
+	}
+	if err := v.Click("移除项目"); err != nil {
+		t.Fatalf("confirm remove service: %v", err)
+	}
+	v.Frame()
+	if len(a.info.Workspaces) != 0 || a.workspace != 0 {
+		t.Fatalf("expected empty workspaces after removing last project, got ws=%v idx=%d", a.info.Workspaces, a.workspace)
+	}
+}
+
+func TestSquadDialogModelSelectDoesNotOverflow(t *testing.T) {
+	models := []string{
+		"codex/gpt-5.6-luna",
+		"codex/gpt-6-astra",
+		"codex/gpt-6-luna",
+		"codex/gpt-6-sol",
+		"codex/gpt-6.1-sol",
+		"codex/gpt-6.1-terra",
+		"codex/gpt-6.2-astra",
+		"codex/gpt-6.2-sol",
+		"codex/gpt-6.3-astra",
+		"remote-magpie/google/models/gemini-4-argon",
+		"remote-magpie/google/models/gemini-4-carbon",
+		"remote-magpie/kimi/k3.1-pro",
+		"remote-magpie/kimi/k3.2-flash",
+		"remote-magpie/openrouter/openrouter/free",
+	}
+	a := &app{
+		host: "Local",
+		info: durable.Info{Models: models},
+	}
+	a.openNewSquadDialog()
+	v := ui.NewTester(a.view, 1000, 720)
+	for range 3 {
+		v.Frame()
+	}
+	trig, ok := v.Find("模型")
+	if !ok {
+		t.Fatalf("model trigger not found: %v", v.Texts())
+	}
+	if err := v.Click("模型"); err != nil {
+		t.Fatalf("click model trigger: %v", err)
+	}
+	for range 3 {
+		v.Frame()
+	}
+	if !v.HasText("gpt-5.6-luna") {
+		t.Fatalf("model dropdown did not open: %v", v.Texts())
+	}
+	// Verify no dark text pixels leak below the popup bottom edge onto the backdrop.
+	img := v.Image()
+	backdrop := img.RGBAAt(int(trig.X), 710)
+	limitY := int(trig.Y + trig.H + 4 + 260)
+	for y := limitY; y < 720; y++ {
+		for x := int(trig.X) - 120; x < int(trig.X+trig.W); x++ {
+			if x < 0 || x >= 1000 {
+				continue
+			}
+			px := img.RGBAAt(x, y)
+			dr := int(px.R) - int(backdrop.R)
+			dg := int(px.G) - int(backdrop.G)
+			db := int(px.B) - int(backdrop.B)
+			if dr < -40 || dg < -40 || db < -40 {
+				t.Fatalf("overflowing dropdown pixel leaked at (%d,%d): got=%+v backdrop=%+v (limitY=%d)", x, y, px, backdrop, limitY)
+			}
+		}
+	}
+}
+
+type mockQuestionsClient struct {
+	client.Client
+	answeredTask string
+	answeredText string
+}
+
+func (m *mockQuestionsClient) Info(context.Context) (durable.Info, error) {
+	return durable.Info{Workspaces: []string{"demo"}}, nil
+}
+
+func (m *mockQuestionsClient) Snapshot(context.Context, string, int64) (durable.Snapshot, error) {
+	return durable.Snapshot{Session: durable.Session{ID: "s1", Workspace: "demo", Status: "completed"}}, nil
+}
+
+func (m *mockQuestionsClient) List(context.Context) ([]durable.Session, error) {
+	return []durable.Session{{ID: "s1", Workspace: "demo", Status: "completed"}}, nil
+}
+
+func (m *mockQuestionsClient) Answer(_ context.Context, taskID, answer string) error {
+	m.answeredTask = taskID
+	m.answeredText = answer
+	return nil
+}
+
+func (m *mockQuestionsClient) Watch(context.Context, string, int64, func(durable.Event) error) error {
+	return nil
+}
+
+func TestConversationQuestionAndApprovalReason(t *testing.T) {
+	mc := &mockQuestionsClient{}
+	updates := make(chan func(), 16)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := &app{
+		host:     "Local",
+		ctx:      ctx,
+		c:        mc,
+		chosen:   true,
+		info:     durable.Info{Workspaces: []string{"demo"}},
+		dispatch: func(fn func()) { updates <- fn },
+		snap: durable.Snapshot{
+			Session: durable.Session{ID: "s1", Workspace: "demo", Status: "waiting"},
+			Question: &durable.Question{
+				TaskID:   "q-task-1",
+				Question: "选择哪种方案？",
+				Options:  []string{"方案甲", "方案乙"},
+			},
+		},
+	}
+	v := ui.NewTester(a.view, 1000, 720)
+	for range 3 {
+		v.Frame()
+	}
+	if !v.HasText("选择哪种方案？") || !v.HasText("方案甲") || !v.HasText("方案乙") {
+		t.Fatalf("question card missing expected text: %v", v.Texts())
+	}
+	if err := v.Click("方案乙"); err != nil {
+		t.Fatalf("click option: %v", err)
+	}
+	// Drain dispatch queue until Answer + refresh finish.
+	for fn := range updates {
+		fn()
+		if !a.busy {
+			break
+		}
+	}
+	cancel()
+	v.Frame()
+	if mc.answeredTask != "q-task-1" || mc.answeredText != "方案乙" {
+		t.Fatalf("unexpected Answer call: task=%q text=%q", mc.answeredTask, mc.answeredText)
+	}
+
+	// Verify ApprovalReason displays in approval card.
+	a.snap = durable.Snapshot{
+		Session:        durable.Session{ID: "s1", Workspace: "demo", Status: "waiting"},
+		Approval:       "a-task-1",
+		Arguments:      `{"command":"rm -rf dist"}`,
+		ApprovalReason: "需要确认清理目录",
+	}
+	a.syncState()
+	for range 3 {
+		v.Frame()
+	}
+	if !v.HasText("需要确认清理目录") {
+		t.Fatalf("approval reason missing: %v", v.Texts())
 	}
 }

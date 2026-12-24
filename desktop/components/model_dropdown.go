@@ -6,7 +6,7 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/field"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -132,7 +132,7 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 	).Disabled(disabled || len(options) == 0).Tooltip(summary)
 	trigger.Children(func() {
 		ui.Text(summary).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.TextColor(s.Palette.Text))
-		ui.Icon(phosphor.CaretDown).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(lucide.ChevronDown).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 	})
 	trigger.OnClick(func() {
 		st.Open.Set(!st.Open.Peek())
@@ -151,7 +151,7 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 			s.Radius(theme.RadiusMD),
 			s.Background(theme.Colors.Component),
 		).Children(func() {
-			ui.Icon(phosphor.Search).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+			ui.Icon(lucide.Search).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
 			qi := ui.TextInputBase(st.Query).Placeholder(txt.SearchPlaceholder).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
 					st.Open.Set(false)
@@ -201,6 +201,7 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 							s.NoShrink(true),
 							s.Radius(theme.RadiusMD),
 							s.Padding(0, 12),
+							s.Gap(10),
 							s.Align(s.Center),
 							s.Justify(s.Start),
 							s.Background(s.Transparent),
@@ -208,7 +209,7 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 							theme.FocusRing,
 						).Tooltip(opt)
 						row.Children(func() {
-							providerLogoSlot(ModelBrandKey(opt, brandFallback), 16, 28)
+							providerLogoSlot(ModelBrandKey(opt, brandFallback), 16, 18)
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Justify(s.Center)).Children(func() {
 								ui.Text(name).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
 								if route != "" {
@@ -216,7 +217,7 @@ func ModelDropdown(label string, options, selected []string, st *ModelDropdownSt
 								}
 							})
 							if isSel {
-								ui.Icon(phosphor.Check).Style(s.Width(15), s.Height(15), s.NoShrink(true), s.TextColor(theme.Colors.ForegroundBrand))
+								ui.Icon(lucide.Check).Style(s.Width(15), s.Height(15), s.NoShrink(true), s.TextColor(theme.Colors.ForegroundBrand))
 							}
 						})
 						row.OnClick(func() {
@@ -289,19 +290,25 @@ func ModelChip(label, modelID, fallbackProvider string) ui.Element {
 	return ui.Row().Style(
 		s.Height(26),
 		s.Padding(0, 9),
-		s.Gap(0),
+		s.Gap(6),
 		s.Align(s.Center),
 		s.Radius(theme.RadiusMD),
 		s.Background(theme.Colors.ComponentOnContainerStrong),
 		theme.ShadowDefault,
 	).Children(func() {
-		providerLogoSlot(ModelBrandKey(modelID, fallbackProvider), 14, 20)
+		providerLogoSlot(ModelBrandKey(modelID, fallbackProvider), 14, 14)
 		ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
 
 func providerLogoSlot(brandKey string, iconSize, slotWidth float32) ui.Element {
-	return ui.Box().Style(s.Width(slotWidth), s.Height(iconSize+2), s.NoShrink(true)).Children(func() {
+	return ui.Box().Style(
+		s.Width(slotWidth),
+		s.Height(iconSize),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+	).Children(func() {
 		ProviderBrandIcon(brandKey, iconSize, s.Palette.Text)
 	})
 }

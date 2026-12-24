@@ -7,13 +7,13 @@ import (
 	"github.com/QinYangWang/brus/components/feedback"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-var arrowUpIcon = phosphor.ArrowUp
+var arrowUpIcon = lucide.ArrowUp
 
 // PromptOptions leaves attachment data, model selection and submission policy
 // with the caller. Both new and existing conversations render the same layout.
@@ -35,6 +35,8 @@ type PromptOptions struct {
 	EffortFunc                                            func() string
 	OnModel                                               func(string)
 	OnEffort                                              func(string)
+	Header                                                func()
+	HeaderVisible                                         func() bool
 	Leading                                               func()
 	Attach                                                func()
 	Remove                                                func(int)
@@ -98,7 +100,7 @@ func attachmentChips(o PromptOptions) {
 							s.Radius(theme.RadiusMD),
 							s.Background(theme.Colors.Component),
 						).Children(func() {
-							ui.Icon(phosphor.FileText).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+							ui.Icon(lucide.FileText).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 							ui.Text(name).Style(s.FontSize(11.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 							if o.Remove != nil {
 								prefix := o.RemovePrefix
@@ -107,7 +109,7 @@ func attachmentChips(o PromptOptions) {
 								}
 								b := action.ButtonSlot(prefix+name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeXS}).Style(s.Width(18), s.Height(18), s.Radius(theme.RadiusSM), s.Padding(0)).Disabled(o.isBusy)
 								b.Children(func() {
-									ui.Icon(phosphor.Close).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+									ui.Icon(lucide.Close).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
 								})
 								b.OnClick(func() { o.Remove(i) })
 							}
@@ -131,20 +133,20 @@ func modeSelect(o PromptOptions) {
 	icon := func() *ui.SVG {
 		switch o.Mode.Get() {
 		case 1:
-			return phosphor.Lock
+			return lucide.Lock
 		case 2:
-			return phosphor.LockOpen
+			return lucide.LockOpen
 		default:
-			return phosphor.ShieldCheck
+			return lucide.ShieldCheck
 		}
 	}
 	trigger := sel.Trigger.Label(o.ModeLabel).Value(current).Style(
 		s.Height(28),
 		s.MinWidth(0),
 		s.Shrink(1),
-		s.Radius(theme.RadiusXL),
+		s.Radius(theme.RadiusFull),
 		s.Padding(0, 8),
-		s.Gap(6),
+		s.Gap(5),
 		s.Align(s.Center),
 		s.Justify(s.Start),
 		s.Background(s.Transparent),
@@ -152,9 +154,18 @@ func modeSelect(o PromptOptions) {
 		theme.FocusRing,
 	).Disabled(o.isBusy)
 	trigger.Children(func() {
-		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-		ui.Text(current).Style(s.FontSize(12.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.TextColor(s.Palette.Text))
-		ui.Icon(phosphor.CaretDown).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Dynamic(func() s.Attr {
+			if o.Mode.Get() == 2 {
+				return s.TextColor(s.Palette.Warning)
+			}
+			return s.TextColor(s.Palette.TextMuted)
+		}))
+		ui.Text(current).Style(s.FontSize(12.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.Dynamic(func() s.Attr {
+			if o.Mode.Get() == 2 {
+				return s.TextColor(s.Palette.Warning)
+			}
+			return s.TextColor(s.Palette.TextMuted)
+		}))
 	})
 	sel.Popup(func(panel ui.Element) {
 		panel.Style(field.SelectPanelStyle(), s.Gap(field.SelectOptionGap), s.MinWidth(156), s.MaxHeight(240))
@@ -183,117 +194,143 @@ func PromptInput(draft *ui.Signal[string], o PromptOptions) {
 	canSend := func(text string) bool {
 		return !o.isBusy() && !o.isDisabled() && o.Submit != nil && (strings.TrimSpace(text) != "" || len(o.files()) > 0)
 	}
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(theme.Colors.BorderDefault),
-		s.Radius(theme.Radius4XL),
-		s.Padding(10),
-		s.Gap(8),
-		s.FocusWithin(s.BorderColor(theme.Colors.BrandBorder)),
-	).Children(func() {
-		attachmentChips(o)
-
-		var inputEl ui.Element
-		input := ui.TextAreaBase(draft).Placeholder(o.Placeholder).Lines(1, 6).ReadOnly(o.isBusy).OnTextKey(func(k ui.TextKey) bool {
-			if k.Key == ui.KeyEscape && st.Open.Peek() {
-				st.Open.Set(false)
-				return true
-			}
-			if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-				if text := k.Text(); canSend(text) {
-					o.Submit(text)
-					st.Open.Set(false)
-				}
-				return true
-			}
+	showHeader := func() bool {
+		if o.Header == nil {
 			return false
-		})
-		inputEl = input.Label(o.Label).Style(s.Padding(2, 4), s.FontSize(14), s.Width(s.Fill))
-		if o.Focus {
-			inputEl.AutoFocus()
 		}
-
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			plusLabel := o.AttachLabel
-			if plusLabel == "" {
-				plusLabel = "添加附件"
-			}
-			if o.Attach != nil {
-				action.IconButton(phosphor.Plus, plusLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(s.Width(28), s.Height(28), s.Padding(0), s.Radius(theme.RadiusXL)).Disabled(o.isBusy).OnClick(func() {
-					o.Attach()
-				})
-			}
-			if o.Leading != nil {
-				o.Leading()
-			}
-			if o.Mode != nil && len(o.ModeLabels) > 0 {
-				modeSelect(o)
-			}
-			ui.Spacer()
-
-			thinkingModelSelect(o, st, func() {
-				if inputEl.Valid() {
-					inputEl.Focus()
-				}
+		if o.HeaderVisible != nil {
+			return o.HeaderVisible()
+		}
+		return true
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+		ui.Show(showHeader, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(0, 14), s.Margin(0, 0, -14, 0)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 12, 18, 12),
+					s.Gap(10),
+					s.Align(s.Center),
+					s.Radius(theme.Radius3XL),
+					s.Background(theme.Colors.Card),
+					s.BorderWidth(1),
+					s.BorderColor(theme.Colors.BorderSubtle),
+				).Children(o.Header)
 			})
+		})
 
-			sendLabel := func() string {
-				if o.hasStop() {
-					if o.StopLabel != "" {
-						return o.StopLabel
-					}
-					return "停止"
-				}
-				if o.SendLabel != "" {
-					return o.SendLabel
-				}
-				return "发送"
-			}
-			sendDisabled := func() bool {
-				if o.hasStop() {
-					return false
-				}
-				return !canSend(draft.Get())
-			}
-			sb := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Label(sendLabel).Tooltip(sendLabel).Disabled(sendDisabled).Style(
-				s.Width(30),
-				s.Height(30),
-				s.Radius(theme.RadiusXL),
-				s.Padding(0),
-				s.Dynamic(func() s.Attr {
-					if sendDisabled() {
-						return s.Of(s.Background(theme.Colors.Component), s.TextColor(theme.Colors.ForegroundTertiary))
-					}
-					return s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.Hover(s.Background(s.Palette.AccentHover)), theme.ShadowDefault)
-				}),
-			)
-			sb.Children(func() {
-				ui.Dynamic(func() {
-					fg := s.Palette.AccentText
-					if sendDisabled() {
-						fg = theme.Colors.ForegroundDisabled
-					}
-					if o.isBusy() && !o.hasStop() {
-						feedback.Spinner(feedback.SpinnerProps{Size: 14})
-					} else if o.hasStop() {
-						ui.Box().Style(s.Width(10), s.Height(10), s.Radius(theme.RadiusXS), s.Background(fg))
-					} else {
-						ui.Icon(arrowUpIcon).Style(s.Width(16), s.Height(16), s.TextColor(fg))
-					}
-				})
-			})
-			sb.OnClick(func() {
-				if sendDisabled() {
-					return
-				}
-				if o.hasStop() && o.Stop != nil {
-					o.Stop()
-				} else if o.Submit != nil {
-					o.Submit(draft.Peek())
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(theme.Colors.BorderDefault),
+			s.Radius(theme.Radius4XL),
+			s.Padding(12, 14, 10, 14),
+			s.Gap(10),
+			s.FocusWithin(s.BorderColor(theme.Colors.BorderStrong)),
+		).Children(func() {
+			attachmentChips(o)
+
+			var inputEl ui.Element
+			input := ui.TextAreaBase(draft).Placeholder(o.Placeholder).Lines(1, 6).ReadOnly(o.isBusy).OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape && st.Open.Peek() {
 					st.Open.Set(false)
+					return true
 				}
+				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
+					if text := k.Text(); canSend(text) {
+						o.Submit(text)
+						st.Open.Set(false)
+					}
+					return true
+				}
+				return false
+			})
+			inputEl = input.Label(o.Label).Style(s.Padding(2, 2), s.FontSize(14), s.Width(s.Fill))
+			if o.Focus {
+				inputEl.AutoFocus()
+			}
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+				plusLabel := o.AttachLabel
+				if plusLabel == "" {
+					plusLabel = "添加附件"
+				}
+				if o.Attach != nil {
+					action.IconButton(lucide.Plus, plusLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(s.Width(28), s.Height(28), s.Padding(0), s.Radius(theme.RadiusFull)).Disabled(o.isBusy).OnClick(func() {
+						o.Attach()
+					})
+				}
+				if o.Leading != nil {
+					o.Leading()
+				}
+				if o.Mode != nil && len(o.ModeLabels) > 0 {
+					modeSelect(o)
+				}
+				ui.Spacer()
+
+				thinkingModelSelect(o, st, func() {
+					if inputEl.Valid() {
+						inputEl.Focus()
+					}
+				})
+
+				sendLabel := func() string {
+					if o.hasStop() {
+						if o.StopLabel != "" {
+							return o.StopLabel
+						}
+						return "停止"
+					}
+					if o.SendLabel != "" {
+						return o.SendLabel
+					}
+					return "发送"
+				}
+				sendDisabled := func() bool {
+					if o.hasStop() {
+						return false
+					}
+					return !canSend(draft.Get())
+				}
+				sb := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Label(sendLabel).Tooltip(sendLabel).Disabled(sendDisabled).Style(
+					s.Width(32),
+					s.Height(32),
+					s.Radius(theme.RadiusFull),
+					s.Padding(0),
+					s.Dynamic(func() s.Attr {
+						if sendDisabled() {
+							return s.Of(s.Background(theme.Colors.Component), s.TextColor(theme.Colors.ForegroundTertiary))
+						}
+						return s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.Hover(s.Background(s.Palette.AccentHover)))
+					}),
+				)
+				sb.Children(func() {
+					ui.Dynamic(func() {
+						fg := s.Palette.AccentText
+						if sendDisabled() {
+							fg = theme.Colors.ForegroundDisabled
+						}
+						if o.isBusy() && !o.hasStop() {
+							feedback.Spinner(feedback.SpinnerProps{Size: 14})
+						} else if o.hasStop() {
+							ui.Box().Style(s.Width(10), s.Height(10), s.Radius(theme.RadiusXS), s.Background(fg))
+						} else {
+							ui.Icon(arrowUpIcon).Style(s.Width(16), s.Height(16), s.TextColor(fg))
+						}
+					})
+				})
+				sb.OnClick(func() {
+					if sendDisabled() {
+						return
+					}
+					if o.hasStop() && o.Stop != nil {
+						o.Stop()
+					} else if o.Submit != nil {
+						o.Submit(draft.Peek())
+						st.Open.Set(false)
+					}
+				})
 			})
 		})
 	})

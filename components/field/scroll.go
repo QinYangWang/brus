@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/QinYangWang/brus/components/action"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -69,7 +69,7 @@ func ScrollArrows(scroll *ui.ScrollState, maxHeight float32, upLabel, downLabel 
 		top.PassThrough(true)
 		top.Children(func() {
 			ui.Show(func() bool { return scroll.MaxY() > 1 && scroll.Y() > 1 }, func() {
-				arrowBtn(phosphor.CaretUp, upLabel, true)
+				arrowBtn(lucide.ChevronUp, upLabel, true)
 			})
 		})
 
@@ -77,7 +77,7 @@ func ScrollArrows(scroll *ui.ScrollState, maxHeight float32, upLabel, downLabel 
 		bottom.PassThrough(true)
 		bottom.Children(func() {
 			ui.Show(func() bool { return scroll.MaxY()-scroll.Y() > 1 }, func() {
-				arrowBtn(phosphor.CaretDown, downLabel, false)
+				arrowBtn(lucide.ChevronDown, downLabel, false)
 			})
 		})
 	})

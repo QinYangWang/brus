@@ -104,10 +104,13 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 		addRule("Use write or edit to change files, and read a file before editing it.")
 	}
 	if names["shell"] {
-		addRule("shell runs commands in an isolated Linux workspace without network access; never fall back to the host shell.")
+		addRule("shell runs commands in a sandboxed workspace without network access (read-only inspection commands run automatically; mutating or unsandboxed commands require approval).")
 	}
 	if names["delegate"] {
 		addRule("Use delegate to ask a read-only child agent to investigate one question.")
+	}
+	if names["ask_user"] {
+		addRule("Use ask_user when acceptance criteria are ambiguous, multiple conflicting approaches exist, or a constraint conflict needs a user decision before making changes.")
 	}
 	hasSkill := false
 	for name := range names {

@@ -61,13 +61,12 @@ make catalog
 
 ## Package Catalog
 
-Packages are layered with a strict acyclic dependency tree (`theme`, `lucide`, `phosphor` → `display` → `feedback` → `action` → `{choice, field, nav, layout}` → `{overlay, code}` → `catalog`).
+Packages are layered with a strict acyclic dependency tree (`theme`, `lucide` → `display` → `feedback` → `action` → `{choice, field, nav, layout}` → `{overlay, code}` → `catalog`).
 
 | Package | Description | Key Exports |
 | --- | --- | --- |
 | `components/theme` | Tokens, palettes, shadows, focus ring, and window theme application | `LightTheme`, `DarkTheme`, `Theme`, `Apply`, `ApplyCustom`, `SetTheme`, `Colors`, `Radius*`, `Font*`, `Shadow*`, `FocusRing` |
 | `components/lucide` | 24×24, 2px stroke Lucide icon builder and built-in icon set | `Icon`, 50+ icon definitions |
-| `components/phosphor` | Phosphor regular-weight SVG icons (MIT) plus rounded-corner sidebar toggle icons | `Icon`, `Side`, `Details` (custom rounded SVGs) |
 | `components/display` | Typography, media, badges, disclosure, tables, and skeletons | `Icon`, `IconMuted`, `Heading`, `BodyText`, `Text`, `Textf`, `TextMuted`, `Caption`, `InlineCode`, `Label`, `Avatar`, `AvatarGroup`, `Badge`, `StatusBadge`, `IconBadge`, `Kbd`, `KbdGroup`, `Accordion`, `AccordionItem`, `Collapsible`, `Table`, `TableHeader`, `TableBody`, `TableFooter`, `TableRow`, `TableHead`, `TableCell`, `Skeleton` |
 | `components/feedback` | Inline feedback, progress indicators, overlays, and toasts | `Spinner`, `Alert`, `Progress`, `Dialog`, `Drawer`, `ShowToast`, `ToastViewport` |
 | `components/action` | Buttons, copy action, and segmented controls | `Button`, `ButtonSlot`, `IconButton`, `RowButton`, `CopyButton`, `SegmentedControl`, `SegmentedControlControlled` |

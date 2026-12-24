@@ -99,6 +99,26 @@ func (s scoped) Abort(c context.Context, id string) error { return s.control(c, 
 func (s scoped) Decide(c context.Context, id string, yes bool) error {
 	return s.control(c, id, true, yes)
 }
+func (s scoped) Answer(c context.Context, id, answer string) error {
+	all, e := s.List(c)
+	if e != nil {
+		return e
+	}
+	for _, item := range all {
+		v, e := s.Client.Snapshot(c, item.ID, 0)
+		if e != nil {
+			return e
+		}
+		if v.Question != nil && id != "" && v.Question.TaskID == id {
+			qc, ok := s.Client.(client.QuestionsClient)
+			if !ok {
+				return denied
+			}
+			return qc.Answer(c, id, answer)
+		}
+	}
+	return denied
+}
 func (s scoped) control(c context.Context, id string, approval, yes bool) error {
 	all, e := s.List(c)
 	if e != nil {

@@ -3,7 +3,7 @@ package layout
 import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -146,7 +146,7 @@ func SettingsItem(first bool, icon *ui.SVG, title, actLabel, activeLabel string,
 		if actLabel != "" {
 			ui.Text(actLabel).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		}
-		ui.Icon(phosphor.CaretRight).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(lucide.ChevronRight).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
 	})
 	b.OnClick(run)
 }

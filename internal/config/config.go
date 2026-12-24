@@ -9,6 +9,7 @@ import (
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/QinYangWang/brus/tools"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func Local() (*durable.Runtime, error) {
 }
 
 func local(magpieKey string) (*durable.Runtime, error) {
-	roots := map[string]string{"local": "."}
+	roots := map[string]string{}
 	if s := os.Getenv("BRUS_ROOTS"); s != "" {
 		roots = nil
 		if e := json.Unmarshal([]byte(s), &roots); e != nil {
@@ -108,7 +109,8 @@ func local(magpieKey string) (*durable.Runtime, error) {
 	}
 	registry := tools.Files()
 	registry["delegate"] = tools.Delegate()
-	if os.Getenv("BRUS_SHELL") == "1" {
+	registry["ask_user"] = tools.AskUser()
+	if os.Getenv("BRUS_SHELL") != "0" && (os.Getenv("BRUS_SHELL") == "1" || tools.SandboxAvailable()) {
 		registry["shell"] = tools.Shell()
 	}
 	if os.Getenv("BRUS_COMPUTER_USE") == "1" {
@@ -139,6 +141,51 @@ func local(magpieKey string) (*durable.Runtime, error) {
 			registry[k] = v
 		}
 	}
+	var extraProtected []string
+	if raw := os.Getenv("BRUS_PROTECTED_PATHS"); raw != "" {
+		extraProtected = strings.Split(raw, ",")
+	}
+	gates := []agent.ToolGate{tools.ProtectedPathsGate(extraProtected...)}
+	beaglePath := os.Getenv("BRUS_BEAGLE_MODEL")
+	explicitBeagle := beaglePath != ""
+	if beaglePath == "" {
+		cand := filepath.Join(filepath.Dir(path), "models", "beagle.brusm")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			beaglePath = cand
+		}
+	}
+	if beaglePath != "" {
+		if beagle, err := tools.OpenBeagleJudge(beaglePath); err != nil {
+			if explicitBeagle {
+				return nil, errors.New("failed to load Beagle model")
+			}
+			slog.Warn("skipping invalid Beagle model", "path", beaglePath, "err", err)
+		} else {
+			gates = append(gates, tools.NewJudgeGate(beagle, tools.JudgeGateOptions{}))
+		}
+	}
+	if guardURL := os.Getenv("BRUS_GUARD_URL"); guardURL != "" {
+		if !valid(guardURL) {
+			return nil, errors.New("invalid BRUS_GUARD_URL")
+		}
+		guardKey := os.Getenv("BRUS_GUARD_API_KEY")
+		if os.Getenv("BRUS_GUARD_KIND") == "jev" {
+			gates = append(gates, tools.NewJudgeGate(&tools.JevHTTPJudge{
+				Endpoint: guardURL,
+				APIKey:   guardKey,
+			}, tools.JudgeGateOptions{}))
+		} else {
+			guardModel := os.Getenv("BRUS_GUARD_MODEL")
+			if guardModel == "" {
+				guardModel = "qwen2.5-coder:1.5b"
+			}
+			gates = append(gates, tools.NewJudgeGate(&tools.OpenAICompatJudge{
+				Endpoint: guardURL,
+				Model:    guardModel,
+				APIKey:   guardKey,
+			}, tools.JudgeGateOptions{}))
+		}
+	}
 	workers, _ := strconv.Atoi(os.Getenv("BRUS_WORKERS"))
 	providersPath := os.Getenv("BRUS_PROVIDERS_FILE")
 	if providersPath == "" {
@@ -155,7 +202,18 @@ func local(magpieKey string) (*durable.Runtime, error) {
 	if s := os.Getenv("BRUS_APPEND_SYSTEM_PROMPT"); s != "" {
 		prompt.Append = s
 	}
-	return durable.Open(durable.Config{Path: path, Workers: workers, Roots: roots, ReadOnly: os.Getenv("BRUS_READ_ONLY") == "1", ProvidersPath: providersPath, ProviderName: providerName, Prompt: prompt, Engine: agent.Engine{Providers: providers, Tools: registry}})
+	return durable.Open(durable.Config{
+		Path:          path,
+		Workers:       workers,
+		Roots:         roots,
+		ReadOnly:      os.Getenv("BRUS_READ_ONLY") == "1",
+		ProvidersPath: providersPath,
+		ProviderName:  providerName,
+		Prompt:        prompt,
+		AutoTitle:     os.Getenv("BRUS_AUTO_TITLE") != "0",
+		TitleModel:    os.Getenv("BRUS_TITLE_MODEL"),
+		Engine:        agent.Engine{Providers: providers, Tools: registry, BeforeToolCall: agent.ChainGates(gates...)},
+	})
 }
 
 func Servers() (map[string]client.Remote, error) {

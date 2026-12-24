@@ -11,6 +11,7 @@ import (
 	"github.com/QinYangWang/brus/tools"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -140,6 +141,10 @@ func TestWorkspaceAndSessionPermissions(t *testing.T) {
 	defer srv.Close()
 
 	extraDir := t.TempDir()
+	sentinelPath := filepath.Join(extraDir, "keep.txt")
+	if e = os.WriteFile(sentinelPath, []byte("keep"), 0o600); e != nil {
+		t.Fatal(e)
+	}
 	// Observer cannot add workspace, rename, or delete.
 	c := client.Remote{URL: srv.URL, Token: "guest"}
 	if _, e = c.AddWorkspace(ctx, "extra", extraDir); e == nil {
@@ -182,5 +187,99 @@ func TestWorkspaceAndSessionPermissions(t *testing.T) {
 	}
 	if e = c.DeleteSession(ctx, id); e != nil {
 		t.Fatalf("owner DeleteSession failed: %v", e)
+	}
+
+	// Observer and scoped grant cannot remove workspace.
+	c.Token = "guest"
+	if _, e = c.RemoveWorkspace(ctx, "extra"); e == nil {
+		t.Fatal("observer should be denied RemoveWorkspace")
+	}
+	c.Token = g.Token
+	if _, e = c.RemoveWorkspace(ctx, "extra"); e == nil {
+		t.Fatal("scoped grant should be denied RemoveWorkspace")
+	}
+
+	// Owner can remove workspace without deleting local files.
+	c.Token = "owner"
+	info, e = c.RemoveWorkspace(ctx, "extra")
+	if e != nil {
+		t.Fatalf("owner RemoveWorkspace failed: %v", e)
+	}
+	for _, w := range info.Workspaces {
+		if w == "extra" {
+			t.Fatalf("extra workspace still present after removal: %v", info.Workspaces)
+		}
+	}
+	if data, err := os.ReadFile(sentinelPath); err != nil || string(data) != "keep" {
+		t.Fatalf("sentinel file altered or missing after RemoveWorkspace: data=%q err=%v", data, err)
+	}
+}
+
+type askUserProvider struct {
+	sent bool
+}
+
+func (p *askUserProvider) Stream(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
+	if !p.sent {
+		p.sent = true
+		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
+			{ID: "q1", Type: "function", Function: ai.Function{Name: "ask_user", Arguments: `{"question":"Proceed?","options":["Yes","No"]}`}},
+		}}}, nil
+	}
+	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+}
+
+func TestQuestionPermissions(t *testing.T) {
+	reg := tools.Files()
+	reg["ask_user"] = tools.AskUser()
+	r, e := durable.Open(durable.Config{
+		Path:  ":memory:",
+		Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()},
+		Engine: agent.Engine{
+			Providers: map[string]ai.Provider{"ask-model": &askUserProvider{}},
+			Tools:     reg,
+		},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	ctx := t.Context()
+	id, e := r.Create(ctx, durable.Session{Workspace: "one", Model: "ask-model"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = r.Submit(ctx, id, "k1", "ask"); e != nil {
+		t.Fatal(e)
+	}
+	var qID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := r.Snapshot(ctx, id, 0)
+		if err == nil && snap.Question != nil {
+			qID = snap.Question.TaskID
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if qID == "" {
+		t.Fatal("question did not enter waiting state")
+	}
+	otherGrant := Grant{Token: "scoped-other-workspace", Workspaces: []string{"two"}}
+	allowGrant := Grant{Token: "scoped-allow-workspace", Workspaces: []string{"one"}, Sessions: []string{id}}
+	srv := httptest.NewServer(WithGrants(r, "owner", "guest", []Grant{otherGrant, allowGrant}))
+	defer srv.Close()
+
+	c := client.Remote{URL: srv.URL, Token: "guest"}
+	if e = c.Answer(ctx, qID, "Yes"); e == nil {
+		t.Fatal("observer should be denied Answer")
+	}
+	c.Token = otherGrant.Token
+	if e = c.Answer(ctx, qID, "Yes"); e == nil {
+		t.Fatal("out-of-scope grant should be denied Answer")
+	}
+	c.Token = allowGrant.Token
+	if e = c.Answer(ctx, qID, "Yes"); e != nil {
+		t.Fatalf("in-scope grant Answer failed: %v", e)
 	}
 }

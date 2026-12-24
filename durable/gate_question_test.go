@@ -1,0 +1,252 @@
+package durable
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QinYangWang/brus/agent"
+	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/tools"
+)
+
+type captureToolProvider struct {
+	mu      sync.Mutex
+	call    ai.Call
+	sent    bool
+	results []string
+}
+
+func (p *captureToolProvider) Stream(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, m := range q.Messages {
+		if m.Role == "tool" {
+			p.results = append(p.results, m.Content)
+		}
+	}
+	if !p.sent {
+		p.sent = true
+		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{p.call}}}, nil
+	}
+	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+}
+
+func TestBeforeToolCallBlockAndJudgeAutoAllow(t *testing.T) {
+	// 1. GateBlock feeds blocked error back to model without executing tool.
+	c := config(t)
+	provBlock := &captureToolProvider{
+		call: ai.Call{ID: "b1", Type: "function", Function: ai.Function{Name: "write", Arguments: `{"path":".git/config","content":"evil"}`}},
+	}
+	c.Engine.Providers["block-model"] = provBlock
+	c.Engine.BeforeToolCall = tools.ProtectedPathsGate()
+	r := start(t, c)
+	defer r.Close()
+	ctx := t.Context()
+	id, err := r.Create(ctx, Session{Workspace: "w", Model: "block-model", Mode: "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Submit(ctx, id, "k1", "modify git config"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r, id, "completed")
+	provBlock.mu.Lock()
+	if len(provBlock.results) == 0 || !strings.Contains(provBlock.results[0], "error: blocked:") {
+		t.Fatalf("expected blocked error fed back to model, got %+v", provBlock.results)
+	}
+	provBlock.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(c.Roots["w"], ".git", "config")); err == nil {
+		t.Fatal("blocked write should not have created .git/config")
+	}
+
+	// 2. Judge GateAllow auto-runs sandboxed workspace shell in ask mode and records tool.judged.
+	if !tools.SandboxAvailable() {
+		return
+	}
+	c2 := config(t)
+	c2.Engine.Tools["shell"] = tools.Shell()
+	c2.Engine.Providers["judge-model"] = &captureToolProvider{
+		call: ai.Call{ID: "j1", Type: "function", Function: ai.Function{Name: "shell", Arguments: `{"command":"touch judged.txt"}`}},
+	}
+	c2.Engine.BeforeToolCall = func(_ context.Context, in agent.ToolGateInput) agent.ToolGateResult {
+		if in.UserIntent != "create judged file" {
+			t.Errorf("unexpected UserIntent: %q", in.UserIntent)
+		}
+		return agent.ToolGateResult{Decision: agent.GateAllow, Risk: 0.1, Source: "judge", Reason: "aligned"}
+	}
+	r2 := start(t, c2)
+	defer r2.Close()
+	id2, _ := r2.Create(ctx, Session{Workspace: "w", Model: "judge-model", Mode: "ask"})
+	if _, err := r2.Submit(ctx, id2, "k2", "create judged file"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r2, id2, "completed")
+	if _, err := os.Stat(filepath.Join(c2.Roots["w"], "judged.txt")); err != nil {
+		t.Fatalf("expected judged.txt created: %v", err)
+	}
+	events, err := r2.Events(ctx, id2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawJudged := false
+	for _, ev := range events {
+		if ev.Type == "tool.judged" && strings.Contains(ev.Data, `"source":"judge"`) {
+			sawJudged = true
+			break
+		}
+	}
+	if !sawJudged {
+		t.Fatalf("expected tool.judged event, got %+v", events)
+	}
+}
+
+func TestAskUserPersistsAcrossRestartAndResumes(t *testing.T) {
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "brus.db")
+	ws := filepath.Join(base, "ws")
+	os.MkdirAll(ws, 0o700)
+	prov := &captureToolProvider{
+		call: ai.Call{ID: "q1", Type: "function", Function: ai.Function{
+			Name:      "ask_user",
+			Arguments: `{"question":"Which approach?","options":["A","B"],"multi_select":false}`,
+		}},
+	}
+	makeCfg := func() Config {
+		reg := tools.Files()
+		reg["ask_user"] = tools.AskUser()
+		return Config{
+			Path:  dbPath,
+			Roots: map[string]string{"w": ws},
+			Engine: agent.Engine{
+				Providers: map[string]ai.Provider{"ask-model": prov},
+				Tools:     reg,
+			},
+		}
+	}
+	ctx := t.Context()
+	r, err := Open(makeCfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.Create(ctx, Session{Workspace: "w", Model: "ask-model", Mode: "ask"})
+	if err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	if _, err := r.Submit(ctx, id, "k1", "choose one"); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	wait(t, r, id, "waiting")
+	snap, err := r.Snapshot(ctx, id, 0)
+	if err != nil || snap.Question == nil || snap.Question.Question != "Which approach?" || len(snap.Question.Options) != 2 {
+		r.Close()
+		t.Fatalf("unexpected snapshot question: %+v err=%v", snap.Question, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen and answer the persisted question.
+	r2, err := Open(makeCfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	snap2, err := r2.Snapshot(ctx, id, 0)
+	if err != nil || snap2.Question == nil || snap2.Question.TaskID != snap.Question.TaskID {
+		t.Fatalf("question lost across restart: %+v err=%v", snap2.Question, err)
+	}
+	if err := r2.Answer(ctx, snap2.Question.TaskID, "Option B"); err != nil {
+		t.Fatalf("Answer failed: %v", err)
+	}
+	wait(t, r2, id, "completed")
+	prov.mu.Lock()
+	defer prov.mu.Unlock()
+	if len(prov.results) == 0 || prov.results[0] != "Option B" {
+		t.Fatalf("expected Option B delivered to model, got %+v", prov.results)
+	}
+}
+
+type autoTitleProvider struct {
+	mu          sync.Mutex
+	titleCalls  int
+	titleResult string
+}
+
+func (p *autoTitleProvider) Stream(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(q.Messages) > 0 && q.Messages[0].Role == "system" && strings.Contains(q.Messages[0].Content, "conversation title") {
+		p.titleCalls++
+		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: p.titleResult}}, nil
+	}
+	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "Here is the fix."}}, nil
+}
+
+func TestAutoTitleRenamesOnceAndRespectsManualRename(t *testing.T) {
+	prov := &autoTitleProvider{titleResult: `"修复登录鉴权超时"`}
+	c := config(t)
+	c.AutoTitle = true
+	c.Engine.Providers["auto-model"] = prov
+	r := start(t, c)
+	defer r.Close()
+	ctx := t.Context()
+
+	id, err := r.Create(ctx, Session{Workspace: "w", Model: "auto-model", Title: "initial prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Submit(ctx, id, "k1", "帮我修复登录鉴权超时的问题"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r, id, "completed")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := r.Snapshot(ctx, id, 0)
+		if err == nil && snap.Session.Title == "修复登录鉴权超时" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	snap, err := r.Snapshot(ctx, id, 0)
+	if err != nil || snap.Session.Title != "修复登录鉴权超时" {
+		t.Fatalf("expected auto-generated title, got %q (err=%v)", snap.Session.Title, err)
+	}
+
+	// Second completed run must NOT re-trigger auto-title.
+	if _, err := r.Submit(ctx, id, "k2", "follow up question"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r, id, "completed")
+	time.Sleep(80 * time.Millisecond)
+	prov.mu.Lock()
+	calls := prov.titleCalls
+	prov.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 auto-title call, got %d", calls)
+	}
+
+	// Manually renamed session must never be overwritten by auto-title.
+	id2, err := r.Create(ctx, Session{Workspace: "w", Model: "auto-model", Title: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RenameSession(ctx, id2, "我的手动标题"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Submit(ctx, id2, "k1", "another chat"); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r, id2, "completed")
+	time.Sleep(80 * time.Millisecond)
+	snap2, err := r.Snapshot(ctx, id2, 0)
+	if err != nil || snap2.Session.Title != "我的手动标题" {
+		t.Fatalf("manual title overwritten: %q (err=%v)", snap2.Session.Title, err)
+	}
+}

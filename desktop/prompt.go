@@ -7,7 +7,7 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
@@ -177,17 +177,26 @@ func (a *app) prompt() {
 	opts.ModeLabel = a.tr("modeLabel")
 	opts.Mode = a.modeSig
 	opts.ModeLabels = []string{a.tr("modeAsk"), a.tr("modeRead"), a.tr("modeWrite")}
-	opts.Leading = func() {
+	opts.HeaderVisible = func() bool {
+		a.rev.Get()
+		return a.snap.Session.ID == ""
+	}
+	opts.Header = func() {
 		ui.Dynamic(func() {
 			a.rev.Get()
-			if a.snap.Session.ID != "" {
-				wsName := a.snap.Session.Workspace
-				ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Padding(0, 6, 0, 4), style.MaxWidth(150), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					display.IconMuted(phosphor.Folder, 13)
-					display.Text(wsName).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
-				})
-				return
+			hostLabel := a.hostName(a.host)
+			if hostLabel == "" {
+				hostLabel = a.tr("hostLocal")
 			}
+			if len(a.targets) > 1 {
+				action.Button(hostLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Device}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5), style.TextColor(style.Palette.Text)).Disabled(a.busy || a.picking).OnClick(func() { a.settings("devices") })
+			} else {
+				ui.Row().Style(style.Height(24), style.Align(style.Center), style.Gap(5), style.Padding(0, 4)).Children(func() {
+					display.IconMuted(lucide.Device, 14)
+					display.Text(hostLabel).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text))
+				})
+			}
+
 			wsName := ""
 			if len(a.info.Workspaces) > 0 {
 				idx := a.workspace
@@ -196,7 +205,11 @@ func (a *app) prompt() {
 				}
 				wsName = a.info.Workspaces[idx]
 			}
-			action.Button(wsName, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Icon: phosphor.Folder}).Style(style.MaxWidth(136), style.Shrink(1), style.MinWidth(38), style.FontSize(12.5)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
+			projLabel := wsName
+			if projLabel == "" {
+				projLabel = a.tr("chooseProject")
+			}
+			action.Button(projLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Folder}).Style(style.Height(24), style.Padding(0, 6), style.MaxWidth(180), style.Shrink(1), style.MinWidth(44), style.FontSize(12.5), style.TextColor(style.Palette.TextMuted)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
 		})
 	}
 

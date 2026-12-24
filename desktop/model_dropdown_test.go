@@ -114,3 +114,79 @@ func TestModelDropdownBrandLogosAndScrollArrows(t *testing.T) {
 		saveImage("settings-provider-dropdown-scrolled")
 	}
 }
+
+func TestProviderBrandIconVerticalCentering(t *testing.T) {
+	keys := []string{
+		"openai", "claude", "anthropic", "copilot", "github", "grok", "xai",
+		"kimi", "moonshot", "vercel", "mimo", "deepseek", "openrouter", "gemini",
+		"zhipu", "siliconcloud", "ollama", "magpie", "qwen", "minimax", "mistral",
+		"doubao", "hunyuan", "baichuan", "stepfun", "perplexity", "groq", "lobehub",
+	}
+	for _, key := range keys {
+		key := key
+		v := ui.NewTester(func() {
+			ui.Box().Style(s.Width(48), s.Height(48), s.Background(s.Hex("#ffffff")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				dcomp.ProviderBrandIcon(key, 24, s.Hex("#000000"))
+			})
+		}, 48, 48)
+		v.Frame()
+		img := v.Image()
+		top, bot := -1, -1
+		for y := 0; y < 48; y++ {
+			for x := 0; x < 48; x++ {
+				c := img.RGBAAt(x, y)
+				if c.R < 245 || c.G < 245 || c.B < 245 {
+					if top < 0 {
+						top = y
+					}
+					bot = y
+				}
+			}
+		}
+		if top < 0 {
+			t.Fatalf("brand icon %q rendered no pixels", key)
+		}
+		mid := float64(top+bot) / 2
+		if dy := mid - 23.5; dy < -0.6 || dy > 0.6 {
+			t.Errorf("brand icon %q off-center vertically: y=%d..%d mid=%.1f (dy=%+.1f)", key, top, bot, mid, dy)
+		}
+	}
+
+	chipModels := []string{
+		"codex/gpt-5.6-luna",
+		"remote-magpie/google/models/gemini-4-argon",
+		"remote-magpie/kimi/k3.1-pro",
+		"remote-magpie/openrouter/openrouter/free",
+		"vercel/v0",
+	}
+	for _, model := range chipModels {
+		model := model
+		v := ui.NewTester(func() {
+			ui.Box().Style(s.Width(400), s.Height(46), s.Background(s.Hex("#f5f5f5")), s.Padding(10)).Children(func() {
+				dcomp.ModelChip(model, model, "")
+			})
+		}, 400, 46)
+		v.Frame()
+		img := v.Image()
+		icTop, icBot := -1, -1
+		// Chip left padding is 9px inside 10px container padding => icon sits at x=19..32.
+		for y := 10; y < 36; y++ {
+			for x := 19; x <= 33; x++ {
+				c := img.RGBAAt(x, y)
+				if c.R < 220 || c.G < 220 || c.B < 220 {
+					if icTop < 0 {
+						icTop = y
+					}
+					icBot = y
+				}
+			}
+		}
+		if icTop < 0 {
+			t.Fatalf("ModelChip(%q) rendered no icon pixels", model)
+		}
+		mid := float64(icTop+icBot) / 2
+		if dy := mid - 22.5; dy < -0.5 || dy > 0.5 {
+			t.Errorf("ModelChip(%q) icon off-center vertically: y=%d..%d mid=%.1f (dy=%+.1f, chip mid=22.5)", model, icTop, icBot, mid, dy)
+		}
+	}
+}

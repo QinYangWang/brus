@@ -12,8 +12,8 @@ import (
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/feedback"
 	"github.com/QinYangWang/brus/components/field"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
-	"github.com/QinYangWang/brus/components/phosphor"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -53,31 +53,112 @@ func (a *app) toggleProject(name string) {
 	a.bump()
 }
 
+func (a *app) isProjectPinned(name string) bool {
+	return slices.Contains(a.pinnedProjects, name)
+}
+
+func (a *app) togglePinProject(name string) {
+	if name == "" {
+		return
+	}
+	if a.isProjectPinned(name) {
+		a.pinnedProjects = slices.DeleteFunc(a.pinnedProjects, func(x string) bool { return x == name })
+	} else {
+		a.pinnedProjects = append(a.pinnedProjects, name)
+	}
+	a.savePreferences()
+	a.bump()
+}
+
+func (a *app) archiveProjectSessions(project string) {
+	changed := false
+	for _, sess := range a.sessions {
+		if sess.Workspace == project && !a.isArchived(sess.ID) {
+			a.archivedSessions = append(a.archivedSessions, sess.ID)
+			a.pinnedSessions = slices.DeleteFunc(a.pinnedSessions, func(x string) bool { return x == sess.ID })
+			if a.snap.Session.ID == sess.ID {
+				a.snap = durable.Snapshot{}
+				a.chosen = false
+				a.clearDraft()
+			}
+			changed = true
+		}
+	}
+	if changed {
+		a.savePreferences()
+		a.syncState()
+	}
+}
+
+func (a *app) allProjectsCollapsed() bool {
+	groups := a.projectGroups()
+	if len(groups) == 0 {
+		return false
+	}
+	for _, proj := range groups {
+		if !a.collapsedProjects[proj] {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *app) toggleCollapseAllProjects() {
+	groups := a.projectGroups()
+	if len(groups) == 0 {
+		return
+	}
+	next := !a.allProjectsCollapsed()
+	if a.collapsedProjects == nil {
+		a.collapsedProjects = map[string]bool{}
+	}
+	for _, proj := range groups {
+		a.collapsedProjects[proj] = next
+	}
+	a.bump()
+}
+
 func (a *app) projectGroups() []string {
 	seen := map[string]bool{}
-	var out []string
-	for _, name := range a.info.Workspaces {
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+	var pinned, rest []string
+	add := func(name string) {
+		if name == "" || seen[name] {
+			return
 		}
+		seen[name] = true
+		if a.isProjectPinned(name) {
+			pinned = append(pinned, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	for _, name := range a.info.Workspaces {
+		add(name)
 	}
 	for _, sess := range a.sessions {
 		if a.isArchived(sess.ID) {
 			continue
 		}
-		if sess.Workspace != "" && !seen[sess.Workspace] {
-			seen[sess.Workspace] = true
-			out = append(out, sess.Workspace)
-		}
+		add(sess.Workspace)
 	}
-	return out
+	return append(pinned, rest...)
+}
+
+func (a *app) matchesSessionFilter(sess durable.Session) bool {
+	switch a.sessionFilter {
+	case 1:
+		return sess.Status == "running" || sess.Status == "children"
+	case 2:
+		return sess.Status == "waiting" || sess.Status == "unknown"
+	default:
+		return true
+	}
 }
 
 func (a *app) sessionsForProject(project string) []durable.Session {
 	var pinned, rest []durable.Session
 	for _, sess := range a.sessions {
-		if sess.Workspace != project || a.isArchived(sess.ID) {
+		if sess.Workspace != project || a.isArchived(sess.ID) || !a.matchesSessionFilter(sess) {
 			continue
 		}
 		if a.isPinned(sess.ID) {
@@ -86,7 +167,99 @@ func (a *app) sessionsForProject(project string) []durable.Session {
 			rest = append(rest, sess)
 		}
 	}
+	if a.sessionSort == 1 {
+		cmp := func(x, y durable.Session) int {
+			lx, ly := x.Title, y.Title
+			if lx == "" {
+				lx = x.Workspace
+			}
+			if ly == "" {
+				ly = y.Workspace
+			}
+			return strings.Compare(strings.ToLower(lx), strings.ToLower(ly))
+		}
+		slices.SortFunc(pinned, cmp)
+		slices.SortFunc(rest, cmp)
+	}
 	return append(pinned, rest...)
+}
+
+func (a *app) buildProjectMenu(m *ui.Menu, proj string) {
+	overlay.StyleMenu(m)
+	item := func(text string, svg *ui.SVG) *ui.MenuItem {
+		it := m.Item(text)
+		if ic := menuIcon(svg); ic != nil {
+			it.Icon(ic)
+		}
+		return it
+	}
+	pinLabel := a.tr("pinProject")
+	if a.isProjectPinned(proj) {
+		pinLabel = a.tr("unpinProject")
+	}
+	item(pinLabel, lucide.Pin).OnClick(func() {
+		a.togglePinProject(proj)
+	})
+	item(a.tr("newChat"), lucide.Compose).Disabled(a.busy).OnClick(func() {
+		a.choose(proj, false)
+	})
+	item(a.tr("projectSettings"), lucide.Gear).OnClick(func() {
+		a.settings("projects")
+	})
+	m.Separator()
+	item(a.tr("archiveProjectChats"), lucide.Archive).OnClick(func() {
+		a.archiveProjectSessions(proj)
+	})
+	m.Separator()
+	item(a.tr("removeProject"), lucide.Close).Danger().Disabled(a.c == nil || a.busy || !slices.Contains(a.info.Workspaces, proj)).OnClick(func() {
+		a.openRemoveProjectDialog(proj)
+	})
+}
+
+func (a *app) buildProjectsHeaderMenu(m *ui.Menu) {
+	overlay.StyleMenu(m)
+	sortSub := m.Submenu(a.tr("sortChats"), func(sub *ui.Menu) {
+		overlay.StyleMenu(sub)
+		sub.Item(a.tr("sortRecent")).Checked(a.sessionSort == 0).OnClick(func() {
+			a.sessionSort = 0
+			a.bump()
+		})
+		sub.Item(a.tr("sortName")).Checked(a.sessionSort == 1).OnClick(func() {
+			a.sessionSort = 1
+			a.bump()
+		})
+	})
+	if ic := menuIcon(lucide.Sliders); ic != nil {
+		sortSub.Icon(ic)
+	}
+	filterSub := m.Submenu(a.tr("filterChats"), func(sub *ui.Menu) {
+		overlay.StyleMenu(sub)
+		sub.Item(a.tr("filterAll")).Checked(a.sessionFilter == 0).OnClick(func() {
+			a.sessionFilter = 0
+			a.bump()
+		})
+		sub.Item(a.tr("filterRunning")).Checked(a.sessionFilter == 1).OnClick(func() {
+			a.sessionFilter = 1
+			a.bump()
+		})
+		sub.Item(a.tr("filterWaiting")).Checked(a.sessionFilter == 2).OnClick(func() {
+			a.sessionFilter = 2
+			a.bump()
+		})
+	})
+	if ic := menuIcon(lucide.Search); ic != nil {
+		filterSub.Icon(ic)
+	}
+	m.Separator()
+	collapseLabel := a.tr("collapseAllProjects")
+	if a.allProjectsCollapsed() {
+		collapseLabel = a.tr("expandAllProjects")
+	}
+	it := m.Item(collapseLabel)
+	if ic := menuIcon(lucide.Folder); ic != nil {
+		it.Icon(ic)
+	}
+	it.OnClick(a.toggleCollapseAllProjects)
 }
 
 func (a *app) isArchived(id string) bool {
@@ -145,14 +318,14 @@ func (a *app) buildSessionMenu(m *ui.Menu, sess durable.Session) {
 		}
 		return it
 	}
-	item(a.tr("rename"), phosphor.Pencil).OnClick(func() {
+	item(a.tr("rename"), lucide.Pencil).OnClick(func() {
 		a.openRenameDialog(sess)
 	})
 	pinLabel := a.tr("pin")
 	if a.isPinned(sess.ID) {
 		pinLabel = a.tr("unpin")
 	}
-	item(pinLabel, phosphor.Pin).OnClick(func() {
+	item(pinLabel, lucide.Pin).OnClick(func() {
 		a.togglePinSession(sess.ID)
 	})
 	m.Separator()
@@ -162,22 +335,22 @@ func (a *app) buildSessionMenu(m *ui.Menu, sess durable.Session) {
 		sub.Item(a.tr("copyConvID")).OnClick(func() { a.copyToClipboard(sess.ID) })
 		sub.Item(a.tr("copyProjectName")).OnClick(func() { a.copyToClipboard(sess.Workspace) })
 	})
-	if ic := menuIcon(phosphor.Copy); ic != nil {
+	if ic := menuIcon(lucide.Copy); ic != nil {
 		copySub.Icon(ic)
 	}
-	item(a.tr("forkSession"), phosphor.Git).Disabled(a.c == nil || a.busy).OnClick(func() {
+	item(a.tr("forkSession"), lucide.Git).Disabled(a.c == nil || a.busy).OnClick(func() {
 		a.forkSessionByID(sess)
 	})
 	m.Separator()
 	if sess.Status == "running" && sess.Run != "" {
-		item(a.tr("stop"), phosphor.StopCircle).Disabled(a.c == nil).OnClick(func() {
+		item(a.tr("stop"), lucide.StopCircle).Disabled(a.c == nil).OnClick(func() {
 			a.stopSessionRun(sess)
 		})
 	}
-	item(a.tr("archive"), phosphor.Archive).OnClick(func() {
+	item(a.tr("archive"), lucide.Archive).OnClick(func() {
 		a.archiveSession(sess.ID)
 	})
-	del := item(a.tr("delete"), phosphor.Trash).Danger()
+	del := item(a.tr("delete"), lucide.Trash).Danger()
 	if sess.Status == "running" || a.c == nil || a.busy {
 		del.Disabled(true)
 	}
@@ -554,7 +727,7 @@ func (a *app) createProjectDialog() {
 					action.Button(a.tr("chooseFolder"), action.ButtonProps{
 						Variant: action.Secondary,
 						Size:    action.SizeLG,
-						Icon:    phosphor.FolderPlus,
+						Icon:    lucide.FolderPlus,
 					}).Style(s.Height(34)).Disabled(a.newProjPicking || a.newProjBusy).OnClick(a.pickProjectFolder)
 				})
 			})
@@ -577,5 +750,124 @@ func (a *app) createProjectDialog() {
 			a.rev.Get()
 			return strings.TrimSpace(a.newProjNameSig.Get()) == "" || strings.TrimSpace(a.newProjPathSig.Get()) == "" || a.newProjBusy
 		}).OnClick(a.submitCreateProject)
+	})
+}
+
+func (a *app) openRemoveProjectDialog(name string) {
+	a.init()
+	a.removeProjName = name
+	a.removeProjError = ""
+	a.removeProjBusy = false
+	a.removeProjOpen = true
+	a.syncState()
+}
+
+func (a *app) confirmRemoveProject() {
+	name := strings.TrimSpace(a.removeProjName)
+	if name == "" || a.removeProjBusy || a.c == nil {
+		return
+	}
+	wc, ok := a.c.(client.WorkspacesClient)
+	if !ok {
+		a.removeProjError = a.tr("removeWorkspaceUnsupported")
+		a.syncState()
+		return
+	}
+	backend := a.c
+	a.removeProjBusy = true
+	a.removeProjError = ""
+	a.syncState()
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.runAsync(func() {
+		info, err := wc.RemoveWorkspace(ctx, name)
+		var list []durable.Session
+		if err == nil {
+			list, _ = backend.List(ctx)
+		}
+		a.postUI(func() {
+			a.removeProjBusy = false
+			if err != nil {
+				a.removeProjError = err.Error()
+				a.syncState()
+				return
+			}
+			a.info = info
+			a.pinnedProjects = slices.DeleteFunc(a.pinnedProjects, func(x string) bool { return x == name })
+			if a.collapsedProjects != nil {
+				delete(a.collapsedProjects, name)
+			}
+			removedIDs := map[string]bool{}
+			for _, sess := range a.sessions {
+				if sess.Workspace == name {
+					removedIDs[sess.ID] = true
+				}
+			}
+			if len(removedIDs) > 0 {
+				a.archivedSessions = slices.DeleteFunc(a.archivedSessions, func(id string) bool { return removedIDs[id] })
+				a.pinnedSessions = slices.DeleteFunc(a.pinnedSessions, func(id string) bool { return removedIDs[id] })
+			}
+			if list != nil {
+				a.sessions = list
+			} else {
+				a.sessions = slices.DeleteFunc(a.sessions, func(sess durable.Session) bool { return sess.Workspace == name })
+			}
+			if a.snap.Session.Workspace == name {
+				a.snap = durable.Snapshot{}
+				a.chosen = false
+				a.clearDraft()
+			}
+			if a.sessionProject == name {
+				a.sessionProject = ""
+			}
+			if len(a.info.Workspaces) == 0 {
+				a.workspace = 0
+			} else if a.workspace >= len(a.info.Workspaces) {
+				a.workspace = len(a.info.Workspaces) - 1
+			}
+			for i := range a.squad {
+				if a.squad[i].Workspace == name {
+					a.squad[i].Workspace = ""
+				}
+			}
+			a.removeProjOpen = false
+			a.removeProjName = ""
+			a.removeProjError = ""
+			a.savePreferences()
+			a.syncState()
+		})
+	})
+}
+
+func (a *app) removeProjectDialog() {
+	a.init()
+	feedback.Dialog(a.removeProjOpenSig, feedback.DialogProps{
+		Title:          a.tr("removeProject"),
+		TitleSize:      feedback.DialogTitleLG,
+		Width:          420,
+		BorderedFooter: true,
+	}, func() {
+		display.Text(func() string {
+			a.rev.Get()
+			return a.trf("removeProjectConfirmFmt", a.removeProjName)
+		}).Style(s.FontSize(13.5), s.TextColor(s.Palette.Text))
+		ui.Show(func() bool { a.rev.Get(); return a.removeProjError != "" }, func() {
+			display.Text(func() string { a.rev.Get(); return a.removeProjError }).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+		})
+	}, func() {
+		action.Button(a.tr("cancel"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).OnClick(func() {
+			a.removeProjOpen = false
+			a.syncState()
+		})
+		action.Button(a.tr("removeProject"), action.ButtonProps{
+			Variant: action.Danger,
+			Size:    action.SizeLG,
+			Pending: a.removeProjBusy,
+		}).Disabled(func() bool {
+			a.rev.Get()
+			return a.removeProjBusy
+		}).OnClick(a.confirmRemoveProject)
 	})
 }

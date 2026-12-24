@@ -19,6 +19,7 @@ type step struct {
 	attempt      int
 	job
 	kind, input, model, workspace string
+	userIntent                    string
 	policy                        agent.Policy
 	approved                      int
 	messages                      []ai.Message
@@ -132,6 +133,45 @@ func (r *Runtime) Decide(ctx context.Context, id string, allow bool) error {
 	}
 	return err
 }
+
+// Answer responds to a waiting ask_user task, records the user's answer as the
+// tool result entry, emits question.answered, and resumes the run.
+func (r *Runtime) Answer(ctx context.Context, taskID, answer string) error {
+	taskID = strings.TrimSpace(taskID)
+	answer = strings.TrimSpace(answer)
+	if taskID == "" || answer == "" {
+		return errors.New("answer required")
+	}
+	err := r.tx(ctx, func(t *sql.Tx) error {
+		var runID, sessionID, rawInput string
+		if e := t.QueryRow("SELECT t.run,r.session,t.input FROM task t JOIN run r ON r.id=t.run WHERE t.id=? AND t.state='waiting' AND r.status='waiting'", taskID).Scan(&runID, &sessionID, &rawInput); e != nil {
+			return e
+		}
+		var call ai.Call
+		if e := json.Unmarshal([]byte(rawInput), &call); e != nil || call.Function.Name != "ask_user" {
+			return errors.New("task is not a pending question")
+		}
+		j := job{ID: taskID, Run: runID, Session: sessionID}
+		if _, e := t.Exec("UPDATE task SET state='done' WHERE id=?", taskID); e != nil {
+			return e
+		}
+		if e := j.entry(t, ai.Message{Role: "tool", CallID: call.ID, Content: answer}, 0, ""); e != nil {
+			return e
+		}
+		if e := j.event(t, "question.answered", answer); e != nil {
+			return e
+		}
+		if e := j.event(t, "task.completed", "tool"); e != nil {
+			return e
+		}
+		_, e := t.Exec("UPDATE run SET status='running' WHERE id=?", runID)
+		return e
+	})
+	if err == nil {
+		r.notify()
+	}
+	return err
+}
 func (r *Runtime) Abort(ctx context.Context, id string) error {
 	var executing, childTask []string
 	running := func(t *sql.Tx, run string) ([]string, error) {
@@ -216,15 +256,39 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 			s.ID = ""
 			return e
 		}
+		if c.Function.Name == "ask_user" && r.cfg.Engine.Tools["ask_user"].Schema.Name == "ask_user" {
+			e = s.pause(t, "waiting", "question.asked", c.Function.Arguments)
+			s.ID = ""
+			return e
+		}
+		if s.approved == 0 && r.cfg.Engine.BeforeToolCall != nil {
+			var judged int
+			if e = t.QueryRow("SELECT count(*) FROM event WHERE task=? AND kind='tool.judged'", s.ID).Scan(&judged); e != nil {
+				return e
+			}
+			if judged == 0 {
+				_ = t.QueryRow("SELECT coalesce(prompt,'') FROM run WHERE id=?", s.Run).Scan(&s.userIntent)
+				s.preparing = true
+				_, e = t.Exec("UPDATE task SET state='preparing' WHERE id=?", s.ID)
+				return e
+			}
+		}
 		if s.policy != agent.Safe && s.approved == 0 && !r.cfg.ReadOnly && s.mode != "read" {
 			if s.policy == agent.Verify && (c.Function.Name == "write" || c.Function.Name == "edit") {
 				s.preparing = true
 				_, e = t.Exec("UPDATE task SET state='preparing' WHERE id=?", s.ID)
 				return e
 			}
-			e = s.pause(t, "waiting", "approval.requested", s.input)
-			s.ID = ""
-			return e
+			if tool := r.cfg.Engine.Tools[c.Function.Name]; s.mode == "write" && tool.SandboxWrite != nil && tool.SandboxWrite(c.Function.Arguments) {
+				if _, e = t.Exec("UPDATE task SET approved=1 WHERE id=?", s.ID); e != nil {
+					return e
+				}
+				s.approved = 1
+			} else {
+				e = s.pause(t, "waiting", "approval.requested", s.input)
+				s.ID = ""
+				return e
+			}
 		}
 	}
 	if _, e = t.Exec("UPDATE task SET state='running',attempt=attempt+1 WHERE id=?", s.ID); e != nil {
@@ -393,7 +457,10 @@ func (r *Runtime) execute(s step) {
 					if s.approved == 1 && s.policy == agent.Verify && (c.Function.Name == "write" || c.Function.Name == "edit") && !r.unchanged(ctx, s) {
 						failure = errors.New("file changed after preview")
 					} else {
-						result.Message = r.cfg.Engine.InvokeStream(ctx, r.workspaceRoot(s.workspace), c, s.approved == 1 && !r.cfg.ReadOnly && s.mode != "read", func(chunk string) error {
+						eng := r.cfg.Engine
+						// BeforeToolCall already ran outside transaction in prepare().
+						eng.BeforeToolCall = nil
+						result.Message = eng.InvokeStream(ctx, r.workspaceRoot(s.workspace), c, s.approved == 1 && !r.cfg.ReadOnly && s.mode != "read", func(chunk string) error {
 							return r.tx(ctx, func(t *sql.Tx) error { return s.event(t, "tool.output", chunk) })
 						})
 					}
@@ -407,6 +474,7 @@ func (r *Runtime) execute(s step) {
 	if ctx.Err() != nil {
 		return
 	}
+	runCompleted := false
 	err := r.tx(ctx, func(t *sql.Tx) error {
 		if e := t.QueryRow("SELECT state FROM task WHERE id=?", s.ID).Scan(&state); e != nil || state != "running" {
 			return e
@@ -423,10 +491,22 @@ func (r *Runtime) execute(s step) {
 			}
 			return s.finish(t, "failed", failure.Error())
 		}
-		return r.complete(t, s, result)
+		if e := r.complete(t, s, result); e != nil {
+			return e
+		}
+		if s.kind == "model" && r.cfg.AutoTitle {
+			var status string
+			if e := t.QueryRow("SELECT status FROM run WHERE id=?", s.Run).Scan(&status); e == nil && status == "completed" {
+				runCompleted = true
+			}
+		}
+		return nil
 	})
 	if err != nil && ctx.Err() == nil {
 		slog.Error("commit failed; restart for recovery", "err", err)
+	}
+	if err == nil && runCompleted {
+		r.maybeAutoTitle(s.Session, s.model)
 	}
 }
 func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
@@ -480,10 +560,7 @@ func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
 			if e != nil {
 				return e
 			}
-			p := r.cfg.Engine.Tools[c.Function.Name].Replay
-			if p == "" {
-				p = agent.Never
-			}
+			p := r.cfg.Engine.Tools[c.Function.Name].PolicyFor(c.Function.Arguments)
 			if e = s.event(t, "tool.requested", string(b)); e != nil {
 				return e
 			}

@@ -27,6 +27,7 @@ type app struct {
 	preferencesState
 	appearanceOptions
 	botAvatarState
+	squadState
 	shortcuts                map[string][]string
 	recording, shortcutError string
 	conversationState
@@ -60,9 +61,16 @@ type app struct {
 	sideTab, sideQuery  string
 	sideURL             string
 	sideView            *editor.State
+	sideShowFileList    bool
+	sideSelectedFile    string
+	sideTerms           map[string]*dcomp.TerminalSession
+	newTerminal         func(dir string) (*dcomp.TerminalSession, error)
 	promptFocus         bool
 	epoch               int
 	collapsedProjects   map[string]bool
+	pinnedProjects      []string
+	sessionSort         int // 0: recent, 1: name
+	sessionFilter       int // 0: all, 1: running, 2: waiting
 	archivedSessions    []string
 	pinnedSessions      []string
 	createProjOpen      bool
@@ -72,11 +80,18 @@ type app struct {
 	newProjError        string
 	newProjBusy         bool
 	newProjPicking      bool
+	removeProjOpen      bool
+	removeProjName      string
+	removeProjError     string
+	removeProjBusy      bool
 	renameOpen          bool
 	renameSessionID     string
 	renameTitle         string
 	renameError         string
 	renameBusy          bool
+	questionInput       string
+	questionSelected    map[string]bool
+	questionTaskID      string
 
 	// MyGo 1.0 retained-mode signals (lazily initialized by init()).
 	rev               *ui.Signal[int]
@@ -98,8 +113,11 @@ type app struct {
 	createProjOpenSig *ui.Signal[bool]
 	newProjNameSig    *ui.Signal[string]
 	newProjPathSig    *ui.Signal[string]
+	removeProjOpenSig *ui.Signal[bool]
 	renameOpenSig     *ui.Signal[bool]
 	renameTitleSig    *ui.Signal[string]
+	questionInputSig  *ui.Signal[string]
+	summaryTasksOpen  *ui.Signal[bool]
 	signalsBound      bool
 }
 
@@ -126,8 +144,11 @@ func (a *app) init() {
 	a.createProjOpenSig = ui.NewSignal(a.createProjOpen)
 	a.newProjNameSig = ui.NewSignal(a.newProjName)
 	a.newProjPathSig = ui.NewSignal(a.newProjPath)
+	a.removeProjOpenSig = ui.NewSignal(a.removeProjOpen)
 	a.renameOpenSig = ui.NewSignal(a.renameOpen)
 	a.renameTitleSig = ui.NewSignal(a.renameTitle)
+	a.questionInputSig = ui.NewSignal(a.questionInput)
+	a.summaryTasksOpen = ui.NewSignal(true)
 	if a.listScroll == nil {
 		a.listScroll = ui.NewScrollState()
 	}
@@ -136,6 +157,7 @@ func (a *app) init() {
 	}
 	a.prov.init()
 	a.initAvatar()
+	a.initSquad()
 }
 
 func setSig[T comparable](sig *ui.Signal[T], v T) {
@@ -171,10 +193,13 @@ func (a *app) syncState() {
 	setSig(a.createProjOpenSig, a.createProjOpen)
 	setSig(a.newProjNameSig, a.newProjName)
 	setSig(a.newProjPathSig, a.newProjPath)
+	setSig(a.removeProjOpenSig, a.removeProjOpen)
 	setSig(a.renameOpenSig, a.renameOpen)
 	setSig(a.renameTitleSig, a.renameTitle)
+	setSig(a.questionInputSig, a.questionInput)
 	a.prov.sync()
 	setSig(a.avatarOpenSig, a.avatarOpen)
+	a.syncSquad()
 	a.rev.Set(a.rev.Peek() + 1)
 }
 
@@ -210,10 +235,13 @@ func (a *app) bindSignals() {
 	ui.Watch(a.createProjOpenSig.Get, func(v, _ bool) { a.createProjOpen = v })
 	ui.Watch(a.newProjNameSig.Get, func(v, _ string) { a.newProjName = v })
 	ui.Watch(a.newProjPathSig.Get, func(v, _ string) { a.newProjPath = v })
+	ui.Watch(a.removeProjOpenSig.Get, func(v, _ bool) { a.removeProjOpen = v })
 	ui.Watch(a.renameOpenSig.Get, func(v, _ bool) { a.renameOpen = v })
 	ui.Watch(a.renameTitleSig.Get, func(v, _ string) { a.renameTitle = v })
+	ui.Watch(a.questionInputSig.Get, func(v, _ string) { a.questionInput = v })
 	a.prov.bind()
 	ui.Watch(a.avatarOpenSig.Get, func(v, _ bool) { a.avatarOpen = v })
+	a.bindSquad()
 }
 
 func Run(c client.Client, host string) error {
@@ -233,6 +261,7 @@ func RunTargets(targets []Target) error {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(windowOptions(a.view))
 		a.window = win
+		win.OnClosed(a.closeAllTerminals)
 		a.syncWindowButtonTheme(win)
 		a.dispatch = func(fn func()) {
 			win.Update(func() {
@@ -389,10 +418,12 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 				a.progress = ""
 				a.connection = "已连接"
 				a.busy = false
-				if openChange && (prevChangeTask != snap.Change.Task || a.sideTab != "变更") {
+				if openChange && (prevChangeTask != snap.Change.Task || canonicalSideTab(a.sideTab) != "files") {
 					a.sideOpen = true
 					a.summaryOpen = false
-					a.setSideTab("变更")
+					a.sideShowFileList = false
+					a.sideSelectedFile = ""
+					a.setSideTab("files")
 				}
 				if a.workspace >= len(info.Workspaces) {
 					a.workspace = 0
@@ -450,7 +481,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 				})
 			case "thinking.completed":
 				update(func() { a.progress = "" })
-			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved":
+			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "question.asked", "question.answered":
 				var err error
 				seq, err = refresh()
 				if err != nil {

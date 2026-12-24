@@ -2,7 +2,7 @@
 package field
 
 import (
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -126,7 +126,7 @@ func SearchInput(value *ui.Signal[string], label string, props ...InputProps) *u
 		p = props[0]
 	}
 	if p.Icon == nil {
-		p.Icon = phosphor.Search
+		p.Icon = lucide.Search
 	}
 	return Input(value, label, p)
 }

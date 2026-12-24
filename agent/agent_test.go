@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoop(t *testing.T) {
@@ -66,5 +67,47 @@ func TestInvokeRichTool(t *testing.T) {
 	}
 	if big := e.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "c3", Function: ai.Function{Name: "too_big", Arguments: "{}"}}, false); !strings.Contains(big.Content, "too large") || len(big.Images) != 0 {
 		t.Fatalf("expected image size cap error, got %+v", big)
+	}
+}
+
+func TestToolClassifyAndTimeout(t *testing.T) {
+	e := agent.Engine{
+		Tools: map[string]agent.Tool{
+			"dyn": {
+				Schema: ai.Schema{Name: "dyn"},
+				Replay: agent.Never,
+				Classify: func(raw string) agent.Policy {
+					if strings.Contains(raw, `"ro":true`) {
+						return agent.Safe
+					}
+					return agent.Never
+				},
+				Execute: func(context.Context, string, string) (string, error) {
+					return "ran", nil
+				},
+			},
+			"slow": {
+				Schema:  ai.Schema{Name: "slow"},
+				Replay:  agent.Safe,
+				Timeout: 40 * time.Millisecond,
+				Execute: func(ctx context.Context, _ string, _ string) (string, error) {
+					select {
+					case <-time.After(time.Second):
+						return "late", nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				},
+			},
+		},
+	}
+	if got := e.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "1", Function: ai.Function{Name: "dyn", Arguments: `{"ro":true}`}}, false).Content; got != "ran" {
+		t.Fatalf("expected classified Safe call to run unapproved, got %q", got)
+	}
+	if got := e.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "2", Function: ai.Function{Name: "dyn", Arguments: `{"ro":false}`}}, false).Content; !strings.Contains(got, "denied") {
+		t.Fatalf("expected classified Never call to be denied unapproved, got %q", got)
+	}
+	if got := e.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "3", Function: ai.Function{Name: "slow", Arguments: `{}`}}, false).Content; !strings.Contains(got, "deadline exceeded") {
+		t.Fatalf("expected custom Tool.Timeout deadline exceeded, got %q", got)
 	}
 }

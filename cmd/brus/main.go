@@ -101,18 +101,23 @@ func run() error {
 		return c.Watch(ctx, id, 0, func(v durable.Event) error { return printJSON(v, nil) })
 	case "new", "chat":
 		w, m := os.Getenv("BRUS_WORKSPACE"), os.Getenv("BRUS_MODEL")
-		if w == "" {
-			w = "local"
-		}
-		if m == "" {
+		if w == "" || m == "" {
 			info, err := c.Info(ctx)
 			if err != nil {
 				return err
 			}
-			if len(info.Models) == 0 {
-				return errors.New("no model configured: set MAGPIE_API_KEY or BRUS_MODEL")
+			if w == "" {
+				if len(info.Workspaces) == 0 {
+					return errors.New("no workspace configured: set BRUS_ROOTS or add a project in brus-desktop")
+				}
+				w = info.Workspaces[0]
 			}
-			m = info.Models[0]
+			if m == "" {
+				if len(info.Models) == 0 {
+					return errors.New("no model configured: set MAGPIE_API_KEY or BRUS_MODEL")
+				}
+				m = info.Models[0]
+			}
 		}
 		id, e = c.Create(ctx, durable.Session{Mode: os.Getenv("BRUS_MODE"), Effort: os.Getenv("BRUS_EFFORT"), Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
 		if e != nil {

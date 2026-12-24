@@ -8,7 +8,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/layout"
-	"github.com/QinYangWang/brus/components/phosphor"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	conversationGutter = 24
-	conversationWidth  = 800
+	conversationGutter = 28
+	conversationWidth  = 760
 	composerBottom     = 16
 )
 
@@ -51,7 +51,7 @@ func Conversation(transcript func(*ui.Signal[float32]), prompt func()) {
 // ConversationList renders the virtualized transcript list with a flush scrollbar.
 func ConversationList[T any](scroll *ui.ScrollState, items func() []T, key func(T) string, row func(T, ui.ListRow)) {
 	list := ui.List(items, key, row)
-	list.FollowEnd().TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.MinWidth(0), s.Gap(24)).ScrollbarStyle(ui.ScrollbarStyle{Flush: true, TrackWidth: 14, ThumbWidth: 7})
+	list.FollowEnd().TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.MinWidth(0), s.Gap(20)).ScrollbarStyle(ui.ScrollbarStyle{Flush: true, TrackWidth: 14, ThumbWidth: 7})
 }
 
 // ConversationTurn wraps one conversation turn inside the centered 800 DIP column.
@@ -78,38 +78,50 @@ func ConversationEmpty(clearance *ui.Signal[float32], content func()) {
 	})
 }
 
+// DayDivider renders a quiet centered date label flanked by faint hairlines.
+func DayDivider(label string) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(4, 0)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(theme.Colors.BorderSubtle))
+		display.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(theme.Colors.BorderSubtle))
+	})
+}
+
 // UserMessage renders a borderless, right-aligned user prompt bubble.
 func UserMessage(text string, size float32) {
 	ui.Text(text).Selectable().Style(
 		s.FontSize(size),
-		s.FixedLineHeight(size*1.5),
+		s.FixedLineHeight(size*1.55),
 		s.TextColor(s.Palette.Text),
 		s.Background(theme.Colors.Component),
 		s.Radius(theme.Radius3XL),
-		s.Padding(10, 15),
-		s.MaxWidth(s.Percent(84)),
+		s.Padding(9, 16),
+		s.MaxWidth(s.Percent(72)),
 	)
 }
 
 // CollapsibleTrace renders a collapsible tool-execution trace with rotating chevron.
+// When icon is nil, only the label and chevron render for a minimal editorial look.
 func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, content func()) {
 	parts := ui.CollapsibleBase(open)
 	trig := parts.Trigger.Style(
 		s.AlignSelf(s.Start),
 		s.Align(s.Center),
-		s.Height(28),
-		s.Gap(6),
+		s.Height(26),
+		s.Gap(5),
 		s.Padding(0, 6, 0, 0),
 		s.Radius(theme.RadiusMD),
 		s.TextColor(s.Palette.TextMuted),
 		s.Hover(s.TextColor(s.Palette.Text)),
 	)
 	trig.Children(func() {
-		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted))
+		if icon != nil {
+			ui.Icon(icon).Style(s.Width(13.5), s.Height(13.5), s.TextColor(s.Palette.TextMuted))
+		}
 		ui.Text(traceLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-		ui.Icon(phosphor.CaretRight).Style(
-			s.Width(12),
-			s.Height(12),
+		ui.Icon(lucide.ChevronRight).Style(
+			s.Width(11),
+			s.Height(11),
 			s.TextColor(s.Palette.TextMuted),
 			s.Dynamic(func() s.Attr {
 				if open.Get() {
@@ -125,7 +137,7 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 			s.Width(s.Fill),
 			s.Margin(2, 0, 0, 6),
 			s.Padding(0, 0, 0, 12),
-			s.BorderColor(theme.Colors.BorderDefault),
+			s.BorderColor(theme.Colors.BorderSubtle),
 			s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
 			s.Gap(2),
 		)
@@ -161,7 +173,7 @@ func TraceRow(p TraceRowProps) {
 	if expandable {
 		btn := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(
 			s.Width(s.Fill),
-			s.Height(28),
+			s.Height(26),
 			s.Justify(s.Start),
 			s.Gap(8),
 			s.Padding(0, 4, 0, 0),
@@ -179,7 +191,7 @@ func TraceRow(p TraceRowProps) {
 	}
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.Height(28),
+		s.Height(26),
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(0, 4, 0, 0),
@@ -212,7 +224,7 @@ func traceRowContent(p TraceRowProps, expandable bool) {
 		})
 	}
 	if expandable {
-		ui.Icon(phosphor.CaretRight).Style(
+		ui.Icon(lucide.ChevronRight).Style(
 			s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted),
 			s.Dynamic(func() s.Attr {
 				if p.Open.Get() {
@@ -248,13 +260,13 @@ func StarterRow(icon *ui.SVG, label, key string, disabled bool, onClick func()) 
 func traceOutputPanel(output string) {
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Margin(2, 0, 6, 22),
-		s.Padding(8, 10),
-		s.Radius(theme.RadiusMD),
+		s.Margin(2, 0, 6, 20),
+		s.Padding(8, 12),
+		s.Radius(theme.RadiusLG),
 		s.Background(theme.Colors.Card),
 	).Children(func() {
 		layout.ScrollAreaMax(200).Children(func() {
-			display.Text(output).Selectable().Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			display.Text(output).Selectable().Style(s.Font(theme.FontMono), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 }
