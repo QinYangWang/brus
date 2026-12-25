@@ -34,16 +34,25 @@ func effortIndexFromName(e string) int {
 	}
 }
 
+const (
+	modeTrust = iota
+	modeAsk
+	modeRead
+	modeWrite
+)
+
+var sessionModes = [...]string{"trust", "ask", "read", "write"}
+
 func modeIndexFromName(m string) int {
 	switch m {
-	case "read":
-		return 1
-	case "write":
-		return 2
 	case "trust":
-		return 3
+		return modeTrust
+	case "read":
+		return modeRead
+	case "write":
+		return modeWrite
 	default:
-		return 0
+		return modeAsk
 	}
 }
 
@@ -53,7 +62,11 @@ func (a *app) submissionProfile() durable.SubmissionProfile {
 	if slices.Contains(a.info.ModelsWithoutEffort, model) {
 		effort = ""
 	}
-	return durable.SubmissionProfile{Model: model, Effort: effort, Mode: []string{"ask", "read", "write", "trust"}[a.mode]}
+	mode := sessionModes[modeTrust]
+	if a.mode >= 0 && a.mode < len(sessionModes) {
+		mode = sessionModes[a.mode]
+	}
+	return durable.SubmissionProfile{Model: model, Effort: effort, Mode: mode}
 }
 
 func (a *app) isActiveSession() bool {
@@ -188,7 +201,7 @@ func (a *app) prompt() {
 				hostLabel = a.tr("hostLocal")
 			}
 			if len(a.targets) > 1 {
-				action.Button(hostLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Device}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5), style.TextColor(style.Palette.Text)).Disabled(a.busy || a.picking).OnClick(func() { a.settings("devices") })
+				action.Button(hostLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Device}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5), style.TextColor(style.Palette.Text)).Disabled(a.busy || a.picking).OnClick(func() { a.show("add-project") })
 			} else {
 				ui.Row().Style(style.Height(24), style.Align(style.Center), style.Gap(5), style.Padding(0, 4)).Children(func() {
 					display.IconMuted(lucide.Device, 14)
@@ -209,6 +222,25 @@ func (a *app) prompt() {
 				projLabel = a.tr("chooseProject")
 			}
 			action.Button(projLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Folder}).Style(style.Height(24), style.Padding(0, 6), style.MaxWidth(180), style.Shrink(1), style.MinWidth(44), style.FontSize(12.5), style.TextColor(style.Palette.TextMuted)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
+
+			shipLabel := a.tr("chatMode")
+			shipVariant := action.Transparent
+			if a.shipMode {
+				shipLabel = a.tr("shipMode")
+				shipVariant = action.Secondary
+			}
+			action.Button(shipLabel, action.ButtonProps{Variant: shipVariant, Size: action.SizeSM, Icon: lucide.Git}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5)).Disabled(a.busy || a.picking).OnClick(func() {
+				a.shipMode = !a.shipMode
+				a.bump()
+			})
+			if a.shipMode {
+				autoKeys := [...]string{"autonomyAutopilot", "autonomyPR", "autonomyLocal"}
+				autoLabel := a.tr(autoKeys[a.shipAutonomy%len(autoKeys)])
+				action.Button(autoLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5), style.TextColor(style.Palette.TextMuted)).Disabled(a.busy || a.picking).OnClick(func() {
+					a.shipAutonomy = (a.shipAutonomy + 1) % len(autoKeys)
+					a.bump()
+				})
+			}
 		})
 	}
 

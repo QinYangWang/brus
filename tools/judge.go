@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/QinYangWang/brus/agent"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // ToolJudge evaluates an ambiguous tool call using a fast local or remote
@@ -24,9 +26,11 @@ type ToolJudge interface {
 
 // JudgeGateOptions configures timeout, risk threshold, and memoization for NewJudgeGate.
 type JudgeGateOptions struct {
-	Timeout          time.Duration
-	MaxAutoAllowRisk float64
-	CacheSize        int
+	Timeout            time.Duration
+	MaxAutoAllowRisk   float64
+	BlockDangerous     bool
+	BlockRiskThreshold float64
+	CacheSize          int
 }
 
 func (o JudgeGateOptions) withDefaults() JudgeGateOptions {
@@ -36,10 +40,91 @@ func (o JudgeGateOptions) withDefaults() JudgeGateOptions {
 	if o.MaxAutoAllowRisk <= 0 {
 		o.MaxAutoAllowRisk = 0.35
 	}
+	if o.BlockRiskThreshold <= 0 {
+		o.BlockRiskThreshold = 0.75
+	}
 	if o.CacheSize <= 0 {
 		o.CacheSize = 256
 	}
 	return o
+}
+
+func isCatastrophicDelete(command string) bool {
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	file, err := parser.Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	bad := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if bad || node == nil {
+			return false
+		}
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		name, ok := literalWord(call.Args[0])
+		if !ok || filepath.Base(name) != "rm" {
+			return true
+		}
+		recursive := false
+		endFlags := false
+		for _, w := range call.Args[1:] {
+			arg, ok := literalWord(w)
+			if !ok {
+				continue
+			}
+			if !endFlags && arg == "--" {
+				endFlags = true
+				continue
+			}
+			if !endFlags && strings.HasPrefix(arg, "--") {
+				if arg == "--recursive" {
+					recursive = true
+				}
+				continue
+			}
+			if !endFlags && strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				if strings.ContainsAny(arg[1:], "rR") {
+					recursive = true
+				}
+				continue
+			}
+			if !recursive {
+				continue
+			}
+			trimmed := strings.TrimSpace(arg)
+			cleaned := filepath.Clean(trimmed)
+			if trimmed == "." || trimmed == "./" || trimmed == "*" || trimmed == ".." || trimmed == "/" ||
+				cleaned == "." || cleaned == ".." || cleaned == "/" || cleaned == "*" {
+				bad = true
+				return false
+			}
+		}
+		return true
+	})
+	return bad
+}
+
+func isDangerousShellCall(raw string) (dangerous bool, bypassOnly bool, reason string) {
+	var sa struct {
+		Command       string `json:"command"`
+		BypassSandbox bool   `json:"bypass_sandbox"`
+	}
+	if json.Unmarshal([]byte(raw), &sa) != nil || strings.TrimSpace(sa.Command) == "" {
+		return true, false, "invalid or empty shell command"
+	}
+	if ClassifyShellCommand(sa.Command, false) == ShellDangerous {
+		return true, false, "dangerous shell command blocked by Beagle"
+	}
+	if isCatastrophicDelete(sa.Command) {
+		return true, false, "destructive recursive deletion blocked by Beagle"
+	}
+	if sa.BypassSandbox {
+		return false, true, "unsandboxed command requires confirmation"
+	}
+	return false, false, ""
 }
 
 // NewJudgeGate wraps a ToolJudge as an agent.ToolGate with read-only fast paths,
@@ -63,22 +148,24 @@ func NewJudgeGate(j ToolJudge, opts JudgeGateOptions) agent.ToolGate {
 			return agent.ToolGateResult{Decision: agent.GateAllow, Source: "rule"}
 		}
 		isDangerousShell := false
-		if in.ToolName == "shell" {
+		isBypassOnly := false
+		dangerReason := ""
+		if in.ToolName == "shell" || in.ToolName == "bash" {
 			var sa struct {
 				Command       string `json:"command"`
 				BypassSandbox bool   `json:"bypass_sandbox"`
 			}
-			if json.Unmarshal([]byte(in.Arguments), &sa) == nil {
-				switch ClassifyShellCommand(sa.Command, sa.BypassSandbox) {
-				case ShellReadOnly:
-					if SandboxAvailable() {
-						return agent.ToolGateResult{Decision: agent.GateAllow, Source: "rule"}
-					}
-				case ShellDangerous:
-					isDangerousShell = true
+			if json.Unmarshal([]byte(in.Arguments), &sa) == nil && !sa.BypassSandbox && ClassifyShellCommand(sa.Command, false) == ShellReadOnly && SandboxAvailable() {
+				return agent.ToolGateResult{Decision: agent.GateAllow, Source: "rule"}
+			}
+			isDangerousShell, isBypassOnly, dangerReason = isDangerousShellCall(in.Arguments)
+			if cfg.BlockDangerous && isDangerousShell {
+				return agent.ToolGateResult{
+					Decision: agent.GateBlock,
+					Risk:     1.0,
+					Source:   "beagle",
+					Reason:   dangerReason,
 				}
-			} else {
-				isDangerousShell = true
 			}
 		}
 
@@ -87,7 +174,7 @@ func NewJudgeGate(j ToolJudge, opts JudgeGateOptions) agent.ToolGate {
 		cached, ok := cache[ck]
 		mu.Unlock()
 		if ok {
-			return clampJudgeResult(cached, isDangerousShell, cfg.MaxAutoAllowRisk)
+			return clampJudgeResult(cached, isDangerousShell, isBypassOnly, dangerReason, cfg)
 		}
 
 		jctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -120,23 +207,47 @@ func NewJudgeGate(j ToolJudge, opts JudgeGateOptions) agent.ToolGate {
 		}
 		cache[ck] = res
 		mu.Unlock()
-		return clampJudgeResult(res, isDangerousShell, cfg.MaxAutoAllowRisk)
+		return clampJudgeResult(res, isDangerousShell, isBypassOnly, dangerReason, cfg)
 	}
 }
 
-func clampJudgeResult(res agent.ToolGateResult, isDangerousShell bool, maxAllowRisk float64) agent.ToolGateResult {
-	// Dangerous shell calls can be upgraded to Block by the judge, never downgraded to Allow.
-	if isDangerousShell && res.Decision == agent.GateAllow {
-		res.Decision = agent.GateAsk
+func clampJudgeResult(res agent.ToolGateResult, isDangerousShell, isBypassOnly bool, dangerReason string, cfg JudgeGateOptions) agent.ToolGateResult {
+	if cfg.BlockDangerous && isDangerousShell {
+		res.Decision = agent.GateBlock
+		if res.Risk < 1.0 {
+			res.Risk = 1.0
+		}
 		if res.Reason == "" {
-			res.Reason = "dangerous or unsandboxed shell command requires confirmation"
+			res.Reason = dangerReason
+		}
+		if res.Source == "" {
+			res.Source = "beagle"
 		}
 		return res
 	}
-	if res.Decision == agent.GateAllow && res.Risk >= maxAllowRisk {
+	if cfg.BlockDangerous && res.Risk >= cfg.BlockRiskThreshold {
+		res.Decision = agent.GateBlock
+		if res.Reason == "" {
+			res.Reason = fmt.Sprintf("risk %.2f exceeds block threshold %.2f", res.Risk, cfg.BlockRiskThreshold)
+		}
+		return res
+	}
+	// Dangerous or unsandboxed shell calls can be upgraded to Block by the judge, never downgraded to Allow.
+	if (isDangerousShell || isBypassOnly) && res.Decision == agent.GateAllow {
 		res.Decision = agent.GateAsk
 		if res.Reason == "" {
-			res.Reason = fmt.Sprintf("risk %.2f exceeds auto-allow threshold %.2f", res.Risk, maxAllowRisk)
+			if dangerReason != "" {
+				res.Reason = dangerReason
+			} else {
+				res.Reason = "dangerous or unsandboxed shell command requires confirmation"
+			}
+		}
+		return res
+	}
+	if res.Decision == agent.GateAllow && res.Risk >= cfg.MaxAutoAllowRisk {
+		res.Decision = agent.GateAsk
+		if res.Reason == "" {
+			res.Reason = fmt.Sprintf("risk %.2f exceeds auto-allow threshold %.2f", res.Risk, cfg.MaxAutoAllowRisk)
 		}
 	}
 	return res

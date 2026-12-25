@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +27,11 @@ const (
 )
 
 type conversationState struct {
-	expanded map[string]*ui.Signal[bool]
+	expanded         map[string]*ui.Signal[bool]
+	traceAutoState   map[string]bool
+	traceUserToggled map[string]bool
+	traceWasWorking  map[string]bool
+	seenPartKeys     map[string]bool
 }
 
 func (s *conversationState) conversationStateMarker() *conversationState { return s }
@@ -59,7 +62,7 @@ func conversationStateFor(a *app) *conversationState {
 
 func (a *app) conversation() {
 	a.init()
-	dcomp.Conversation(func(clearance *ui.Signal[float32]) {
+	dcomp.ConversationWithScrollJump(a.listScroll, a.tr("scrollToBottom"), func(clearance *ui.Signal[float32]) {
 		ui.DynamicOn(func() *ui.ScrollState { a.rev.Get(); return a.listScroll }, func(scroll *ui.ScrollState) {
 			ui.DynamicOn(func() bool { a.rev.Get(); return len(a.snap.Entries) == 0 && a.snap.Partial == "" }, func(empty bool) {
 				if !empty {
@@ -70,7 +73,6 @@ func (a *app) conversation() {
 			})
 		})
 	}, func() {
-		a.trustPromptCard()
 		a.subagentRunningDock()
 		a.subagentStatusDock()
 		a.prompt()
@@ -192,31 +194,40 @@ func (a *app) conversationFooter() {
 	}, a.conversationActivity)
 	ui.Show(func() bool {
 		a.rev.Get()
-		return a.isActiveSession() && a.progressSig.Get() != ""
-	}, func() {
-		ui.Column().Style(style.Gap(4)).Children(func() {
-			display.Text(func() string { a.rev.Get(); return a.tr("liveOutput") }).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
-			layout.ScrollAreaMax(96).Children(func() {
-				display.Text(a.progressSig.Get).Selectable()
-			})
-		})
-	})
-	ui.Show(func() bool {
-		a.rev.Get()
 		return a.snap.Question != nil
 	}, func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			a.conversationQuestion(a.snap.Session)
+		ui.Column().Style(
+			style.Enter(style.Opacity(0), style.Translate(0, 8)),
+			style.Exit(style.Opacity(0), style.Translate(0, 4)),
+			ui.Animate(&ui.Transition{
+				Opacity: true, Pose: true,
+				Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}},
+				ExitDuration: 160 * time.Millisecond, ExitEase: ui.EaseOut,
+			}),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				a.conversationQuestion(a.snap.Session)
+			})
 		})
 	})
 	ui.Show(func() bool {
 		a.rev.Get()
 		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "files" && a.sideShowingChange())
 	}, func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			a.conversationApproval(a.snap.Session)
+		ui.Column().Style(
+			style.Enter(style.Opacity(0), style.Translate(0, 8)),
+			style.Exit(style.Opacity(0), style.Translate(0, 4)),
+			ui.Animate(&ui.Transition{
+				Opacity: true, Pose: true,
+				Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}},
+				ExitDuration: 160 * time.Millisecond, ExitEase: ui.EaseOut,
+			}),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				a.conversationApproval(a.snap.Session)
+			})
 		})
 	})
 	ui.Show(func() bool {
@@ -244,7 +255,7 @@ func (a *app) conversationActivity() {
 			switch {
 			case a.snap.Partial != "":
 				detail = a.tr("receivingReply")
-			case a.progress != "":
+			case a.snap.PartialThinking != "" || hasLiveToolOutput(a.snap.Tasks):
 				detail = a.tr("runningTool")
 			default:
 				detail = a.tr("generatingReply")
@@ -264,6 +275,9 @@ func (a *app) conversationActivity() {
 		case "failed":
 			title, color = a.tr("runFailed"), style.Palette.Danger
 			detail = a.notice
+			if detail == "" && a.snap.Error != "" {
+				detail = a.modelError(a.snap.Error)
+			}
 			if detail == "" {
 				detail = a.tr("runFailedDetail")
 			}
@@ -386,7 +400,7 @@ func (a *app) conversationApproval(s durable.Session) {
 			})
 			if s.Status != "unknown" {
 				if _, ok := a.c.(client.SessionModeClient); ok {
-					action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(a.applySessionTrust(false)).Tooltip(a.tr("trustSessionTip"))
+					action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(a.applySessionTrust).Tooltip(a.tr("trustSessionTip"))
 				}
 			}
 			action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
@@ -396,110 +410,33 @@ func (a *app) conversationApproval(s durable.Session) {
 	})
 }
 
-func (a *app) currentTrustWorkspace() string {
-	if a.snap.Session.ID != "" && a.snap.Session.Workspace != "" {
-		return a.snap.Session.Workspace
+// applySessionTrust switches the current session to Pi-style trust mode and
+// approves any pending tool call.
+func (a *app) applySessionTrust() {
+	a.init()
+	sid := a.snap.Session.ID
+	if sid == "" {
+		return
 	}
-	if a.workspace >= 0 && a.workspace < len(a.info.Workspaces) {
-		return a.info.Workspaces[a.workspace]
+	a.mode = modeTrust
+	setSig(a.modeSig, modeTrust)
+	if a.c == nil {
+		a.bump()
+		return
 	}
-	return ""
-}
-
-func (a *app) isWorkspaceTrusted(ws string) bool {
-	return ws != "" && slices.Contains(a.trustedProjects, ws)
-}
-
-func (a *app) trustPromptKey() string {
-	if a.snap.Session.ID != "" {
-		return a.snap.Session.ID
-	}
-	return "fresh:" + a.currentTrustWorkspace()
-}
-
-func (a *app) shouldShowTrustPrompt() bool {
-	if a.snap.Session.Parent != "" || a.isWorkspaceTrusted(a.currentTrustWorkspace()) {
-		return false
-	}
-	if a.currentTrustWorkspace() == "" || a.trustDeclined[a.trustPromptKey()] {
-		return false
-	}
-	if a.snap.Session.ID != "" {
-		return a.snap.Session.Mode == "ask" || a.snap.Session.Mode == ""
-	}
-	return a.mode != 3
-}
-
-func (a *app) trustPromptCard() {
-	ui.Show(func() bool {
-		a.rev.Get()
-		return a.shouldShowTrustPrompt()
-	}, func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Width(style.Fill), style.Margin(0, 0, 8, 0), style.Padding(12, 14), style.Gap(8)).Children(func() {
-				display.Text(a.tr("trustCardTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(13), style.TextColor(style.Palette.Text))
-				display.Text(a.currentTrustWorkspace()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
-				display.Text(a.tr("trustCardBody")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
-				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-					action.Button(a.tr("trustAlways"), action.ButtonProps{Variant: action.Primary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(true))
-					action.Button(a.tr("trustSessionOnly"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(false))
-					action.Button(a.tr("trustDecline"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
-						if a.trustDeclined == nil {
-							a.trustDeclined = map[string]bool{}
-						}
-						a.trustDeclined[a.trustPromptKey()] = true
-						if a.snap.Session.ID == "" {
-							a.mode = 0
-							setSig(a.modeSig, 0)
-						}
-						a.bump()
-					})
-				})
-			})
-		})
+	mc, _ := a.c.(client.SessionModeClient)
+	task := a.snap.Approval
+	a.load(sid, "", func(ctx context.Context) error {
+		if mc != nil {
+			if err := mc.SetSessionMode(ctx, sid, "trust"); err != nil {
+				return err
+			}
+		}
+		if task != "" {
+			return a.c.Decide(ctx, task, true)
+		}
+		return nil
 	})
-}
-
-// applySessionTrust switches the current session (or the new-chat draft) to
-// Pi-style trust mode and approves any pending tool call. When persistent is
-// true, the workspace is also remembered in preferences so future new chats
-// on this project start trusted without asking again.
-func (a *app) applySessionTrust(persistent bool) func() {
-	return func() {
-		a.init()
-		ws := a.currentTrustWorkspace()
-		if ws == "" {
-			return
-		}
-		if a.trustDeclined != nil {
-			delete(a.trustDeclined, a.trustPromptKey())
-		}
-		if persistent && !slices.Contains(a.trustedProjects, ws) {
-			a.trustedProjects = append(a.trustedProjects, ws)
-			a.savePreferences()
-		}
-		a.mode = 3
-		setSig(a.modeSig, 3)
-		sid := a.snap.Session.ID
-		if sid == "" || a.c == nil {
-			a.bump()
-			return
-		}
-		mc, _ := a.c.(client.SessionModeClient)
-		task := a.snap.Approval
-		a.load(sid, "", func(ctx context.Context) error {
-			if mc != nil {
-				if err := mc.SetSessionMode(ctx, sid, "trust"); err != nil {
-					return err
-				}
-			}
-			if task != "" {
-				return a.c.Decide(ctx, task, true)
-			}
-			return nil
-		})
-	}
 }
 
 func (a *app) submitQuestionAnswer(sessionID, taskID, answer string) {

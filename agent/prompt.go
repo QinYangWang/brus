@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -18,6 +19,14 @@ type ContextFile struct {
 	Content string
 }
 
+// SkillMeta describes a discoverable skill for progressive disclosure.
+// The full SKILL.md is read on demand via the read tool at Path.
+type SkillMeta struct {
+	Name        string
+	Description string
+	Path        string
+}
+
 // PromptConfig holds host-level system prompt customization. Workspace files
 // (.brus/SYSTEM.md, .brus/APPEND_SYSTEM.md, and a context file) take precedence.
 type PromptConfig struct {
@@ -25,6 +34,7 @@ type PromptConfig struct {
 	Append       string
 	Guidelines   []string
 	ContextFiles []ContextFile
+	Skills       []SkillMeta
 }
 
 // PromptOptions are the inputs used to build one request's system prompt.
@@ -49,13 +59,109 @@ type WorkspacePrompt struct {
 	ContextFile *ContextFile
 }
 
-var contextFileNames = []string{"AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"}
+var (
+	contextFileNames = []string{"AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"}
+	validSkillName   = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,56}$`)
+)
 
-// BuildPromptSections constructs the ordered sections of the system prompt.
+// DiscoverSkills scans directories for <skill>/SKILL.md files and extracts only
+// compact frontmatter metadata for progressive disclosure. Symlinks escaping
+// each root and oversized files are skipped.
+func DiscoverSkills(dirs ...string) []SkillMeta {
+	seen := map[string]bool{}
+	var out []SkillMeta
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			root.Close()
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.IsDir() || !validSkillName.MatchString(name) || seen[name] {
+				continue
+			}
+			rel := filepath.Join(name, "SKILL.md")
+			content, ok := readRootFile(root, rel)
+			if !ok {
+				continue
+			}
+			skillName, desc := parseSkillMeta(name, content)
+			if seen[skillName] {
+				continue
+			}
+			seen[name] = true
+			seen[skillName] = true
+			out = append(out, SkillMeta{
+				Name:        skillName,
+				Description: desc,
+				Path:        "@skills/" + name + "/SKILL.md",
+			})
+		}
+		root.Close()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func parseSkillMeta(dirName, content string) (string, string) {
+	name := dirName
+	desc := ""
+	body := content
+	if rest, ok := strings.CutPrefix(content, "---\n"); ok {
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			fm := rest[:end]
+			body = strings.TrimLeft(rest[end+4:], "\r\n")
+			for _, line := range strings.Split(fm, "\n") {
+				k, v, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				k = strings.ToLower(strings.TrimSpace(k))
+				v = strings.Trim(strings.TrimSpace(v), `"'`)
+				switch k {
+				case "name":
+					if v != "" && validSkillName.MatchString(v) {
+						name = v
+					}
+				case "description":
+					if v != "" {
+						desc = v
+					}
+				}
+			}
+		}
+	}
+	if desc == "" {
+		for _, line := range strings.Split(body, "\n") {
+			t := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
+			if t != "" {
+				desc = t
+				break
+			}
+		}
+	}
+	desc = strings.Join(strings.Fields(desc), " ")
+	if r := []rune(desc); len(r) > 120 {
+		desc = string(r[:120]) + "…"
+	}
+	return name, desc
+}
+
+// BuildPromptSections constructs the ordered sections of the system prompt:
+// global CWD-independent sections first (Block 0), then workspace-scoped
+// project_context (Block 1) to maximize prompt caching.
 func BuildPromptSections(o PromptOptions) []PromptSection {
 	preamble := strings.TrimSpace(o.Preamble)
 	if preamble == "" {
-		preamble = "You are a coding assistant running inside Brus, a local-first coding agent harness. Help users inspect files, run commands, and modify code."
+		preamble = "You are Brus, a coding assistant inside a coding agent harness. Inspect files, run commands, and edit code accurately with minimal steps."
 	}
 	tools := append([]Tool(nil), o.Tools...)
 	sort.SliceStable(tools, func(i, j int) bool { return tools[i].Schema.Name < tools[j].Schema.Name })
@@ -79,10 +185,9 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 		}
 	}
 	if toolLines.Len() == 0 {
-		toolLines.WriteString("(none)\n")
+		toolLines.WriteString("(none)")
 	}
-	toolLines.WriteString("\nAdditional tools may be available.")
-	sections = append(sections, PromptSection{Name: "tools", Content: toolLines.String()})
+	sections = append(sections, PromptSection{Name: "tools", Content: strings.TrimRight(toolLines.String(), "\n")})
 
 	var rules []string
 	seen := map[string]bool{}
@@ -94,37 +199,49 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 		seen[rule] = true
 		rules = append(rules, rule)
 	}
-	if names["read"] {
-		addRule("Use read to examine files instead of cat or sed.")
+	addRule("For questions, inspect only what is needed and stop.")
+	shellName := ""
+	if names["bash"] {
+		shellName = "bash"
+	} else if names["shell"] {
+		shellName = "shell"
 	}
-	if names["list"] || names["glob"] || names["grep"] {
-		addRule("Use list, glob, and grep for file operations like listing, searching, and finding files.")
+	hasSearchTools := names["list"] || names["glob"] || names["grep"]
+	if names["read"] && shellName != "" && !hasSearchTools {
+		addRule("Use " + shellName + " for discovery, search, snippets, git, builds, and tests (ls, rg, find, head, sed). Use read for dirs or files to edit.")
+	} else {
+		if names["read"] {
+			addRule("Use read for files instead of cat or sed.")
+		}
+		if hasSearchTools {
+			addRule("Use list, glob, and grep for searching and listing.")
+		}
+		if shellName != "" {
+			addRule(shellName + " runs sandboxed without network unless bypass_sandbox is approved.")
+		}
 	}
 	if names["write"] || names["edit"] {
-		addRule("Use write or edit to change files, and read a file before editing it.")
-	}
-	if names["shell"] {
-		addRule("shell runs commands in a sandboxed workspace without network access (read-only inspection commands run automatically; mutating or unsandboxed commands require approval).")
+		addRule("Read before editing. Use edit for targeted changes (batch disjoint edits in one call); use write only for new files or rewrites.")
 	}
 	if names["delegate"] {
-		addRule("Investigate and make changes directly yourself by default; use delegate only when the user asks for sub-agents or an independent read-only investigation clearly benefits from running in parallel.")
+		addRule("Investigate and make changes directly yourself by default; use delegate only for independent read-only work that would bloat context or run in parallel.")
 	}
 	if names["ask_user"] {
-		addRule("Use ask_user when acceptance criteria are ambiguous, multiple conflicting approaches exist, or a constraint conflict needs a user decision before making changes.")
+		addRule("Use ask_user when ambiguous or conflicting requirements need user input.")
 	}
-	hasSkill := false
+	hasSkillTool := false
 	for name := range names {
 		if strings.HasPrefix(name, "skill_") {
-			hasSkill = true
+			hasSkillTool = true
 			break
 		}
 	}
-	if hasSkill {
-		addRule("Skills are read-only tools; load a skill's instructions when the task matches its description.")
+	if len(o.Skills) > 0 || hasSkillTool {
+		addRule("When a skill matches, read its SKILL.md first.")
 	}
 	for name := range names {
 		if strings.HasPrefix(name, "mcp_") {
-			addRule("mcp_ tools call external MCP services and require approval on every call.")
+			addRule("mcp_ tools call external services and require approval each call.")
 			break
 		}
 	}
@@ -136,8 +253,7 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	for _, g := range o.Guidelines {
 		addRule(g)
 	}
-	addRule("Be concise in your responses")
-	addRule("Show file paths clearly when working with files")
+	addRule("Be concise and cite file paths clearly.")
 	if len(rules) > 0 {
 		var b strings.Builder
 		for _, r := range rules {
@@ -151,40 +267,75 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	if s := strings.TrimSpace(o.Append); s != "" {
 		sections = append(sections, PromptSection{Name: "addendum", Content: s})
 	}
-	if len(o.ContextFiles) > 0 {
-		var b strings.Builder
-		b.WriteString("Project-specific instructions and guidelines:")
-		for _, f := range o.ContextFiles {
-			if strings.TrimSpace(f.Content) == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "\n\n<project_instructions path=\"%s\">\n%s\n</project_instructions>", f.Path, strings.TrimSpace(f.Content))
-		}
-		if strings.Contains(b.String(), "<project_instructions") {
-			sections = append(sections, PromptSection{Name: "project_context", Content: b.String()})
-		}
-	}
+
+	var ctxParts []string
 	if m := strings.TrimSpace(o.Model); m != "" {
-		sections = append(sections, PromptSection{Name: "model", Content: "You are powered by the model " + m + "."})
+		ctxParts = append(ctxParts, fmt.Sprintf("<model>\nYou are powered by the model %s.\n</model>", m))
 	}
 	if cwd := strings.TrimSpace(o.Cwd); cwd != "" {
-		sections = append(sections, PromptSection{Name: "cwd", Content: strings.ReplaceAll(cwd, "\\", "/")})
+		ctxParts = append(ctxParts, fmt.Sprintf("<cwd>\n%s\n</cwd>", strings.ReplaceAll(cwd, "\\", "/")))
+	}
+	var inst strings.Builder
+	for _, f := range o.ContextFiles {
+		if strings.TrimSpace(f.Content) == "" {
+			continue
+		}
+		fmt.Fprintf(&inst, "\n\n<project_instructions path=\"%s\">\n%s\n</project_instructions>", f.Path, strings.TrimSpace(f.Content))
+	}
+	if inst.Len() > 0 {
+		ctxParts = append(ctxParts, "Apply edit, test, and commit conventions in project instructions only when modifying code."+inst.String())
+	}
+	if len(o.Skills) > 0 {
+		var sb strings.Builder
+		sb.WriteString("<available_skills>")
+		for _, sk := range o.Skills {
+			if sk.Description != "" {
+				fmt.Fprintf(&sb, "\n- %s: %s -> read %s", sk.Name, sk.Description, sk.Path)
+			} else {
+				fmt.Fprintf(&sb, "\n- %s -> read %s", sk.Name, sk.Path)
+			}
+		}
+		sb.WriteString("\n</available_skills>")
+		ctxParts = append(ctxParts, sb.String())
+	}
+	if len(ctxParts) > 0 {
+		sections = append(sections, PromptSection{Name: "project_context", Content: strings.Join(ctxParts, "\n\n")})
 	}
 	return sections
 }
 
+// BuildPromptBlocks returns cache-ordered system prompt blocks:
+//   - Block 0: global static CWD-independent prefix (shared across projects/sessions)
+//   - Block 1: workspace-scoped static suffix (shared across sessions/branches/subagents)
+func BuildPromptBlocks(o PromptOptions) []string {
+	sections := BuildPromptSections(o)
+	var globalParts, wsParts []string
+	for _, s := range sections {
+		var rendered string
+		if s.Name == "preamble" {
+			rendered = s.Content
+		} else {
+			rendered = fmt.Sprintf("<%s>\n%s\n</%s>", s.Name, s.Content, s.Name)
+		}
+		if s.Name == "project_context" {
+			wsParts = append(wsParts, rendered)
+		} else {
+			globalParts = append(globalParts, rendered)
+		}
+	}
+	var blocks []string
+	if len(globalParts) > 0 {
+		blocks = append(blocks, strings.Join(globalParts, "\n\n"))
+	}
+	if len(wsParts) > 0 {
+		blocks = append(blocks, strings.Join(wsParts, "\n\n"))
+	}
+	return blocks
+}
+
 // BuildSystemPrompt renders the complete system prompt for one request.
 func BuildSystemPrompt(o PromptOptions) string {
-	sections := BuildPromptSections(o)
-	parts := make([]string, 0, len(sections))
-	for _, s := range sections {
-		if s.Name == "preamble" {
-			parts = append(parts, s.Content)
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("<%s>\n%s\n</%s>", s.Name, s.Content, s.Name))
-	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(BuildPromptBlocks(o), "\n\n")
 }
 
 // LoadWorkspacePrompt reads optional instructions from a workspace root. Files

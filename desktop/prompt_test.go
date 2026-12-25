@@ -30,7 +30,7 @@ func TestPromptUnifiedLayoutAndExistingSessionSwitch(t *testing.T) {
 	a.chosen = true
 	a.model = 0
 	a.effort = 1
-	a.mode = 0
+	a.mode = modeAsk
 	v.Frame()
 	irOld, _ := v.Find("消息")
 	brOld, _ := v.Find("发送")
@@ -59,11 +59,11 @@ func TestPromptUnifiedLayoutAndExistingSessionSwitch(t *testing.T) {
 
 func TestProfileWithoutEffort(t *testing.T) {
 	a := app{info: durable.Info{Models: []string{"direct", "gateway"}, ModelsWithoutEffort: []string{"direct"}}, effort: 3}
-	if p := a.submissionProfile(); p.Model != "direct" || p.Effort != "" {
+	if p := a.submissionProfile(); p.Model != "direct" || p.Effort != "" || p.Mode != "trust" {
 		t.Fatal(p)
 	}
 	a.model = 1
-	if p := a.submissionProfile(); p.Model != "gateway" || p.Effort != "high" {
+	if p := a.submissionProfile(); p.Model != "gateway" || p.Effort != "high" || p.Mode != "trust" {
 		t.Fatal(p)
 	}
 }

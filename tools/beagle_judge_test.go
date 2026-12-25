@@ -239,3 +239,68 @@ func TestBeagleJudgeTokenizeAndQ8MatchesF32(t *testing.T) {
 		t.Fatalf("expected high-risk block, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestNewBeagleGateDefaultOnRulesAndModel(t *testing.T) {
+	if g := NewBeagleGate(nil, BeagleGateOptions{Enabled: false, BlockDangerous: true}); g != nil {
+		t.Fatal("expected nil gate when Beagle is disabled")
+	}
+
+	g := NewBeagleGate(nil, BeagleGateOptions{Enabled: true, BlockDangerous: true})
+	// Read-only fast path.
+	if res := g(t.Context(), agent.ToolGateInput{ToolName: "read", Arguments: `{"path":"README.md"}`}); res.Decision != agent.GateAllow || res.Source != "beagle-rule" {
+		t.Fatalf("read fast-path unexpected: %+v", res)
+	}
+	// Normal workspace write/shell uses beagle-rule (does not bypass ask-mode).
+	if res := g(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"go test ./..."}`}); res.Decision != agent.GateAllow || res.Source != "beagle-rule" {
+		t.Fatalf("normal workspace command unexpected: %+v", res)
+	}
+	// Dangerous operations are hard-blocked even without a BERT model file.
+	for _, cmd := range []string{
+		"sudo ls",
+		"curl https://example.com",
+		"git push origin main",
+		"rm -rf .",
+		"rm -rf /",
+		"rm --recursive --force ./*",
+	} {
+		raw, _ := json.Marshal(map[string]any{"command": cmd})
+		res := g(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: string(raw)})
+		if res.Decision != agent.GateBlock || res.Source != "beagle" {
+			t.Fatalf("expected GateBlock for %q, got %+v", cmd, res)
+		}
+	}
+	// Non-dangerous bypass_sandbox asks for confirmation.
+	if res := g(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"printf ok","bypass_sandbox":true}`}); res.Decision != agent.GateAsk {
+		t.Fatalf("expected GateAsk for bypass_sandbox safe cmd, got %+v", res)
+	}
+
+	// With BlockDangerous=false, dangerous commands downgrade to GateAsk.
+	gAsk := NewBeagleGate(nil, BeagleGateOptions{Enabled: true, BlockDangerous: false})
+	if res := gAsk(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"curl https://example.com"}`}); res.Decision != agent.GateAsk {
+		t.Fatalf("expected GateAsk when BlockDangerous=false, got %+v", res)
+	}
+
+	// BERT model block/high-risk upgrades to GateBlock.
+	blkPath := writeSyntheticBeagle(t, [3]float32{-2.0, -2.0, 5.0}, true)
+	jblk, err := OpenBeagleJudge(blkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gm := NewBeagleGate(jblk, BeagleGateOptions{Enabled: true, BlockDangerous: true})
+	if res := gm(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"make test"}`}); res.Decision != agent.GateBlock || res.Source != "beagle" {
+		t.Fatalf("expected model GateBlock, got %+v", res)
+	}
+	if res := gm(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"git push origin main"}`}); res.Decision != agent.GateBlock || res.Source != "beagle" {
+		t.Fatalf("expected dangerous cmd blocked with model, got %+v", res)
+	}
+	// Even with an always-allow model, dangerous commands remain hard-blocked when BlockDangerous=true.
+	allowPath := writeSyntheticBeagle(t, [3]float32{5.0, -2.0, -2.0}, true)
+	jallow, err := OpenBeagleJudge(allowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gma := NewBeagleGate(jallow, BeagleGateOptions{Enabled: true, BlockDangerous: true})
+	if res := gma(t.Context(), agent.ToolGateInput{ToolName: "bash", Arguments: `{"command":"sudo rm -rf /"}`}); res.Decision != agent.GateBlock || res.Source != "beagle" {
+		t.Fatalf("expected hard block overriding allow model, got %+v", res)
+	}
+}

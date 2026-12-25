@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
@@ -436,10 +437,14 @@ func (a *app) summaryPanel() {
 				}
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-					if s.Status == "failed" && a.notice != "" {
+					if s.Status == "failed" && (a.notice != "" || a.snap.Error != "") {
+						msg := a.notice
+						if msg == "" {
+							msg = a.modelError(a.snap.Error)
+						}
 						layout.Card(layout.CardProps{Surface: layout.CardDanger, Flat: true}).Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(4)).Children(func() {
 							display.Text(a.tr("runFailed")).Style(style.FontSize(12), style.FontWeight(style.Semibold), style.TextColor(style.Palette.Danger))
-							display.Text(a.notice).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)).Selectable()
+							display.Text(msg).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)).Selectable()
 						})
 					}
 
@@ -515,6 +520,130 @@ func (a *app) summaryPanel() {
 							})
 						})
 					})
+
+					// Plan ledger section (when update_plan has been recorded).
+					if a.snap.Plan != nil && len(a.snap.Plan.Steps) > 0 {
+						doneCount := 0
+						for _, st := range a.snap.Plan.Steps {
+							if st.Status == "done" {
+								doneCount++
+							}
+						}
+						hint := fmt.Sprintf("%d/%d", doneCount, len(a.snap.Plan.Steps))
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("planSection"), Hint: hint})
+							dcomp.LedgerCard(func() {
+								for i, st := range a.snap.Plan.Steps {
+									col := style.Palette.TextMuted
+									switch st.Status {
+									case "done":
+										col = theme.Colors.PositiveSolid
+									case "in_progress":
+										col = theme.Colors.BrandSolid
+									case "blocked":
+										col = style.Palette.Danger
+									}
+									dotCol := col
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Leading: func() { dcomp.LedgerDot(dotCol) },
+										Label:   st.Title,
+										Meta:    st.Status,
+										Divider: i > 0,
+									})
+								}
+							})
+						})
+					}
+
+					// Delivery ledger section (when autonomous shipping is active/ready/shipped).
+					if deliv := a.snap.Delivery; deliv != nil {
+						verdictLabel := a.tr("verdictPending")
+						verdictColor := style.Palette.TextMuted
+						switch deliv.Verdict {
+						case "pass":
+							verdictLabel = a.tr("verdictPass")
+							verdictColor = theme.Colors.PositiveSolid
+						case "fail":
+							verdictLabel = a.tr("verdictFail")
+							verdictColor = style.Palette.Danger
+						}
+						autoLabel := a.tr("autonomyLocal")
+						switch deliv.Autonomy {
+						case "pr":
+							autoLabel = a.tr("autonomyPR")
+						case "autopilot":
+							autoLabel = a.tr("autonomyAutopilot")
+						}
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("deliverySection"), Hint: autoLabel})
+							dcomp.LedgerCard(func() {
+								rowIdx := 0
+								dcomp.LedgerRow(dcomp.LedgerRowProps{
+									Icon: lucide.ShieldCheck, Label: a.tr("deliveryVerdict"),
+									Trailing: func() {
+										ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+											dcomp.LedgerDot(verdictColor)
+											display.Text(verdictLabel).Style(style.FontSize(12), style.TextColor(verdictColor))
+										})
+									},
+								})
+								rowIdx++
+								if deliv.Branch != "" {
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Icon: lucide.Git, Label: a.tr("deliveryBranch"), Value: deliv.Branch, Divider: rowIdx > 0,
+									})
+									rowIdx++
+								}
+								if deliv.CommitSHA != "" {
+									sha := deliv.CommitSHA
+									if len(sha) > 8 {
+										sha = sha[:8]
+									}
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Icon: lucide.CheckCircle, Label: a.tr("deliveryCommit"), Value: sha, Divider: rowIdx > 0,
+									})
+									rowIdx++
+								}
+								if deliv.PRURL != "" {
+									prVal := deliv.PRURL
+									if deliv.PRNumber > 0 {
+										prVal = fmt.Sprintf("#%d", deliv.PRNumber)
+									}
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Icon: lucide.Link, Label: a.tr("deliveryPR"), Value: prVal, Divider: rowIdx > 0,
+									})
+								}
+							})
+							if deliv.Status == "ready" && deliv.Workdir != "" {
+								sid := s.ID
+								ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+									action.Button(a.tr("deliveryLand"), action.ButtonProps{Variant: action.Primary, Size: action.SizeSM}).Style(style.Grow(1)).Disabled(a.busy).OnClick(func() {
+										dc, ok := a.c.(client.DeliveryClient)
+										if !ok {
+											a.notice = a.tr("deliveryUnsupported")
+											a.bump()
+											return
+										}
+										a.load(sid, "", func(ctx context.Context) error {
+											_, err := dc.LandDelivery(ctx, sid)
+											return err
+										})
+									})
+									action.Button(a.tr("deliveryDiscard"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM}).Disabled(a.busy).OnClick(func() {
+										dc, ok := a.c.(client.DeliveryClient)
+										if !ok {
+											a.notice = a.tr("deliveryUnsupported")
+											a.bump()
+											return
+										}
+										a.load(sid, "", func(ctx context.Context) error {
+											return dc.DiscardDelivery(ctx, sid)
+										})
+									})
+								})
+							}
+						})
+					}
 
 					// Subagents ledger section (hidden when empty; whisper count, no pill).
 					if len(subagents) > 0 {
@@ -942,7 +1071,9 @@ func (a *app) sideFilesAndChanges() {
 								a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
 							})
 							if a.snap.Session.Status != "unknown" {
-								action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(false)).Tooltip(a.tr("trustSessionTip"))
+								if _, ok := a.c.(client.SessionModeClient); ok {
+									action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust).Tooltip(a.tr("trustSessionTip"))
+								}
 							}
 							action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
 								task := a.snap.Approval

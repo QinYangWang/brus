@@ -30,7 +30,6 @@ func (s scoped) allows(v durable.Session) bool {
 func (s scoped) Info(c context.Context) (durable.Info, error) {
 	i, e := s.Client.Info(c)
 	i.Workspaces = slices.DeleteFunc(i.Workspaces, func(w string) bool { return !slices.Contains(s.Workspaces, w) })
-	i.ReadOnly = i.ReadOnly || s.Observer
 	return i, e
 }
 func (s scoped) List(c context.Context) ([]durable.Session, error) {
@@ -130,6 +129,52 @@ func (s scoped) Answer(c context.Context, id, answer string) error {
 			return qc.Answer(c, id, answer)
 		}
 	}
+	return denied
+}
+func (s scoped) Branches(c context.Context, id string) ([]durable.BranchInfo, error) {
+	if err := s.check(c, id); err != nil {
+		return nil, err
+	}
+	tc, ok := s.Client.(client.TreeClient)
+	if !ok {
+		return nil, denied
+	}
+	return tc.Branches(c, id)
+}
+func (s scoped) SwitchBranch(c context.Context, id string, entryID int64) error {
+	if err := s.check(c, id); err != nil {
+		return err
+	}
+	tc, ok := s.Client.(client.TreeClient)
+	if !ok {
+		return denied
+	}
+	return tc.SwitchBranch(c, id, entryID)
+}
+func (s scoped) BranchState(c context.Context, id string) (durable.BranchState, error) {
+	if err := s.check(c, id); err != nil {
+		return durable.BranchState{}, err
+	}
+	tc, ok := s.Client.(client.TreeClient)
+	if !ok {
+		return durable.BranchState{}, denied
+	}
+	return tc.BranchState(c, id)
+}
+func (s scoped) Delivery(c context.Context, id string) (durable.DeliveryView, error) {
+	if err := s.check(c, id); err != nil {
+		return durable.DeliveryView{}, err
+	}
+	dc, ok := s.Client.(client.DeliveryClient)
+	if !ok {
+		return durable.DeliveryView{}, denied
+	}
+	return dc.Delivery(c, id)
+}
+func (s scoped) LandDelivery(context.Context, string) (durable.DeliveryView, error) {
+	return durable.DeliveryView{}, denied
+}
+func (s scoped) DiscardDelivery(context.Context, string) error {
 	return denied
 }
 func (s scoped) control(c context.Context, id string, approval, yes bool) error {

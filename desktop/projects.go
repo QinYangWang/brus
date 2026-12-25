@@ -203,9 +203,6 @@ func (a *app) buildProjectMenu(m *ui.Menu, proj string) {
 	item(a.tr("newChat"), lucide.Compose).Disabled(a.busy).OnClick(func() {
 		a.choose(proj, false)
 	})
-	item(a.tr("projectSettings"), lucide.Gear).OnClick(func() {
-		a.settings("projects")
-	})
 	m.Separator()
 	item(a.tr("archiveProjectChats"), lucide.Archive).OnClick(func() {
 		a.archiveProjectSessions(proj)

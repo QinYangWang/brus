@@ -91,3 +91,66 @@ func TestTargets(t *testing.T) {
 		t.Fatal("insecure URL")
 	}
 }
+
+func TestConfigFileDefaultBeagleAndEnvOverrides(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "brus.db")
+	cfgPath := filepath.Join(dir, "config.json")
+	t.Setenv("BRUS_DB", dbPath)
+	t.Setenv("BRUS_CONFIG", cfgPath)
+	t.Setenv("BRUS_ROOTS", "")
+	t.Setenv("BRUS_MODEL", "")
+	t.Setenv("BRUS_API", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+	t.Setenv("BRUS_BEAGLE_ENABLED", "")
+	t.Setenv("BRUS_BEAGLE_BLOCK_DANGEROUS", "")
+	t.Setenv("BRUS_BEAGLE_MODEL", "")
+	t.Setenv("BRUS_MAX_TURNS", "")
+
+	// 1. Without any env var or config.json, Beagle defaults to enabled + blocking.
+	r, err := Local()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv, err := r.Settings(t.Context())
+	if err != nil || !sv.Settings.Beagle.Enabled || !sv.Settings.Beagle.BlockDangerous || sv.BeagleStatus != "rules" || sv.ConfigPath != cfgPath {
+		r.Close()
+		t.Fatalf("unexpected default settings view: %+v err=%v", sv, err)
+	}
+
+	// Update via runtime API and verify config.json is written.
+	next := sv.Settings
+	next.MaxTurns = 64
+	next.Beagle.BlockDangerous = false
+	if _, err := r.UpdateSettings(t.Context(), next); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Restart loads config.json automatically.
+	r2, err := Local()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sv2, err := r2.Settings(t.Context())
+	r2.Close()
+	if err != nil || sv2.Settings.MaxTurns != 64 || sv2.Settings.Beagle.BlockDangerous {
+		t.Fatalf("config.json did not persist across Local() restart: %+v err=%v", sv2, err)
+	}
+
+	// 3. Explicit env vars override config.json.
+	t.Setenv("BRUS_MAX_TURNS", "25")
+	t.Setenv("BRUS_BEAGLE_BLOCK_DANGEROUS", "1")
+	r3, err := Local()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r3.Close()
+	sv3, err := r3.Settings(t.Context())
+	if err != nil || sv3.Settings.MaxTurns != 25 || !sv3.Settings.Beagle.BlockDangerous {
+		t.Fatalf("env override failed: %+v err=%v", sv3, err)
+	}
+}

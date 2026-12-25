@@ -70,6 +70,30 @@ func TestReviewEndToEnd(t *testing.T) {
 			if err := v.Click("新建对话"); err != nil {
 				t.Fatal(err)
 			}
+			if v.HasText("信任项目文件夹？") {
+				t.Fatalf("project trust prompt should not appear: %v", v.Texts())
+			}
+			a.input = "write example.txt 默认执行"
+			a.syncState()
+			v.Frame()
+			if err = v.Click("发送"); err != nil {
+				t.Fatal(err)
+			}
+			wait(func() bool { return a.snap.Session.Status == "completed" && !a.busy })
+			if a.snap.Approval != "" || a.snap.Session.Mode != "trust" {
+				t.Fatalf("new desktop chat should auto-execute in trust mode: approval=%q mode=%q", a.snap.Approval, a.snap.Session.Mode)
+			}
+			if b, e := os.ReadFile(path); e != nil || string(b) != "默认执行" {
+				t.Fatalf("expected default trust write, got %q err=%v", string(b), e)
+			}
+
+			// Exercise diff review & approval UI on an explicit ask-mode session.
+			askID, err := backend.Create(ctx, durable.Session{Workspace: "demo", Model: "test-model", Mode: "ask", Title: "审批测试"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.load(askID, "", nil)
+			wait(func() bool { return !a.busy && a.snap.Session.ID == askID })
 			a.input = "write example.txt 你好"
 			a.syncState()
 			v.Frame()
@@ -77,10 +101,10 @@ func TestReviewEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait(func() bool { return a.snap.Approval != "" })
-			if !a.sideOpen || canonicalSideTab(a.sideTab) != "files" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "before" || a.snap.Change.Proposed != "你好" {
+			if !a.sideOpen || canonicalSideTab(a.sideTab) != "files" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "默认执行" || a.snap.Change.Proposed != "你好" {
 				t.Fatal(a.snap.Change)
 			}
-			if b, e := os.ReadFile(path); e != nil || string(b) != "before" {
+			if b, e := os.ReadFile(path); e != nil || string(b) != "默认执行" {
 				t.Fatal("effect before approval")
 			}
 			if e := v.Click("仅批准一次"); e != nil {

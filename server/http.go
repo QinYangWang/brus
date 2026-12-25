@@ -131,6 +131,61 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(true, mc.SetSessionMode(r.Context(), r.PathValue("id"), in.Mode))
 		}
 	})
+	tc, isTC := c.(client.TreeClient)
+	mux.HandleFunc("GET /v1/sessions/{id}/branches", func(w W, r R) {
+		if !isTC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(tc.Branches(r.Context(), r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/branch", func(w W, r R) {
+		var in struct{ EntryID int64 }
+		if !isTC {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(true, tc.SwitchBranch(r.Context(), r.PathValue("id"), in.EntryID))
+		}
+	})
+	mux.HandleFunc("GET /v1/sessions/{id}/state", func(w W, r R) {
+		if !isTC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(tc.BranchState(r.Context(), r.PathValue("id")))
+	})
+	dc, isDC := c.(client.DeliveryClient)
+	mux.HandleFunc("GET /v1/sessions/{id}/delivery", func(w W, r R) {
+		if !isDC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(dc.Delivery(r.Context(), r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/delivery/land", func(w W, r R) {
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return
+		}
+		if !isDC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(dc.LandDelivery(r.Context(), r.PathValue("id")))
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/delivery/discard", func(w W, r R) {
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return
+		}
+		if !isDC {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(true, dc.DiscardDelivery(r.Context(), r.PathValue("id")))
+	})
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", func(w W, r R) { reply(w)(true, c.Abort(r.Context(), r.PathValue("id"))) })
 	mux.HandleFunc("POST /v1/approvals/{id}/decision", func(w W, r R) {
 		var a bool
@@ -229,6 +284,29 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(pc.FetchProviderModels(r.Context(), in.BaseURL, in.Key))
 		}
 	})
+	stc, isSTC := c.(client.SettingsClient)
+	denyScopedSettings := func(w W, r R) bool {
+		if _, scopedCall := c.(interface{ scopedMarker() }); scopedCall {
+			http.Error(w, "scope denied", 403)
+			return false
+		}
+		if !isSTC {
+			http.NotFound(w, r)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/settings", func(w W, r R) {
+		if denyScopedSettings(w, r) {
+			reply(w)(stc.Settings(r.Context()))
+		}
+	})
+	mux.HandleFunc("POST /v1/settings", func(w W, r R) {
+		var in durable.RuntimeSettings
+		if read(w, r, &in) && denyScopedSettings(w, r) {
+			reply(w)(stc.UpdateSettings(r.Context(), in))
+		}
+	})
 	mux.HandleFunc("GET /v1/sessions/{id}/events", func(w W, r R) {
 		seq, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -246,7 +324,7 @@ func Handler(c client.Client, token, observer string) http.Handler {
 	})
 	return http.HandlerFunc(func(w W, r R) {
 		observerCall := !matches(r, token) && matches(r, observer)
-		if observerCall && strings.HasPrefix(r.URL.Path, "/v1/providers") {
+		if observerCall && (strings.HasPrefix(r.URL.Path, "/v1/providers") || strings.HasPrefix(r.URL.Path, "/v1/settings")) {
 			http.Error(w, "observer", 403)
 			return
 		}

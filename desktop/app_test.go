@@ -91,7 +91,7 @@ func TestNavigation(t *testing.T) {
 	a.syncState()
 	v.Frame()
 	click("设置")
-	if !v.HasText("service") {
+	if !v.HasText("通用") || !v.HasText("插件") {
 		t.Fatal(v.Texts())
 	}
 	click("外观")

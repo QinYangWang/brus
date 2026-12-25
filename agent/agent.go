@@ -75,6 +75,9 @@ type Engine struct {
 	After          func(context.Context, *ai.Result) error
 	Transform      func([]ai.Message) []ai.Message
 	BeforeToolCall ToolGate
+	// MaxTurns bounds Engine.Run iterations (default 40). The final turn
+	// disables tools so the model wraps up instead of failing abruptly.
+	MaxTurns int
 }
 
 func (e Engine) Step(ctx context.Context, model string, m []ai.Message, emit ai.Emit) (ai.Result, error) {
@@ -89,10 +92,14 @@ func (e Engine) Generate(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Re
 		q.Messages = e.Transform(q.Messages)
 	}
 
-	for _, t := range e.Tools {
-		q.Tools = append(q.Tools, ai.Tool{Type: "function", Function: t.Schema})
+	if q.DisableTools {
+		q.Tools = nil
+	} else if len(q.Tools) == 0 {
+		for _, t := range e.Tools {
+			q.Tools = append(q.Tools, ai.Tool{Type: "function", Function: t.Schema})
+		}
+		sort.Slice(q.Tools, func(i, j int) bool { return q.Tools[i].Function.Name < q.Tools[j].Function.Name })
 	}
-	sort.Slice(q.Tools, func(i, j int) bool { return q.Tools[i].Function.Name < q.Tools[j].Function.Name })
 	if e.Before != nil {
 		if err := e.Before(ctx, &q); err != nil {
 			return ai.Result{}, err
@@ -198,13 +205,25 @@ func (e Engine) InvokeStream(ctx context.Context, root string, c ai.Call, approv
 	return m
 }
 func (e Engine) Run(ctx context.Context, root, model string, m []ai.Message, emit ai.Emit, allow func(ai.Call) bool) ([]ai.Message, error) {
-	for range 16 {
-		r, err := e.Step(ctx, model, m, emit)
+	maxTurns := e.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = 40
+	}
+	for turn := range maxTurns {
+		req := ai.Request{Model: model, Messages: m}
+		if turn == maxTurns-1 {
+			req.DisableTools = true
+			req.Messages = append(append([]ai.Message(nil), m...), ai.Message{
+				Role:    "user",
+				Content: "[Turn budget reached. Tools are disabled for this final turn. Summarize what is done, what remains, and any key risks based on what you already observed.]",
+			})
+		}
+		r, err := e.Generate(ctx, req, emit)
 		if err != nil {
 			return m, err
 		}
 		m = append(m, r.Message)
-		if len(r.Message.Calls) == 0 {
+		if len(r.Message.Calls) == 0 || req.DisableTools {
 			return m, nil
 		}
 		if r.Stop == "length" {

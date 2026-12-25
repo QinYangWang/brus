@@ -12,9 +12,9 @@ import (
 func TestProviderFormats(t *testing.T) {
 	for kind, stream := range map[string]string{
 		"responses": `data: {"type":"response.output_text.delta","delta":"ok"}
-data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":2},"output":[{"type":"function_call","call_id":"a","name":"read","arguments":"{}"}]}}
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":2,"input_tokens_details":{"cached_tokens":2}},"output":[{"type":"function_call","call_id":"a","name":"read","arguments":"{}"}]}}
 `,
-		"anthropic": `data: {"type":"message_start","message":{"usage":{"input_tokens":3}}}
+		"anthropic": `data: {"type":"message_start","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":2}}}
 data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
 data: {"type":"content_block_start","content_block":{"type":"tool_use","id":"a","name":"read","input":{}}}
 data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}
@@ -28,11 +28,32 @@ data: {"type":"message_stop"}
 				if json.NewDecoder(r.Body).Decode(&body) != nil || body["model"] != "test" {
 					t.Error("bad body")
 				}
-				if kind == "anthropic" && (r.Header.Get("x-api-key") != "key" || body["messages"] == nil) {
-					t.Error("bad messages")
+				if kind == "anthropic" {
+					if r.Header.Get("x-api-key") != "key" || body["messages"] == nil {
+						t.Error("bad messages")
+					}
+					sys, ok := body["system"].([]any)
+					if !ok || len(sys) != 2 {
+						t.Errorf("expected 2 system blocks, got %#v", body["system"])
+					} else {
+						last := sys[1].(map[string]any)
+						if last["cache_control"] == nil {
+							t.Errorf("expected cache_control on last system block: %#v", last)
+						}
+					}
+					msgs := body["messages"].([]any)
+					firstContent := msgs[0].(map[string]any)["content"].([]any)
+					if firstContent[len(firstContent)-1].(map[string]any)["cache_control"] == nil {
+						t.Errorf("expected cache_control on anchored message: %#v", msgs[0])
+					}
 				}
-				if kind == "responses" && (r.Header.Get("Authorization") != "Bearer key" || body["input"] == nil) {
-					t.Error("bad input")
+				if kind == "responses" {
+					if r.Header.Get("Authorization") != "Bearer key" || body["input"] == nil {
+						t.Error("bad input")
+					}
+					if body["prompt_cache_key"] != "ws:1" {
+						t.Errorf("expected prompt_cache_key=ws:1, got %#v", body["prompt_cache_key"])
+					}
 				}
 				fmt.Fprint(w, stream)
 			}))
@@ -43,8 +64,18 @@ data: {"type":"message_stop"}
 				p = Anthropic{chat}
 			}
 			var text strings.Builder
-			result, e := p.Stream(t.Context(), Request{Model: "test", Messages: []Message{{Role: "user", Content: "Hello", Images: []Image{{"image/png", "AA=="}}}}}, func(s string) error { text.WriteString(s); return nil })
-			if e != nil || result.Tokens != 5 || result.Usage.CostUSD != 0.000005 || text.String() != "ok" || len(result.Message.Calls) != 1 || result.Message.Calls[0].Function.Name != "read" {
+			req := Request{
+				Model:        "test",
+				CacheKey:     "ws:1",
+				CacheAnchors: []int{2},
+				Messages: []Message{
+					{Role: "system", Content: "global"},
+					{Role: "system", Content: "workspace"},
+					{Role: "user", Content: "Hello", Images: []Image{{"image/png", "AA=="}}},
+				},
+			}
+			result, e := p.Stream(t.Context(), req, func(s string) error { text.WriteString(s); return nil })
+			if e != nil || result.Tokens != 5 || result.Usage.CachedInput != 2 || result.Usage.CostUSD != 0.000005 || text.String() != "ok" || len(result.Message.Calls) != 1 || result.Message.Calls[0].Function.Name != "read" {
 				t.Fatal(result, e)
 			}
 		})
@@ -126,5 +157,44 @@ data: {"type":"message_stop"}
 	r, err := p.Stream(t.Context(), Request{Model: "claude", Messages: []Message{{Role: "user", Content: "go"}}}, func(string) error { return nil })
 	if err != nil || r.Stop != "length" || r.Message.Content != "partial" || r.Tokens != 5 {
 		t.Fatalf("unexpected anthropic length result: %+v err=%v", r, err)
+	}
+}
+
+func TestAnthropicThinkingCaptureAndReplay(t *testing.T) {
+	var seen []object
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body object
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		seen = append(seen, body)
+		fmt.Fprint(w, `data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}
+data: {"type":"content_block_start","content_block":{"type":"thinking"}}
+data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"deep thought"}}
+data: {"type":"content_block_delta","delta":{"type":"signature_delta","signature":"sig-abc"}}
+data: {"type":"content_block_stop"}
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}
+data: {"type":"message_stop"}
+`)
+	}))
+	defer server.Close()
+	p := Anthropic{Chat: Chat{URL: server.URL, Key: "k"}}
+	r1, err := p.Stream(t.Context(), Request{Model: "claude", Messages: []Message{{Role: "user", Content: "hi"}}}, func(string) error { return nil })
+	if err != nil || r1.Message.Reasoning != "deep thought" || r1.Message.ReasoningSignature != "sig-abc" {
+		t.Fatalf("unexpected thinking capture: %+v err=%v", r1.Message, err)
+	}
+	if _, err := p.Stream(t.Context(), Request{Model: "claude", Messages: []Message{
+		{Role: "user", Content: "hi"},
+		r1.Message,
+		{Role: "user", Content: "next"},
+	}}, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	msgs := seen[1]["messages"].([]any)
+	parts := msgs[1].(map[string]any)["content"].([]any)
+	think := parts[0].(map[string]any)
+	if think["type"] != "thinking" || think["thinking"] != "deep thought" || think["signature"] != "sig-abc" {
+		t.Fatalf("expected replayed thinking block with signature, got %+v", parts)
 	}
 }

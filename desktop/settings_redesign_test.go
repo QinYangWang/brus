@@ -2,13 +2,13 @@ package desktop
 
 import (
 	"context"
-	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/ui"
 )
@@ -55,39 +55,6 @@ func settingsPageTester(a *app, dark bool) *ui.Tester {
 	return v
 }
 
-func TestDeviceSettingsPageRedesign(t *testing.T) {
-	a := &app{}
-	seedSettingsGroupPages(a, "devices")
-	v := settingsPageTester(a, false)
-
-	for _, want := range []string{"Local", "Switch device", "Studio PC", "brus", "gpt-4.1", "Read-only", "Add provider", "OpenAI"} {
-		if !v.HasText(want) {
-			t.Fatalf("devices page missing %q: %v", want, v.Texts())
-		}
-	}
-	// The draft-loss switch hint appears once (top intro), not repeated below the switcher.
-	hintCount := 0
-	for _, txt := range v.Texts() {
-		if txt == a.tr("switchDeviceHint") {
-			hintCount++
-		}
-	}
-	if hintCount != 1 {
-		t.Fatalf("switch hint count = %d, want 1", hintCount)
-	}
-	// Clicking another device row switches target and resets host state cleanly.
-	if err := v.Click("Studio PC"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if a.host != "Studio PC" {
-		t.Fatalf("device switch did not update host: %q", a.host)
-	}
-
-	saveSettingsShot(t, "settings-devices-light", false, "devices", "")
-	saveSettingsShot(t, "settings-devices-dark", true, "devices", "")
-}
-
 func TestProviderSettingsPagesRedesign(t *testing.T) {
 	a := &app{}
 	seedSettingsGroupPages(a, "providers")
@@ -126,28 +93,86 @@ func TestProviderSettingsPagesRedesign(t *testing.T) {
 	saveSettingsShot(t, "settings-provider-form-light", false, "providers", "api")
 }
 
-func TestProjectsSettingsPageRedesign(t *testing.T) {
-	a := &app{}
-	seedSettingsGroupPages(a, "projects")
-	v := settingsPageTester(a, false)
-	for _, want := range []string{"brus", "3 chats", "1 chat", "0 chats", "Current", "Add project"} {
+type mockSettingsClient struct {
+	client.Client
+	view    durable.SettingsView
+	updated chan durable.RuntimeSettings
+}
+
+func (m *mockSettingsClient) Settings(context.Context) (durable.SettingsView, error) {
+	return m.view, nil
+}
+
+func (m *mockSettingsClient) UpdateSettings(_ context.Context, s durable.RuntimeSettings) (durable.SettingsView, error) {
+	m.view.Settings = s
+	if !s.Beagle.Enabled {
+		m.view.BeagleStatus = "disabled"
+	} else {
+		m.view.BeagleStatus = "rules"
+	}
+	if m.updated != nil {
+		m.updated <- s
+	}
+	return m.view, nil
+}
+
+func TestSecuritySettingsPageRenderAndSave(t *testing.T) {
+	def := durable.DefaultRuntimeSettings()
+	mc := &mockSettingsClient{
+		view: durable.SettingsView{
+			Settings:     def,
+			ConfigPath:   "/Users/demo/.brus/config.json",
+			BeagleStatus: "rules",
+			BeagleDetail: "/Users/demo/.brus/models/beagle.brusm",
+		},
+		updated: make(chan durable.RuntimeSettings, 1),
+	}
+	posted := make(chan func(), 4)
+	a := &app{c: mc}
+	a.dispatch = func(fn func()) {
+		posted <- fn
+	}
+	seedSettingsGroupPages(a, "security")
+	a.lang = 1
+	a.theme = 1
+	a.rt.applyView(mc.view)
+	a.rt.loaded = true
+	v := ui.NewTester(a.view, 1600, 1800)
+	v.SetLocale("en")
+	v.SetTitleBar(ui.TitleBar{Height: 40, Left: 0, Right: 138, Bottom: 40})
+	v.SetScale(2)
+	for range 4 {
+		v.Frame()
+	}
+
+	for _, want := range []string{"Security & Config", "Beagle Guard", "Built-in rules active", "Enable Beagle checks", "Block dangerous operations", "Save config"} {
 		if !v.HasText(want) {
-			t.Fatalf("projects page missing %q: %v", want, v.Texts())
+			t.Fatalf("security page missing %q: %v", want, v.Texts())
 		}
 	}
-	if v.HasText("1 chats") {
-		t.Fatal("bad singular pluralization on project chat count")
+	for _, forbidden := range []string{"Read-only", "Skills directories", "MCP endpoint URL", "Run local Beagle checks before tool calls execute."} {
+		if v.HasText(forbidden) {
+			t.Fatalf("security page should not contain %q: %v", forbidden, v.Texts())
+		}
 	}
-	saveSettingsShot(t, "settings-projects-light", false, "projects", "")
-	saveSettingsShot(t, "settings-projects-dark", true, "projects", "")
 
-	// Clicking a project still starts a new chat in that project and leaves settings.
-	if err := v.Click("magpie"); err != nil {
+	a.rt.beagleModelSig.Set("/tmp/custom-beagle.brusm")
+	a.rt.beagleBlockSig.Set(false)
+	if err := v.Click("Save config"); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case got := <-mc.updated:
+		if got.Beagle.ModelPath != "/tmp/custom-beagle.brusm" || got.Beagle.BlockDangerous {
+			t.Fatalf("unexpected saved settings: %+v", got)
+		}
+	case <-t.Context().Done():
+		t.Fatal("timed out waiting for UpdateSettings")
+	}
+	(<-posted)()
 	v.Frame()
-	if a.page != "" || !a.chosen || a.workspace != 1 {
-		t.Fatalf("project click did not start new chat: page=%q chosen=%v ws=%d", a.page, a.chosen, a.workspace)
+	if !v.HasText("Settings saved and applied.") {
+		t.Fatalf("expected save confirmation text, got %v", v.Texts())
 	}
 }
 
@@ -282,47 +307,113 @@ func saveDropdownPreview(t *testing.T, a *app, v *ui.Tester) {
 	png.Encode(f, v.Image())
 }
 
-func TestDevicesModelChipExpandInline(t *testing.T) {
-	a := &app{}
-	seedMagpieHeavyModels(a, "devices")
-	v := settingsPageTester(a, false)
-	v.SetScale(1)
+func TestPluginsPageSkillsAndMCP(t *testing.T) {
+	def := durable.DefaultRuntimeSettings()
+	def.SkillsDirs = []string{"/Users/demo/.agents/skills"}
+	mc := &mockSettingsClient{
+		view: durable.SettingsView{
+			Settings:     def,
+			BeagleStatus: "rules",
+			Skills: []durable.DiscoveredSkill{
+				{Name: "elyx", Description: "Design tool with local AI-friendly .elyx files", Path: "@skills/elyx/SKILL.md", Scope: "global", SourceDir: "/Users/demo/.agents/skills"},
+				{Name: "product-design-rules", Description: "Design, redesign, audit, and implement polished UIs", Path: "@skills/product-design-rules/SKILL.md", Scope: "global", SourceDir: "/Users/demo/.agents/skills"},
+				{Name: "go-docs", Description: "Generate Go architecture docs", Path: "@skills/go-docs/SKILL.md", Scope: "global", SourceDir: "/Users/demo/.brus/skills"},
+				{Name: "brus-release", Description: "Release checklist and smoke tests for brus", Path: "@skills/brus-release/SKILL.md", Scope: "project", Workspace: "brus", SourceDir: "/repo/brus/.brus/skills"},
+			},
+			MCPTools: []durable.DiscoveredMCPTool{
+				{Name: "mcp_github_search", Description: "Search repositories and issues on GitHub"},
+				{Name: "mcp_linear_issue", Description: "Read and update Linear issues"},
+			},
+		},
+		updated: make(chan durable.RuntimeSettings, 1),
+	}
+	posted := make(chan func(), 4)
+	a := &app{c: mc, dispatch: func(fn func()) { posted <- fn }}
+	seedSettingsGroupPages(a, "plugins")
+	a.lang = 2
+	a.theme = 1
+	a.rt.applyView(mc.view)
+	a.rt.loaded = true
+	v := ui.NewTester(a.view, 1280, 820)
+	v.SetLocale("zh-Hans")
+	v.SetTitleBar(ui.TitleBar{Height: 40, Left: 0, Right: 138, Bottom: 40})
+	v.SetScale(2)
+	for range 4 {
+		v.Frame()
+	}
 
-	wantPlus := fmt.Sprintf("+%d", len(a.info.Models)-4)
-	plus, ok := v.Find(wantPlus)
-	if !ok {
-		t.Fatalf("%s chip missing: %v", wantPlus, v.Texts())
+	for _, want := range []string{"插件", "技能", "MCP", "全局", "项目", "Elyx", "Product Design Rules", "Go Docs", "Brus Release", "brus"} {
+		if !v.HasText(want) {
+			t.Fatalf("plugins skills tab missing %q: %v", want, v.Texts())
+		}
 	}
-	// The +N chip must sit on the same horizontal row as the last visible model chip.
-	chipR, okChip := v.Find("codex/gpt-6-sol")
-	plusMidY := plus.Y + plus.H/2
-	if !okChip || plus.X <= chipR.X || plusMidY < chipR.Y-4 || plusMidY > chipR.Y+chipR.H+4 {
-		t.Fatalf("+N chip not inline with model chips: plus=%+v chip=%+v", plus, chipR)
+	if dir := os.Getenv("BRUS_PREVIEW_DIR"); dir != "" {
+		os.MkdirAll(dir, 0o755)
+		f, _ := os.Create(filepath.Join(dir, "plugins-skills-light.png"))
+		png.Encode(f, v.Image())
+		f.Close()
+
+		a.theme = 2
+		setSig(a.themeSig, 2)
+		v.SetDark(true)
+		a.bump()
+		for range 4 {
+			v.Frame()
+		}
+		fd, _ := os.Create(filepath.Join(dir, "plugins-skills-dark.png"))
+		png.Encode(fd, v.Image())
+		fd.Close()
+
+		a.theme = 1
+		setSig(a.themeSig, 1)
+		v.SetDark(false)
+		a.bump()
+		for range 3 {
+			v.Frame()
+		}
 	}
-	if err := v.Click(wantPlus); err != nil {
+
+	// Switch to MCP tab and verify tools and endpoint save.
+	if err := v.Click("MCP"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		v.Frame()
+	}
+	for _, want := range []string{"Github Search", "Linear Issue"} {
+		if !v.HasText(want) {
+			t.Fatalf("plugins MCP tab missing %q: %v", want, v.Texts())
+		}
+	}
+	if dir := os.Getenv("BRUS_PREVIEW_DIR"); dir != "" {
+		f, _ := os.Create(filepath.Join(dir, "plugins-mcp-light.png"))
+		png.Encode(f, v.Image())
+		f.Close()
+	}
+	a.rt.mcpEndpointSig.Set("http://127.0.0.1:8080/mcp")
+	if err := v.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-mc.updated:
+		if got.MCPEndpoint != "http://127.0.0.1:8080/mcp" {
+			t.Fatalf("unexpected saved MCP endpoint: %q", got.MCPEndpoint)
+		}
+	case <-t.Context().Done():
+		t.Fatal("timed out waiting for UpdateSettings")
+	}
+	(<-posted)()
+	v.Frame()
+
+	// Switch back to Skills tab and filter by search query.
+	if err := v.Click("技能"); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()
-	if !v.HasText("nemotron-3.5-super-vl:free") || !v.HasText("Show less") {
-		t.Fatal("expanding +7 did not reveal remaining models or Show less")
+	a.plugins.querySig.Set("elyx")
+	a.bump()
+	v.Frame()
+	if !v.HasText("Elyx") || v.HasText("Go Docs") {
+		t.Fatalf("skills search filter failed: %v", v.Texts())
 	}
-	saveDevicesExpandPreview(t)
-}
-
-func saveDevicesExpandPreview(t *testing.T) {
-	t.Helper()
-	dir := os.Getenv("BRUS_PREVIEW_DIR")
-	if dir == "" {
-		return
-	}
-	os.MkdirAll(dir, 0755)
-	a := &app{}
-	seedMagpieHeavyModels(a, "devices")
-	v := settingsPageTester(a, false)
-	f, err := os.Create(filepath.Join(dir, "settings-devices-magpie-models.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	png.Encode(f, v.Image())
 }

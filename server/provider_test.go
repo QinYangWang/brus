@@ -132,3 +132,57 @@ func TestInfoProviderNamesOwnerOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsEndpointsOwnerOnly(t *testing.T) {
+	r, err := durable.Open(durable.Config{
+		Path:   ":memory:",
+		Roots:  map[string]string{"w": t.TempDir()},
+		Engine: agent.Engine{Providers: map[string]ai.Provider{"builtin": testutil.Offline{}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	grant := Grant{Token: "scoped-settings-123456", Workspaces: []string{"w"}}
+	srv := httptest.NewServer(WithGrants(r, "owner-settings-123456", "observer-settings-123", []Grant{grant}))
+	defer srv.Close()
+	ctx := t.Context()
+
+	for _, bad := range []string{"", "observer-settings-123", grant.Token} {
+		want := http.StatusForbidden
+		if bad == "" {
+			want = http.StatusUnauthorized
+		}
+		for _, method := range []string{"GET", "POST"} {
+			body := ""
+			if method == "POST" {
+				body = `{"beagle":{"enabled":false,"blockDangerous":false},"maxTurns":40,"compactTokens":120000,"workers":3}`
+			}
+			req, _ := http.NewRequestWithContext(ctx, method, srv.URL+"/v1/settings", strings.NewReader(body))
+			if bad != "" {
+				req.Header.Set("Authorization", "Bearer "+bad)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != want {
+				t.Fatalf("%s /v1/settings with token %q status=%d, want %d", method, bad, res.StatusCode, want)
+			}
+		}
+	}
+
+	owner := client.Remote{URL: srv.URL, Token: "owner-settings-123456"}
+	sv, err := owner.Settings(ctx)
+	if err != nil || !sv.Settings.Beagle.Enabled || !sv.Settings.Beagle.BlockDangerous {
+		t.Fatalf("owner GET /v1/settings failed: %+v err=%v", sv, err)
+	}
+	next := sv.Settings
+	next.MaxTurns = 52
+	updated, err := owner.UpdateSettings(ctx, next)
+	if err != nil || updated.Settings.MaxTurns != 52 {
+		t.Fatalf("owner POST /v1/settings failed: %+v err=%v", updated, err)
+	}
+}

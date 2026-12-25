@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/QinYangWang/brus/agent"
@@ -334,6 +335,82 @@ func ParseBeagleJudge(data []byte) (*BeagleJudge, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// BeagleGateOptions configures the default-on Beagle safety gate.
+type BeagleGateOptions struct {
+	Enabled            bool
+	BlockDangerous     bool
+	MaxAutoAllowRisk   float64
+	BlockRiskThreshold float64
+	Timeout            time.Duration
+}
+
+// NewBeagleGate returns a ToolGate powered by Beagle's deterministic dangerous-
+// operation rules and optional local BERT classifier. When Enabled is false, it
+// returns nil. Rule-only allows use Source "beagle-rule" so normal workspace
+// writes still obey ask-mode confirmation.
+func NewBeagleGate(model *BeagleJudge, opts BeagleGateOptions) agent.ToolGate {
+	if !opts.Enabled {
+		return nil
+	}
+	var modelGate agent.ToolGate
+	if model != nil {
+		modelGate = NewJudgeGate(model, JudgeGateOptions{
+			Timeout:            opts.Timeout,
+			MaxAutoAllowRisk:   opts.MaxAutoAllowRisk,
+			BlockDangerous:     opts.BlockDangerous,
+			BlockRiskThreshold: opts.BlockRiskThreshold,
+		})
+	}
+	return func(ctx context.Context, in agent.ToolGateInput) agent.ToolGateResult {
+		switch in.ToolName {
+		case "read", "list", "glob", "grep", "ask_user", "delegate":
+			return agent.ToolGateResult{Decision: agent.GateAllow, Source: "beagle-rule"}
+		}
+		if in.ToolName == "bash" || in.ToolName == "shell" {
+			var sa struct {
+				Command       string `json:"command"`
+				BypassSandbox bool   `json:"bypass_sandbox"`
+			}
+			if json.Unmarshal([]byte(in.Arguments), &sa) == nil && !sa.BypassSandbox && ClassifyShellCommand(sa.Command, false) == ShellReadOnly && SandboxAvailable() {
+				return agent.ToolGateResult{Decision: agent.GateAllow, Source: "beagle-rule"}
+			}
+			dangerous, bypassOnly, reason := isDangerousShellCall(in.Arguments)
+			if dangerous && opts.BlockDangerous {
+				return agent.ToolGateResult{
+					Decision: agent.GateBlock,
+					Risk:     1.0,
+					Source:   "beagle",
+					Reason:   reason,
+				}
+			}
+			if modelGate != nil {
+				return modelGate(ctx, in)
+			}
+			if dangerous {
+				return agent.ToolGateResult{
+					Decision: agent.GateAsk,
+					Risk:     0.9,
+					Source:   "beagle",
+					Reason:   reason,
+				}
+			}
+			if bypassOnly {
+				return agent.ToolGateResult{
+					Decision: agent.GateAsk,
+					Risk:     0.7,
+					Source:   "beagle",
+					Reason:   reason,
+				}
+			}
+			return agent.ToolGateResult{Decision: agent.GateAllow, Source: "beagle-rule"}
+		}
+		if modelGate != nil {
+			return modelGate(ctx, in)
+		}
+		return agent.ToolGateResult{Decision: agent.GateAllow, Source: "beagle-rule"}
+	}
 }
 
 // Judge classifies a pending tool call locally in pure Go.

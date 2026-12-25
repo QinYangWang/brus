@@ -26,7 +26,15 @@ type Chat struct {
 func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
 	var zero Result
 	wire := make([]object, 0, len(q.Messages))
+	var pendingSystem []string
 	var pendingImages []Image
+	flushSystem := func() {
+		if len(pendingSystem) == 0 {
+			return
+		}
+		wire = append(wire, object{"role": "system", "content": strings.Join(pendingSystem, "\n\n")})
+		pendingSystem = nil
+	}
 	flushImages := func() {
 		if len(pendingImages) == 0 {
 			return
@@ -39,7 +47,16 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 		wire = append(wire, object{"role": "user", "content": parts})
 		pendingImages = nil
 	}
+	leadingSystem := true
 	for _, m := range q.Messages {
+		if leadingSystem && m.Role == "system" {
+			if m.Content != "" {
+				pendingSystem = append(pendingSystem, m.Content)
+			}
+			continue
+		}
+		leadingSystem = false
+		flushSystem()
 		if m.Role == "tool" {
 			// OpenAI Chat Completions rejects image_url inside role=tool messages.
 			// Emit the string tool output first and flush images as a user message
@@ -61,6 +78,18 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 			}
 			v["content"] = parts
 		}
+		if m.Role == "assistant" {
+			if m.Reasoning != "" {
+				field := m.ReasoningField
+				if field != "reasoning" && field != "reasoning_content" {
+					field = "reasoning_content"
+				}
+				v[field] = m.Reasoning
+			}
+			if m.ReasoningSignature != "" && m.ReasoningField == "reasoning_opaque" {
+				v["reasoning_opaque"] = m.ReasoningSignature
+			}
+		}
 		if len(m.Calls) > 0 {
 			v["tool_calls"] = m.Calls
 		}
@@ -69,6 +98,7 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 		}
 		wire = append(wire, v)
 	}
+	flushSystem()
 	flushImages()
 	body, err := json.Marshal(struct {
 		Messages []object `json:"messages"`
@@ -79,10 +109,14 @@ func (p Chat) Stream(ctx context.Context, q Request, emit Emit) (Result, error) 
 	if err != nil {
 		return zero, err
 	}
-	return p.post(ctx, body, false, func(src io.Reader) (Result, error) { return parse(src, emit, q.Progress) })
+	return p.post(ctx, body, false, func(src io.Reader) (Result, error) { return parse(src, emit, q.Progress) }, q.CacheKey)
 }
-func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io.Reader) (Result, error)) (Result, error) {
+func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io.Reader) (Result, error), cacheKey ...string) (Result, error) {
 	var zero Result
+	key := ""
+	if len(cacheKey) > 0 {
+		key = cacheKey[0]
+	}
 	c := p.Client
 	if c == nil {
 		c = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -106,6 +140,14 @@ func (p Chat) post(ctx context.Context, body []byte, claude bool, decode func(io
 		}
 		for k, v := range p.Headers {
 			req.Header.Set(k, v)
+		}
+		if key != "" {
+			if req.Header.Get("x-session-affinity") == "" {
+				req.Header.Set("x-session-affinity", key)
+			}
+			if req.Header.Get("x-client-request-id") == "" {
+				req.Header.Set("x-client-request-id", key)
+			}
 		}
 		res, err := c.Do(req)
 		if err != nil {
@@ -141,6 +183,15 @@ func parse(src io.Reader, emit Emit, progress ...Emit) (Result, error) {
 	s := bufio.NewScanner(io.LimitReader(src, 32<<20))
 	s.Buffer(nil, 2<<20)
 	var content strings.Builder
+	var reasoning strings.Builder
+	reasoningField := ""
+	finalize := func() {
+		r.Message.Content = content.String()
+		if reasoning.Len() > 0 {
+			r.Message.Reasoning = reasoning.String()
+			r.Message.ReasoningField = reasoningField
+		}
+	}
 	for s.Scan() {
 		line, ok := strings.CutPrefix(s.Text(), "data:")
 		if !ok {
@@ -151,7 +202,7 @@ func parse(src io.Reader, emit Emit, progress ...Emit) (Result, error) {
 			if r.Stop == "length" {
 				// The output limit can cut a tool call's arguments; keep the
 				// partial calls so the runtime can reject them instead of running them.
-				r.Message.Content = content.String()
+				finalize()
 				return r, nil
 			}
 			if r.Stop != "stop" && r.Stop != "tool_calls" {
@@ -162,17 +213,24 @@ func parse(src io.Reader, emit Emit, progress ...Emit) (Result, error) {
 					return r, errors.New("invalid tool call")
 				}
 			}
-			r.Message.Content = content.String()
+			finalize()
 			return r, nil
 		}
+		type chunkUsage struct {
+			Input               int `json:"prompt_tokens"`
+			Output              int `json:"completion_tokens"`
+			Total               int `json:"total_tokens"`
+			CachedTokens        int `json:"cached_tokens"`
+			CacheRead           int `json:"cache_read_input_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+		}
 		var chunk struct {
-			Error any
-			Usage struct {
-				Input  int `json:"prompt_tokens"`
-				Output int `json:"completion_tokens"`
-				Total  int `json:"total_tokens"`
-			}
+			Error   any
+			Usage   chunkUsage
 			Choices []struct {
+				Usage  chunkUsage
 				Finish string `json:"finish_reason"`
 				Delta  struct {
 					Content          string
@@ -198,22 +256,55 @@ func parse(src io.Reader, emit Emit, progress ...Emit) (Result, error) {
 
 			return r, errors.New("invalid model stream")
 		}
-		if chunk.Usage.Total > 0 {
-			r.Tokens = chunk.Usage.Total
-			r.Usage.Input = chunk.Usage.Input
-			r.Usage.Output = chunk.Usage.Output
+		applyUsage := func(u chunkUsage) {
+			if u.Total > 0 {
+				r.Tokens = u.Total
+				r.Usage.Input = u.Input
+				r.Usage.Output = u.Output
+			} else if u.Input > 0 || u.Output > 0 {
+				r.Usage.Input = u.Input
+				r.Usage.Output = u.Output
+				r.Tokens = u.Input + u.Output
+			}
+			cached := u.PromptTokensDetails.CachedTokens
+			if cached == 0 {
+				cached = u.CachedTokens
+			}
+			if cached == 0 {
+				cached = u.CacheRead
+			}
+			if cached > 0 {
+				r.Usage.CachedInput = cached
+			}
+		}
+		if chunk.Usage.Total > 0 || chunk.Usage.Input > 0 || chunk.Usage.Output > 0 {
+			applyUsage(chunk.Usage)
 		}
 		for _, v := range chunk.Choices {
+			if chunk.Usage.Total == 0 && (v.Usage.Total > 0 || v.Usage.Input > 0 || v.Usage.Output > 0) {
+				applyUsage(v.Usage)
+			}
 			if v.Finish != "" {
 				r.Stop = v.Finish
 			}
-			think := v.Delta.ReasoningContent
-			if think == "" {
+			think := ""
+			field := ""
+			if v.Delta.ReasoningContent != "" {
+				think = v.Delta.ReasoningContent
+				field = "reasoning_content"
+			} else if v.Delta.Reasoning != "" {
 				think = v.Delta.Reasoning
+				field = "reasoning"
 			}
-			if think != "" && prog != nil {
-				if err := prog(think); err != nil {
-					return r, err
+			if think != "" {
+				if reasoningField == "" {
+					reasoningField = field
+				}
+				reasoning.WriteString(think)
+				if prog != nil {
+					if err := prog(think); err != nil {
+						return r, err
+					}
 				}
 			}
 			if d := v.Delta.Content; d != "" {

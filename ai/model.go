@@ -15,11 +15,14 @@ type Call struct {
 	Function Function `json:"function"`
 }
 type Message struct {
-	Images  []Image `json:"images,omitempty"`
-	Role    string  `json:"role"`
-	Content string  `json:"content"`
-	Calls   []Call  `json:"tool_calls,omitempty"`
-	CallID  string  `json:"tool_call_id,omitempty"`
+	Images             []Image `json:"images,omitempty"`
+	Role               string  `json:"role"`
+	Content            string  `json:"content"`
+	Reasoning          string  `json:"reasoning,omitempty"`
+	ReasoningField     string  `json:"reasoning_field,omitempty"`
+	ReasoningSignature string  `json:"reasoning_signature,omitempty"`
+	Calls              []Call  `json:"tool_calls,omitempty"`
+	CallID             string  `json:"tool_call_id,omitempty"`
 }
 type Schema struct {
 	Name        string         `json:"name"`
@@ -31,11 +34,14 @@ type Tool struct {
 	Function Schema `json:"function"`
 }
 type Request struct {
-	Effort   string    `json:"reasoning_effort,omitempty"`
-	Progress Emit      `json:"-"`
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Tools    []Tool    `json:"tools,omitempty"`
+	Effort       string    `json:"reasoning_effort,omitempty"`
+	Progress     Emit      `json:"-"`
+	Model        string    `json:"model"`
+	Messages     []Message `json:"messages"`
+	Tools        []Tool    `json:"tools,omitempty"`
+	CacheKey     string    `json:"-"`
+	CacheAnchors []int     `json:"-"`
+	DisableTools bool      `json:"-"`
 }
 type Result struct {
 	Usage   Usage

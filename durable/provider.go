@@ -359,6 +359,9 @@ type aliasedProvider struct {
 
 func (a aliasedProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
 	q.Model = a.model
+	if a.noEffort {
+		q.Effort = ""
+	}
 	return a.inner.Stream(ctx, q, emit)
 }
 

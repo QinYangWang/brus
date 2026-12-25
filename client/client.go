@@ -47,6 +47,29 @@ type QuestionsClient interface {
 	Answer(context.Context, string, string) error
 }
 
+// TreeClient is an optional client extension for cache-first tree sessions
+// and SQLite-backed branch state summaries.
+type TreeClient interface {
+	Branches(context.Context, string) ([]durable.BranchInfo, error)
+	SwitchBranch(context.Context, string, int64) error
+	BranchState(context.Context, string) (durable.BranchState, error)
+}
+
+// SettingsClient is an optional client extension for non-secret runtime settings
+// and Beagle guard configuration (owner token required in remote mode).
+type SettingsClient interface {
+	Settings(context.Context) (durable.SettingsView, error)
+	UpdateSettings(context.Context, durable.RuntimeSettings) (durable.SettingsView, error)
+}
+
+// DeliveryClient is an optional client extension for autonomous shipping status,
+// merging (landing), and discarding isolated worktree deliveries.
+type DeliveryClient interface {
+	Delivery(context.Context, string) (durable.DeliveryView, error)
+	LandDelivery(context.Context, string) (durable.DeliveryView, error)
+	DiscardDelivery(context.Context, string) error
+}
+
 // ProvidersClient is an optional client extension for Brus-owned provider
 // configuration. Providers never receive raw secrets from the runtime.
 type ProvidersClient interface {
@@ -256,4 +279,34 @@ func (r Remote) DeleteSession(c context.Context, id string) error {
 }
 func (r Remote) Answer(c context.Context, id, answer string) error {
 	return r.do(c, "questions/"+id+"/answer", map[string]string{"answer": answer}, nil)
+}
+func (r Remote) Branches(c context.Context, id string) (v []durable.BranchInfo, e error) {
+	e = r.do(c, "sessions/"+id+"/branches", nil, &v)
+	return
+}
+func (r Remote) SwitchBranch(c context.Context, id string, entryID int64) error {
+	return r.do(c, "sessions/"+id+"/branch", map[string]int64{"entryId": entryID}, nil)
+}
+func (r Remote) BranchState(c context.Context, id string) (v durable.BranchState, e error) {
+	e = r.do(c, "sessions/"+id+"/state", nil, &v)
+	return
+}
+func (r Remote) Settings(c context.Context) (v durable.SettingsView, e error) {
+	e = r.do(c, "settings", nil, &v)
+	return
+}
+func (r Remote) UpdateSettings(c context.Context, in durable.RuntimeSettings) (v durable.SettingsView, e error) {
+	e = r.do(c, "settings", in, &v)
+	return
+}
+func (r Remote) Delivery(c context.Context, id string) (v durable.DeliveryView, e error) {
+	e = r.do(c, "sessions/"+id+"/delivery", nil, &v)
+	return
+}
+func (r Remote) LandDelivery(c context.Context, id string) (v durable.DeliveryView, e error) {
+	e = r.do(c, "sessions/"+id+"/delivery/land", true, &v)
+	return
+}
+func (r Remote) DiscardDelivery(c context.Context, id string) error {
+	return r.do(c, "sessions/"+id+"/delivery/discard", true, nil)
 }

@@ -16,7 +16,8 @@ Match the user's language (6-14 Chinese characters or 4-10 English words).
 Output ONLY the plain title on a single line with no quotes, markdown, or trailing punctuation.`
 
 func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
-	if !r.cfg.AutoTitle || r.ctx.Err() != nil || sessionID == "" {
+	enabled, titleModel := r.autoTitleConfig()
+	if !enabled || r.ctx.Err() != nil || sessionID == "" {
 		return
 	}
 	var userText, assistantText string
@@ -78,7 +79,7 @@ func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
 		return
 	}
 
-	model := r.cfg.TitleModel
+	model := titleModel
 	if model == "" {
 		model = defaultModel
 	}

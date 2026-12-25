@@ -250,3 +250,160 @@ func TestAutoTitleRenamesOnceAndRespectsManualRename(t *testing.T) {
 		t.Fatalf("manual title overwritten: %q (err=%v)", snap2.Session.Title, err)
 	}
 }
+
+func TestBeagleBlocksDangerousEvenInTrustModeAndSettingsPersist(t *testing.T) {
+	base := t.TempDir()
+	cfgPath := filepath.Join(base, "config.json")
+	dbPath := filepath.Join(base, "brus.db")
+	ws := filepath.Join(base, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeProv := func() *captureToolProvider {
+		return &captureToolProvider{
+			call: ai.Call{
+				ID:   "dang1",
+				Type: "function",
+				Function: ai.Function{
+					Name:      "bash",
+					Arguments: `{"command":"curl https://example.com"}`,
+				},
+			},
+		}
+	}
+	applyFn := func(s RuntimeSettings) (agent.ToolGate, string, string, error) {
+		if !s.Beagle.Enabled {
+			return nil, "disabled", "", nil
+		}
+		return tools.NewBeagleGate(nil, tools.BeagleGateOptions{Enabled: true, BlockDangerous: s.Beagle.BlockDangerous}), "rules", "", nil
+	}
+	makeCfg := func(p ai.Provider) Config {
+		loaded, _, err := LoadRuntimeSettingsFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := tools.Core(tools.CoreOptions{})
+		gate, status, detail, err := applyFn(loaded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Config{
+			Path:          dbPath,
+			ConfigPath:    cfgPath,
+			Settings:      &loaded,
+			BeagleStatus:  status,
+			BeagleDetail:  detail,
+			ApplySettings: applyFn,
+			Roots:         map[string]string{"w": ws},
+			Engine:        agent.Engine{Providers: map[string]ai.Provider{"m": p}, Tools: reg, BeforeToolCall: gate},
+		}
+	}
+
+	ctx := t.Context()
+	p1 := makeProv()
+	r, err := Open(makeCfg(p1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.Create(ctx, Session{Workspace: "w", Model: "m", Mode: "trust"})
+	if err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	if _, err := r.Submit(ctx, id, "d1", "fetch remote site"); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	wait(t, r, id, "completed")
+	p1.mu.Lock()
+	if len(p1.results) == 0 || !strings.Contains(p1.results[0], "error: blocked:") {
+		p1.mu.Unlock()
+		r.Close()
+		t.Fatalf("expected dangerous bash blocked even in trust mode, got %+v", p1.results)
+	}
+	p1.mu.Unlock()
+
+	// Hot-update settings and verify persistence across restart.
+	view, err := r.Settings(ctx)
+	if err != nil || !view.Settings.Beagle.Enabled || !view.Settings.Beagle.BlockDangerous || view.BeagleStatus != "rules" {
+		r.Close()
+		t.Fatalf("unexpected initial settings view: %+v err=%v", view, err)
+	}
+	next := view.Settings
+	next.MaxTurns = 55
+	next.Beagle.BlockDangerous = false
+	next.Workers = 5
+	updated, err := r.UpdateSettings(ctx, next)
+	if err != nil || updated.Settings.MaxTurns != 55 || updated.Settings.Beagle.BlockDangerous || !updated.RestartRequired {
+		r.Close()
+		t.Fatalf("unexpected updated settings view: %+v err=%v", updated, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r2, err := Open(makeCfg(makeProv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	view2, err := r2.Settings(ctx)
+	if err != nil || view2.Settings.MaxTurns != 55 || view2.Settings.Beagle.BlockDangerous || view2.Settings.Workers != 5 {
+		t.Fatalf("settings did not survive restart: %+v err=%v", view2, err)
+	}
+}
+
+func TestSettingsDiscoversGlobalProjectSkillsAndMCPTools(t *testing.T) {
+	globalDir := t.TempDir()
+	wsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(globalDir, "global-helper"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalDir, "global-helper", "SKILL.md"), []byte("---\nname: global-helper\ndescription: Global test skill\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".brus", "skills", "proj-helper"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".brus", "skills", "proj-helper", "SKILL.md"), []byte("---\nname: proj-helper\ndescription: Project test skill\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := tools.Core(tools.CoreOptions{SkillsDirs: []string{globalDir}})
+	reg["mcp_echo"] = agent.Tool{
+		Schema: ai.Schema{Name: "mcp_echo", Description: "Echo via MCP"},
+		Replay: agent.Never,
+	}
+	s := DefaultRuntimeSettings()
+	s.SkillsDirs = []string{globalDir}
+	r, err := Open(Config{
+		Path:     filepath.Join(t.TempDir(), "test.db"),
+		Roots:    map[string]string{"demo": wsDir},
+		Settings: &s,
+		Engine:   agent.Engine{Providers: map[string]ai.Provider{}, Tools: reg},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	view, err := r.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotGlobal, gotProject bool
+	for _, sk := range view.Skills {
+		if sk.Scope == "global" && sk.Name == "global-helper" {
+			gotGlobal = true
+		}
+		if sk.Scope == "project" && sk.Workspace == "demo" && sk.Name == "proj-helper" {
+			gotProject = true
+		}
+	}
+	if !gotGlobal || !gotProject {
+		t.Fatalf("expected both global and project skills, got %+v", view.Skills)
+	}
+	if len(view.MCPTools) != 1 || view.MCPTools[0].Name != "mcp_echo" {
+		t.Fatalf("unexpected MCP tools: %+v", view.MCPTools)
+	}
+}

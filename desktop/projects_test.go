@@ -39,7 +39,7 @@ func (m *mockWorkspacesClient) RemoveWorkspace(_ context.Context, name string) (
 
 func TestProjectsListAllAuthorizedWorkspaces(t *testing.T) {
 	a := &app{
-		host: "Local", page: "项目",
+		host: "Local",
 		info: durable.Info{Workspaces: []string{"demo", "service", "unused"}},
 		sessions: []durable.Session{
 			{ID: "s1", Title: "演示会话", Workspace: "demo", Status: "completed"},
@@ -53,7 +53,7 @@ func TestProjectsListAllAuthorizedWorkspaces(t *testing.T) {
 	v.Frame()
 	for _, name := range names {
 		if !v.HasText(name) {
-			t.Fatalf("project page missing %q: %v", name, v.Texts())
+			t.Fatalf("sidebar missing authorized workspace %q: %v", name, v.Texts())
 		}
 	}
 }
@@ -270,13 +270,13 @@ func TestNavigationBackForwardPreservesDrafts(t *testing.T) {
 	}
 
 	click("设置")
-	if canonicalPage(a.page) != "projects" || a.input != "草稿乙" {
+	if canonicalPage(a.page) != "general" || a.input != "草稿乙" {
 		t.Fatalf("settings page = %q, draft = %q", a.page, a.input)
 	}
 	click("外观")
 	v.Key(ui.Cmd, ui.KeyBracketLeft)
 	v.Frame()
-	if canonicalPage(a.page) != "projects" {
+	if canonicalPage(a.page) != "general" {
 		t.Fatalf("back from appearance = %q", a.page)
 	}
 	v.Key(ui.Cmd, ui.KeyBracketRight)
@@ -290,29 +290,7 @@ func TestNavigationBackForwardPreservesDrafts(t *testing.T) {
 	}
 }
 
-func TestSettingsProjectSearchAndSelection(t *testing.T) {
-	a := &app{host: "Local", page: "项目", theme: 2, info: durable.Info{Workspaces: []string{"demo", "service"}}}
-	v := ui.NewTester(a.view, 680, 600)
-	v.Frame()
-	if err := v.Click("查找项目"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	v.Type("serv")
-	v.Frame()
-	if v.HasText("demo") || !v.HasText("service") {
-		t.Fatal(v.Texts())
-	}
-	if err := v.Click("service"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if a.page != "" || a.workspace != 1 || !a.chosen {
-		t.Fatal(a.page, a.workspace, a.chosen)
-	}
-}
-
-func TestRemoveProjectFromSidebarAndSettings(t *testing.T) {
+func TestRemoveProjectFromSidebar(t *testing.T) {
 	dir := t.TempDir()
 	sentinel := filepath.Join(dir, "keep.txt")
 	if err := os.WriteFile(sentinel, []byte("stay"), 0o600); err != nil {
@@ -370,11 +348,17 @@ func TestRemoveProjectFromSidebarAndSettings(t *testing.T) {
 		t.Fatalf("local file must remain untouched: %q %v", got, err)
 	}
 
-	// Remove "service" via Settings -> Projects.
-	a.settings("projects")
+	// Remove "service" via sidebar project row "..." menu.
+	if err := v.Hover("service"); err != nil {
+		t.Fatal(err)
+	}
 	v.Frame()
-	if err := v.Click("移除项目 service"); err != nil {
-		t.Fatalf("click remove icon in settings: %v", err)
+	if err := v.Click("更多操作 service"); err != nil {
+		t.Fatalf("click service more menu: %v", err)
+	}
+	v.Frame()
+	if err := v.Click("移除项目"); err != nil {
+		t.Fatalf("click remove service menu item: %v", err)
 	}
 	v.Frame()
 	if !a.removeProjOpen || a.removeProjName != "service" {
@@ -555,28 +539,43 @@ func TestSessionsForProjectOmitsChildSessions(t *testing.T) {
 	}
 }
 
-func TestProjectTrustPersistsOnlyWhenChoosingAlwaysTrust(t *testing.T) {
+func TestNewChatsDefaultToTrustWithoutProjectTrustPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
-	a := &app{preferencesState: preferencesState{path: path}}
-	a.info.Workspaces = []string{"demo"}
-	a.workspace = 0
-	if !a.shouldShowTrustPrompt() {
-		t.Fatal("untrusted new project should show trust prompt")
+	if err := os.WriteFile(path, []byte(`{"theme":"system","effort":"default","trustedProjects":["demo"]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	// Session-only trust does not persist the workspace in preferences.
-	a.applySessionTrust(false)()
-	if a.mode != 3 || len(a.trustedProjects) != 0 || a.shouldShowTrustPrompt() {
-		t.Fatalf("session-only trust failed: mode=%d trusted=%v", a.mode, a.trustedProjects)
+	a := &app{
+		host:             "Local",
+		chosen:           true,
+		info:             durable.Info{Workspaces: []string{"demo"}, Models: []string{"m1"}},
+		preferencesState: preferencesState{path: path},
+	}
+	a.restorePreferences()
+	v := ui.NewTester(a.view, 1100, 760)
+	v.Frame()
+	if v.HasText("信任项目文件夹？") || v.HasText("Trust project folder?") {
+		t.Fatalf("project trust prompt should be removed: %v", v.Texts())
+	}
+	if got := a.submissionProfile().Mode; got != "trust" {
+		t.Fatalf("default mode = %q, want trust", got)
 	}
 
-	// Always trust persists and applies to future new chats on this project.
-	b := &app{preferencesState: preferencesState{path: path}, info: durable.Info{Workspaces: []string{"demo"}}, workspace: 0}
-	b.applySessionTrust(true)()
-	waitForPreferences(t, &b.preferencesState, path, "system", "default")
-	c := &app{preferencesState: preferencesState{path: path}}
-	c.restorePreferences()
-	c.info.Workspaces = []string{"demo"}
-	if !c.isWorkspaceTrusted("demo") || c.shouldShowTrustPrompt() {
-		t.Fatalf("trusted workspace must skip trust prompt: trusted=%v", c.trustedProjects)
+	// Navigating from an existing ask session to a new chat resets mode to trust.
+	a.snap.Session = durable.Session{ID: "s1", Workspace: "demo", Model: "m1", Mode: "ask", Status: "completed"}
+	a.mode = modeAsk
+	a.newChat()
+	if a.mode != modeTrust || a.submissionProfile().Mode != "trust" {
+		t.Fatalf("newChat should reset to trust: mode=%d profile=%q", a.mode, a.submissionProfile().Mode)
+	}
+
+	// Saving preferences omits legacy trustedProjects.
+	a.savePreferences()
+	waitForPreferences(t, &a.preferencesState, path, "system", "default")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "trustedProjects") {
+		t.Fatalf("preferences.json should omit legacy trustedProjects: %s", data)
 	}
 }

@@ -34,7 +34,11 @@ func buildSandboxedCmd(ctx context.Context, realRoot, realWorkdir, command strin
 			args = append(args, "--ro-bind", dir, dir)
 		}
 	}
-	args = append(args, "--bind", realRoot, "/work", "--chdir", workTarget, "--", "/bin/sh", "-c", command)
+	args = append(args, "--bind", realRoot, "/work")
+	if wtGitDir := resolveWorktreeGitDir(realRoot); wtGitDir != "" {
+		args = append(args, "--bind", wtGitDir, wtGitDir)
+	}
+	args = append(args, "--chdir", workTarget, "--", "/bin/sh", "-c", command)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = safeShellEnv("/home/user", "/tmp")
 	return cmd, func() {}, nil

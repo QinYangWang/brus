@@ -35,7 +35,14 @@ func (p *promptCapture) system(t *testing.T) string {
 	if len(p.reqs) == 0 || len(p.reqs[0]) == 0 || p.reqs[0][0].Role != "system" {
 		t.Fatalf("no leading system prompt: %+v", p.reqs)
 	}
-	return p.reqs[0][0].Content
+	var parts []string
+	for _, m := range p.reqs[0] {
+		if m.Role != "system" {
+			break
+		}
+		parts = append(parts, m.Content)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func TestSystemPromptInjection(t *testing.T) {
@@ -62,12 +69,12 @@ func TestSystemPromptInjection(t *testing.T) {
 	}
 	prompt := p.system(t)
 	for _, want := range []string{
-		"running inside Brus",
+		"You are Brus",
+		"minimal steps",
 		"<tools>",
 		"- read:",
 		"<rules>",
-		"Use read to examine files instead of cat or sed.",
-		"- " + `Be concise in your responses`,
+		"For questions, inspect only what is needed",
 		"<project_context>",
 		"<project_instructions path=\"" + filepath.Join(resolved, "AGENTS.md") + "\">",
 		"follow project rules",
@@ -78,10 +85,13 @@ func TestSystemPromptInjection(t *testing.T) {
 			t.Fatalf("system prompt missing %q:\n%s", want, prompt)
 		}
 	}
+	if strings.Contains(strings.ToLower(prompt), "local-first") {
+		t.Fatalf("prompt must not emphasize local-first:\n%s", prompt)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.reqs[0]) != 2 || p.reqs[0][1].Role != "user" || p.reqs[0][1].Content != "hello" {
-		t.Fatalf("history follows system prompt: %+v", p.reqs[0])
+	if len(p.reqs[0]) != 3 || p.reqs[0][0].Role != "system" || p.reqs[0][1].Role != "system" || p.reqs[0][2].Role != "user" || p.reqs[0][2].Content != "hello" {
+		t.Fatalf("expected 2 system blocks followed by user message: %+v", p.reqs[0])
 	}
 }
 

@@ -29,7 +29,6 @@ type Config struct {
 	// ProviderName labels the models registered by the host.
 	ProviderName string
 	Workers      int
-	ReadOnly     bool
 	// ProvidersPath sets the Brus provider metadata file location. When empty
 	// providers are kept in memory only.
 	ProvidersPath string
@@ -37,39 +36,69 @@ type Config struct {
 	Secrets SecretStore
 	// Prompt customizes the system prompt. Workspace files take precedence.
 	Prompt agent.PromptConfig
+	// MaxTurns bounds main-session model turns per run (default 40).
+	MaxTurns int
+	// ChildMaxTurns bounds delegated child-session model turns per run (default 12).
+	ChildMaxTurns int
+	// CompactTokens sets the estimated active-branch token threshold for epoch
+	// compaction (default 48000).
+	CompactTokens int
+	// SkillsDirs configures external read-only skill roots for progressive disclosure.
+	SkillsDirs []string
+	// BuiltinSkills enables Brus's embedded default skills (brus-ship, verify, etc.).
+	BuiltinSkills bool
 	// AutoTitle generates a concise session title asynchronously after the
 	// first completed run when the session has not been manually renamed.
 	AutoTitle bool
 	// TitleModel optionally selects a specific provider model ID for auto-titling.
 	// When empty, the session's active model is reused.
 	TitleModel string
+	// ConfigPath points to the non-secret runtime config.json file.
+	ConfigPath string
+	// Settings seeds live runtime settings (when nil, derived from Config fields).
+	Settings *RuntimeSettings
+	// BeagleStatus reports initial Beagle guard state ("model", "rules", "disabled", or "error").
+	BeagleStatus string
+	// BeagleDetail provides optional status detail (for example model file path).
+	BeagleDetail string
+	// ApplySettings rebuilds the BeforeToolCall gate chain outside transactions
+	// when UpdateSettings is called.
+	ApplySettings func(RuntimeSettings) (gate agent.ToolGate, beagleStatus, beagleDetail string, err error)
 }
 type Runtime struct {
-	cfg          Config
-	db, lock     *sql.DB
-	ctx          context.Context
-	stop         context.CancelFunc
-	wg           sync.WaitGroup
-	mu           sync.Mutex
-	rootMu       sync.RWMutex
-	modelMu      sync.RWMutex
-	providers    *providerStore
-	storedModels map[string]bool
-	logins       providerLoginManager
-	active       map[string]context.CancelFunc
-	writes       sync.Mutex
-	wake         chan struct{}
-	gate         chan struct{}
+	cfg             Config
+	db, lock        *sql.DB
+	ctx             context.Context
+	stop            context.CancelFunc
+	wg              sync.WaitGroup
+	mu              sync.Mutex
+	rootMu          sync.RWMutex
+	modelMu         sync.RWMutex
+	settingsMu      sync.RWMutex
+	settings        RuntimeSettings
+	bootSettings    RuntimeSettings
+	gateFn          agent.ToolGate
+	beagleStatus    string
+	beagleDetail    string
+	restartRequired bool
+	providers       *providerStore
+	storedModels    map[string]bool
+	logins          providerLoginManager
+	active          map[string]context.CancelFunc
+	writes          sync.Mutex
+	wake            chan struct{}
+	gate            chan struct{}
 }
 type Info struct {
 	Workspaces, Models  []string
 	ModelProviders      map[string]string `json:",omitempty"`
 	ModelsWithoutEffort []string          `json:",omitempty"`
-	ReadOnly            bool
 }
 type Session struct{ ID, Workspace, Title, Model, Run, Status, Parent, Effort, Mode string }
 type Entry struct {
 	ID       int64
+	ParentID int64  `json:"parent,omitempty"`
+	Kind     string `json:"kind,omitempty"`
 	Message  ai.Message
 	Tokens   int
 	Stop     string
@@ -91,10 +120,15 @@ type Snapshot struct {
 	Usage                        ai.Usage
 	Session                      Session
 	Sequence                     int64
+	LeafID                       int64 `json:"leafId,omitempty"`
 	Entries                      []Entry
 	Approval, Arguments, Partial string
-	ApprovalReason               string    `json:",omitempty"`
-	Question                     *Question `json:",omitempty"`
+	PartialThinking              string        `json:",omitempty"`
+	ApprovalReason               string        `json:",omitempty"`
+	Error                        string        `json:",omitempty"`
+	Question                     *Question     `json:",omitempty"`
+	Plan                         *RunPlan      `json:",omitempty"`
+	Delivery                     *DeliveryView `json:",omitempty"`
 }
 type Event struct {
 	Sequence                       int64
@@ -113,6 +147,7 @@ func Open(cfg Config) (r *Runtime, err error) {
 		return nil, errors.New("database required")
 	}
 	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64), storedModels: map[string]bool{}}
+	x.initSettings()
 	x.ctx, x.stop = context.WithCancel(context.Background())
 	defer func() {
 		if err != nil {
@@ -162,13 +197,24 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if err = x.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return nil, err
 	}
-	if v > 2 {
+	if v > 4 {
 		return nil, errors.New("newer database version")
 	}
 	x.cfg.Roots = map[string]string{}
 	err = x.tx(x.ctx, func(t *sql.Tx) error {
+		if e := ensureV3Columns(t); e != nil {
+			return e
+		}
+		if e := ensureV4Columns(t); e != nil {
+			return e
+		}
 		if _, e := t.Exec(schema); e != nil {
 			return e
+		}
+		if v < 3 {
+			if e := backfillTreeLinks(t); e != nil {
+				return e
+			}
 		}
 		for id, dir := range cfg.Roots {
 			path, e := filepath.Abs(dir)
@@ -281,24 +327,55 @@ func (j job) event(t *sql.Tx, k, d string) error {
 	return e
 }
 func (j job) entry(t *sql.Tx, m ai.Message, tokens int, stop string) error {
+	_, err := j.entryKind(t, "message", m, tokens, stop)
+	return err
+}
+
+func (j job) entryKind(t *sql.Tx, kind string, m ai.Message, tokens int, stop string) (int64, error) {
+	if kind == "" {
+		kind = "message"
+	}
 	b, e := json.Marshal(m)
 	if e != nil {
-		return e
+		return 0, e
 	}
+	var parent sql.NullInt64
+	parentHash := ""
+	if e = t.QueryRow("SELECT leaf_id FROM session WHERE id=?", j.Session).Scan(&parent); e != nil {
+		return 0, e
+	}
+	if parent.Valid {
+		_ = t.QueryRow("SELECT coalesce(prefix_hash,'') FROM entry WHERE id=?", parent.Int64).Scan(&parentHash)
+	}
+	rawBody := string(b)
+	hash := computePrefixHash(parentHash, kind, rawBody)
+	var id int64
 	if m.Role == "tool" && len(b) > 8192 {
-		res, err := t.Exec("INSERT INTO entry(session,run,body,tokens,stop) VALUES(?,?,?,?,?)", j.Session, j.Run, "{}", tokens, stop)
+		res, err := t.Exec("INSERT INTO entry(session,run,body,tokens,stop,parent_id,kind,prefix_hash) VALUES(?,?,?,?,?,?,?,?)", j.Session, j.Run, "{}", tokens, stop, parent, kind, hash)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		id, err := res.LastInsertId()
+		id, err = res.LastInsertId()
 		if err != nil {
-			return err
+			return 0, err
 		}
-		_, err = t.Exec("INSERT INTO large_output VALUES(?,?)", id, string(b))
-		return err
+		if _, err = t.Exec("INSERT INTO large_output VALUES(?,?)", id, rawBody); err != nil {
+			return 0, err
+		}
+	} else {
+		res, err := t.Exec("INSERT INTO entry(session,run,body,tokens,stop,parent_id,kind,prefix_hash) VALUES(?,?,?,?,?,?,?,?)", j.Session, j.Run, rawBody, tokens, stop, parent, kind, hash)
+		if err != nil {
+			return 0, err
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
 	}
-	_, e = t.Exec("INSERT INTO entry(session,run,body,tokens,stop) VALUES(?,?,?,?,?)", j.Session, j.Run, string(b), tokens, stop)
-	return e
+	if _, e = t.Exec("UPDATE session SET leaf_id=? WHERE id=?", id, j.Session); e != nil {
+		return 0, e
+	}
+	return id, nil
 }
 func (j job) queue(t *sql.Tx, kind, raw string, p agent.Policy) error {
 	j.ID = rand.Text()
@@ -324,7 +401,7 @@ func (r *Runtime) workspaceRootsSnapshot() []string {
 }
 
 func (r *Runtime) Info(context.Context) (Info, error) {
-	i := Info{ReadOnly: r.cfg.ReadOnly, ModelProviders: make(map[string]string)}
+	i := Info{ModelProviders: make(map[string]string)}
 	r.rootMu.RLock()
 	for w := range r.cfg.Roots {
 		i.Workspaces = append(i.Workspaces, w)
@@ -467,12 +544,25 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 			if e := t.QueryRow("SELECT coalesce(group_concat(data,'' ORDER BY seq),'') FROM event WHERE session=? AND kind='message.delta' AND seq>(SELECT coalesce(max(seq),0) FROM event WHERE session=? AND kind IN ('message.started','message.completed','run.started'))", id, id).Scan(&v.Partial); e != nil {
 				return e
 			}
+			var thinking string
+			if e := t.QueryRow("SELECT coalesce(group_concat(data,'' ORDER BY seq),'') FROM event WHERE session=? AND kind='thinking.delta' AND seq>(SELECT coalesce(max(seq),0) FROM event WHERE session=? AND kind IN ('message.started','message.completed','run.started'))", id, id).Scan(&thinking); e != nil {
+				return e
+			}
+			v.PartialThinking = trimTailUTF8(thinking, 32768)
+		}
+		if s.Status == "failed" {
+			_ = t.QueryRow("SELECT data FROM event WHERE run=? AND kind='run.failed' ORDER BY seq DESC LIMIT 1", s.Run).Scan(&v.Error)
+		}
+		var leaf sql.NullInt64
+		_ = t.QueryRow("SELECT leaf_id FROM session WHERE id=?", id).Scan(&leaf)
+		if leaf.Valid {
+			v.LeafID = leaf.Int64
 		}
 		var e error
 		if e = v.details(t); e != nil {
 			return e
 		}
-		v.Entries, e = history(t, id, before, 100, false)
+		v.Entries, _, _, e = branchHistory(t, id, before, 100, false)
 		return e
 	})
 	return
@@ -608,11 +698,16 @@ func deleteSessionTx(t *sql.Tx, id string) error {
 		{"DELETE FROM accounting WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
 		{"DELETE FROM retry WHERE task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id}},
 		{"DELETE FROM child WHERE session=? OR task IN (SELECT id FROM task WHERE run IN (SELECT id FROM run WHERE session=?))", []any{id, id}},
+		{"UPDATE session SET leaf_id=NULL WHERE id=?", []any{id}},
+		{"DELETE FROM branch_state WHERE session=?", []any{id}},
+		{"UPDATE entry SET parent_id=NULL WHERE session=?", []any{id}},
 		{"DELETE FROM large_output WHERE entry IN (SELECT id FROM entry WHERE session=?)", []any{id}},
 		{"DELETE FROM steering WHERE session=?", []any{id}},
 		{"DELETE FROM inbox WHERE session=?", []any{id}},
 		{"DELETE FROM entry WHERE session=?", []any{id}},
 		{"DELETE FROM event WHERE session=?", []any{id}},
+		{"DELETE FROM run_plan WHERE run IN (SELECT id FROM run WHERE session=?)", []any{id}},
+		{"DELETE FROM run_delivery WHERE session=?", []any{id}},
 		{"DELETE FROM task WHERE run IN (SELECT id FROM run WHERE session=?)", []any{id}},
 		{"DELETE FROM run WHERE session=?", []any{id}},
 		{"DELETE FROM profile WHERE session=?", []any{id}},

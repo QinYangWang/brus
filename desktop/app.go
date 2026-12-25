@@ -25,6 +25,8 @@ type Target struct {
 type app struct {
 	promptState dcomp.PromptState
 	prov        providersUIState
+	rt          runtimeSettingsState
+	plugins     pluginsState
 	preferencesState
 	appearanceOptions
 	botAvatarState
@@ -39,10 +41,13 @@ type app struct {
 	navigation
 	targets                    []Target
 	theme, effort, mode, panel int
+	shipMode                   bool
+	shipAutonomy               int // 0: autopilot, 1: pr, 2: local
 	lang                       int
 	diff                       *editor.DiffState
 	code                       *editor.State
-	connection, progress       string
+	connection                 string
+	liveToolOut                map[string]string
 
 	c                   client.Client
 	dispatch            func(func())
@@ -56,8 +61,6 @@ type app struct {
 	input, notice, host string
 	workspace, model    int
 	busy                bool
-	trustedProjects     []string
-	trustDeclined       map[string]bool
 	summaryOpen         bool
 	sideOpen            bool
 	sideTabs            []string
@@ -110,8 +113,10 @@ type app struct {
 	shortcutFilterSig    *ui.Signal[string]
 	sideQuerySig         *ui.Signal[string]
 	partialSig           *ui.Signal[string]
+	thinkingSig          *ui.Signal[string]
+	thinkingActiveSig    *ui.Signal[bool]
+	liveToolSigs         map[string]*ui.Signal[string]
 	streamDoneSig        *ui.Signal[bool]
-	progressSig          *ui.Signal[string]
 	hiddenSig            *ui.Signal[bool]
 	createProjOpenSig    *ui.Signal[bool]
 	newProjNameSig       *ui.Signal[string]
@@ -125,6 +130,10 @@ type app struct {
 	subagentCapsuleOpen  *ui.Signal[bool]
 	subagentClock        *ui.Signal[int64]
 	signalsBound         bool
+
+	turnsCache      []turnTrace
+	turnsCacheRev   int
+	turnsCacheValid bool
 }
 
 func (a *app) init() {
@@ -144,8 +153,11 @@ func (a *app) init() {
 	a.shortcutFilterSig = ui.NewSignal(a.shortcutFilter)
 	a.sideQuerySig = ui.NewSignal(a.sideQuery)
 	a.partialSig = ui.NewSignal(a.snap.Partial)
+	a.thinkingSig = ui.NewSignal(strings.TrimSpace(a.snap.PartialThinking))
+	a.thinkingActiveSig = ui.NewSignal(strings.TrimSpace(a.snap.PartialThinking) != "")
+	a.liveToolSigs = map[string]*ui.Signal[string]{}
+	a.syncLiveToolSigs()
 	a.streamDoneSig = ui.NewSignal(a.snap.Session.Status != "running")
-	a.progressSig = ui.NewSignal(a.progress)
 	a.hiddenSig = ui.NewSignal(a.hidden)
 	a.createProjOpenSig = ui.NewSignal(a.createProjOpen)
 	a.newProjNameSig = ui.NewSignal(a.newProjName)
@@ -195,9 +207,15 @@ func (a *app) syncState() {
 	setSig(a.projectFilterSig, a.projectFilter)
 	setSig(a.shortcutFilterSig, a.shortcutFilter)
 	setSig(a.sideQuerySig, a.sideQuery)
+	// Invalidate turnsCache before updating any streaming signals so synchronous
+	// reactive readers (e.g. ui.For partKeys) never observe stale entries.
+	a.turnsCacheValid = false
 	setSig(a.partialSig, a.snap.Partial)
+	trimmedThinking := strings.TrimSpace(a.snap.PartialThinking)
+	setSig(a.thinkingSig, trimmedThinking)
+	setSig(a.thinkingActiveSig, trimmedThinking != "")
+	a.syncLiveToolSigs()
 	setSig(a.streamDoneSig, a.snap.Session.Status != "running")
-	setSig(a.progressSig, a.progress)
 	setSig(a.hiddenSig, a.hidden)
 	setSig(a.createProjOpenSig, a.createProjOpen)
 	setSig(a.newProjNameSig, a.newProjName)
@@ -209,7 +227,60 @@ func (a *app) syncState() {
 	a.prov.sync()
 	setSig(a.avatarOpenSig, a.avatarOpen)
 	a.syncSquad()
+	a.turnsCacheValid = false
 	a.rev.Set(a.rev.Peek() + 1)
+}
+
+func (a *app) liveToolSignal(callID string) *ui.Signal[string] {
+	a.init()
+	if a.liveToolSigs == nil {
+		a.liveToolSigs = map[string]*ui.Signal[string]{}
+	}
+	if sig := a.liveToolSigs[callID]; sig != nil {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	a.liveToolSigs[callID] = sig
+	return sig
+}
+
+func (a *app) syncLiveToolSigs() {
+	if a.liveToolSigs == nil {
+		a.liveToolSigs = map[string]*ui.Signal[string]{}
+	}
+	active := map[string]string{}
+	for _, task := range a.snap.Tasks {
+		if task.Kind != "tool" || task.CallID == "" {
+			continue
+		}
+		out := task.Output
+		if out == "" && a.liveToolOut != nil {
+			out = a.liveToolOut[task.ID]
+		}
+		if out != "" {
+			active[task.CallID] = out
+		}
+	}
+	for callID, sig := range a.liveToolSigs {
+		setSig(sig, active[callID])
+	}
+	for callID, out := range active {
+		if _, exists := a.liveToolSigs[callID]; !exists {
+			a.liveToolSigs[callID] = ui.NewSignal(out)
+		}
+	}
+}
+
+func (a *app) hasTurnRun(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	for i := len(a.snap.Entries) - 1; i >= 0; i-- {
+		if a.snap.Entries[i].RunID == runID {
+			return true
+		}
+	}
+	return false
 }
 
 // bindSignals installs one-time Watchers so edits made directly by widgets
@@ -317,7 +388,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 	a.init()
 	a.busy = true
 	a.notice = ""
-	a.progress = ""
+	a.liveToolOut = nil
 	a.epoch++
 	epoch := a.epoch
 	if a.cancel != nil {
@@ -327,8 +398,21 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 	a.cancel = cancel
 	var spec durable.Session
 	var profile durable.SubmissionProfile
+	var delivery *durable.DeliverySpec
 	if prompt != "" && !steer {
 		profile = a.submissionProfile()
+		if id == "" && a.shipMode {
+			autonomies := [...]string{"autopilot", "pr", "local"}
+			auto := autonomies[0]
+			if a.shipAutonomy >= 0 && a.shipAutonomy < len(autonomies) {
+				auto = autonomies[a.shipAutonomy]
+			}
+			delivery = &durable.DeliverySpec{
+				Autonomy:        auto,
+				RequireVerifier: true,
+				Worktree:        true,
+			}
+		}
 	}
 	if prompt != "" && id == "" {
 		title := prompt
@@ -349,6 +433,17 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 					if epoch == a.epoch {
 						fn()
 						a.syncState()
+					}
+				})
+			}
+		}
+		streamUpdate := func(fn func() bool) {
+			if ctx.Err() == nil {
+				a.dispatch(func() {
+					if epoch == a.epoch {
+						if fn() {
+							a.syncState()
+						}
 					}
 				})
 			}
@@ -376,7 +471,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 			if steer {
 				_, e = backend.Schedule(ctx, id, durable.Submission{Key: rand.Text(), Prompt: prompt, Steer: true})
 			} else {
-				_, e = backend.Schedule(ctx, id, durable.Submission{Key: rand.Text(), Prompt: prompt, Profile: &profile})
+				_, e = backend.Schedule(ctx, id, durable.Submission{Key: rand.Text(), Prompt: prompt, Profile: &profile, Delivery: delivery})
 			}
 			if e != nil {
 				fail(e)
@@ -411,6 +506,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 				if a.snap.Session.ID != id {
 					a.listScroll = ui.NewScrollState()
 					a.conversationState = conversationState{}
+					a.liveToolSigs = map[string]*ui.Signal[string]{}
 				}
 				a.info = info
 				a.sessions = sessions
@@ -424,7 +520,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 					a.panel = 0
 				}
 				a.snap = snap
-				a.progress = ""
+				a.liveToolOut = nil
 				a.connection = "已连接"
 				a.busy = false
 				if openChange && (prevChangeTask != snap.Change.Task || canonicalSideTab(a.sideTab) != "files") {
@@ -454,22 +550,9 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 					default:
 						a.effort = 0
 					}
-					switch snap.Session.Mode {
-					case "read":
-						a.mode = 1
-					case "write":
-						a.mode = 2
-					case "trust":
-						a.mode = 3
-					default:
-						a.mode = 0
-					}
+					a.mode = modeIndexFromName(snap.Session.Mode)
 				} else {
-					if a.isWorkspaceTrusted(a.currentTrustWorkspace()) {
-						a.mode = 3
-					} else {
-						a.mode = 0
-					}
+					a.mode = modeTrust
 				}
 			})
 			return seq, nil
@@ -488,17 +571,42 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 			}
 			switch v.Type {
 			case "message.delta":
-				update(func() { a.snap.Partial += v.Data })
-			case "tool.output", "thinking.delta":
-				update(func() {
-					a.progress += v.Data
-					if len(a.progress) > 4096 {
-						a.progress = a.progress[len(a.progress)-4096:]
-					}
+				streamUpdate(func() bool {
+					a.snap.Partial += v.Data
+					setSig(a.partialSig, a.snap.Partial)
+					return !a.hasTurnRun(a.snap.Session.Run)
+				})
+			case "thinking.delta":
+				streamUpdate(func() bool {
+					a.snap.PartialThinking = appendTailUTF8(a.snap.PartialThinking, v.Data, 32768)
+					trimmed := strings.TrimSpace(a.snap.PartialThinking)
+					setSig(a.thinkingSig, trimmed)
+					setSig(a.thinkingActiveSig, trimmed != "")
+					return !a.hasTurnRun(a.snap.Session.Run)
 				})
 			case "thinking.completed":
-				update(func() { a.progress = "" })
-			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "session.profile", "question.asked", "question.answered":
+				// Keep PartialThinking until message.completed refreshes persisted Reasoning.
+			case "tool.output":
+				streamUpdate(func() bool {
+					for i := range a.snap.Tasks {
+						if a.snap.Tasks[i].ID == v.Task {
+							out := appendTailUTF8(a.snap.Tasks[i].Output, v.Data, 16384)
+							a.snap.Tasks[i].Output = out
+							if a.snap.Tasks[i].CallID != "" {
+								setSig(a.liveToolSignal(a.snap.Tasks[i].CallID), out)
+							}
+							return !a.hasTurnRun(a.snap.Session.Run)
+						}
+					}
+					if v.Task != "" {
+						if a.liveToolOut == nil {
+							a.liveToolOut = map[string]string{}
+						}
+						a.liveToolOut[v.Task] = appendTailUTF8(a.liveToolOut[v.Task], v.Data, 16384)
+					}
+					return true
+				})
+			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "session.profile", "question.asked", "question.answered", "plan.updated", "worktree.created", "worktree.cleaned", "verify.verdict", "delivery.ready", "delivery.shipped":
 				var err error
 				seq, err = refresh()
 				if err != nil {

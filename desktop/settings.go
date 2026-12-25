@@ -28,9 +28,9 @@ func (a *app) settingsNav() {
 					{"groupPersonal", "general", lucide.Sliders},
 					{"", "appearance", lucide.Gear},
 					{"", "shortcuts", lucide.Keys},
-					{"groupDevice", "devices", lucide.Device},
-					{"", "providers", providerGlobeIcon},
-					{"", "projects", lucide.Folder},
+					{"groupConfig", "providers", providerGlobeIcon},
+					{"", "plugins", lucide.Puzzle},
+					{"", "security", lucide.ShieldCheck},
 				} {
 					item := item
 					if item.group != "" {
@@ -57,18 +57,18 @@ func (a *app) preferences() {
 		page := canonicalPage(a.page)
 		layout.SettingsPage(a.pageLabel(page), func() {
 			switch page {
-			case "projects":
-				a.projectsPage()
-			case "devices":
-				a.devicePage()
+			case "plugins":
+				a.pluginsPage()
+			case "security":
+				a.securityPage()
 			case "providers":
 				a.renderProviderSettings()
 			case "appearance":
 				a.appearancePage()
-			case "general":
-				a.generalPage()
 			case "shortcuts":
 				a.shortcutPage()
+			default:
+				a.generalPage()
 			}
 		})
 	})

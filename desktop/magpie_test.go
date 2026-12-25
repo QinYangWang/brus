@@ -30,7 +30,6 @@ func TestMagpieConversation(t *testing.T) {
 	}
 	t.Setenv("BRUS_DB", filepath.Join(t.TempDir(), "test.db"))
 	t.Setenv("BRUS_ROOTS", string(roots))
-	t.Setenv("BRUS_READ_ONLY", "1")
 	t.Setenv("BRUS_API", "magpie")
 	t.Setenv("BRUS_MODEL", model)
 	backend, closeClient, err := config.Open()

@@ -48,19 +48,23 @@ func TestBuildSystemPromptSections(t *testing.T) {
 			Append:       "host append",
 			Guidelines:   []string{"Keep answers short."},
 			ContextFiles: []agent.ContextFile{{Path: "/host/AGENTS.md", Content: "host context"}},
+			Skills:       []agent.SkillMeta{{Name: "go-test", Description: "Run Go tests", Path: "@skills/go-test/SKILL.md"}},
 		},
 		Tools: list,
 		Model: "test-model",
 		Cwd:   "/tmp/work",
 	}
 	opts.ContextFiles = append(opts.ContextFiles, *wp.ContextFile)
+	blocks := agent.BuildPromptBlocks(opts)
+	if len(blocks) != 2 {
+		t.Fatalf("expected 2 cache blocks (global + workspace), got %d", len(blocks))
+	}
 	prompt := agent.BuildSystemPrompt(opts)
 	for _, want := range []string{
 		"custom preamble",
 		"<tools>\n- edit:",
 		"- snap: Take a snapshot",
 		"<rules>",
-		"Use read to examine files instead of cat or sed.",
 		"Use snap before edits.",
 		"Keep answers short.",
 		"<addendum>\nhost append\n</addendum>",
@@ -69,6 +73,8 @@ func TestBuildSystemPromptSections(t *testing.T) {
 		"<project_instructions path=\"" + wp.ContextFile.Path + "\">\noverride instruction\n</project_instructions>",
 		"<model>\nYou are powered by the model test-model.\n</model>",
 		"<cwd>\n/tmp/work\n</cwd>",
+		"<available_skills>",
+		"@skills/go-test/SKILL.md",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
@@ -77,8 +83,51 @@ func TestBuildSystemPromptSections(t *testing.T) {
 	if strings.Index(prompt, "<tools>") > strings.Index(prompt, "<rules>") || strings.Index(prompt, "<rules>") > strings.Index(prompt, "<project_context>") {
 		t.Fatalf("section order changed:\n%s", prompt)
 	}
-	if sections := agent.BuildPromptSections(opts); sections[0].Name != "preamble" || sections[0].Content != "custom preamble" {
-		t.Fatalf("unexpected sections: %+v", sections)
+	if strings.Contains(blocks[0], "/tmp/work") || strings.Contains(blocks[0], "override instruction") {
+		t.Fatalf("global block 0 must remain CWD-independent:\n%s", blocks[0])
+	}
+}
+
+func TestDefaultBlock0MinimalNoLocalFirst(t *testing.T) {
+	core := tools.Core(tools.CoreOptions{})
+	var list []agent.Tool
+	for _, tool := range core {
+		list = append(list, tool)
+	}
+	blocks := agent.BuildPromptBlocks(agent.PromptOptions{
+		Tools: list,
+		Model: "demo",
+		Cwd:   "/repo",
+	})
+	if len(blocks) != 2 {
+		t.Fatalf("expected 2 blocks, got %d", len(blocks))
+	}
+	words := len(strings.Fields(blocks[0]))
+	if words >= 150 {
+		t.Fatalf("default Block 0 has %d words (must be < 150):\n%s", words, blocks[0])
+	}
+	if strings.Contains(strings.ToLower(blocks[0]), "local-first") {
+		t.Fatalf("prompt must not emphasize local-first:\n%s", blocks[0])
+	}
+	for _, want := range []string{"minimal steps", "targeted changes", "cite file paths"} {
+		if !strings.Contains(strings.ToLower(blocks[0]), want) {
+			t.Fatalf("Block 0 missing %q:\n%s", want, blocks[0])
+		}
+	}
+}
+
+func TestDiscoverSkillsAndBounds(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "design"), 0700)
+	os.WriteFile(filepath.Join(dir, "design", "SKILL.md"), []byte("---\nname: ui-design\ndescription: Design clean interfaces\n---\n# Body\n"), 0600)
+	outside := filepath.Join(t.TempDir(), "SKILL.md")
+	os.WriteFile(outside, []byte("secret"), 0600)
+	os.MkdirAll(filepath.Join(dir, "escape"), 0700)
+	_ = os.Symlink(outside, filepath.Join(dir, "escape", "SKILL.md"))
+
+	skills := agent.DiscoverSkills(dir)
+	if len(skills) != 1 || skills[0].Name != "ui-design" || skills[0].Description != "Design clean interfaces" || skills[0].Path != "@skills/design/SKILL.md" {
+		t.Fatalf("unexpected skills: %+v", skills)
 	}
 }
 

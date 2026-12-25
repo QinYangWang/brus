@@ -229,6 +229,102 @@ func TestThinkingFlushesBeforeModelCompletes(t *testing.T) {
 		t.Fatal("thinking.delta not persisted while model still running")
 	}
 	wait(t, r, id, "completed")
+	snap, err := r.Snapshot(t.Context(), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.PartialThinking != "" {
+		t.Fatalf("expected PartialThinking cleared after completion, got %q", snap.PartialThinking)
+	}
+}
+
+type callOnceProvider struct{ called bool }
+
+func (p *callOnceProvider) Stream(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
+	if !p.called {
+		p.called = true
+		return ai.Result{
+			Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "call-stream-1", Function: ai.Function{Name: "stream_echo", Arguments: "{}"}}}},
+			Stop:    "tool_calls",
+		}, nil
+	}
+	return ai.Result{Message: ai.Message{Role: "assistant", Content: "all done"}, Stop: "stop"}, nil
+}
+
+func TestSnapshotReconstructsLiveThinkingAndToolOutput(t *testing.T) {
+	// 1. Live thinking reconstructed in Snapshot.PartialThinking while running.
+	p := thinkingProvider{progressed: make(chan struct{}), release: make(chan struct{})}
+	c := config(t)
+	c.Engine.Providers["test-model"] = p
+	r := start(t, c)
+	defer r.Close()
+	id := session(t, r)
+	if _, e := r.Submit(t.Context(), id, "think-snap", "go"); e != nil {
+		t.Fatal(e)
+	}
+	<-p.progressed
+	deadline := time.Now().Add(2 * time.Second)
+	var gotThinking string
+	for time.Now().Before(deadline) {
+		snap, err := r.Snapshot(t.Context(), id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.PartialThinking != "" {
+			gotThinking = snap.PartialThinking
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(p.release)
+	if gotThinking != "short thought" {
+		t.Fatalf("expected Snapshot.PartialThinking=%q while running, got %q", "short thought", gotThinking)
+	}
+	wait(t, r, id, "completed")
+	if snap, err := r.Snapshot(t.Context(), id, 0); err != nil || snap.PartialThinking != "" {
+		t.Fatalf("expected empty PartialThinking after completion, got %q err=%v", snap.PartialThinking, err)
+	}
+
+	// 2. Live tool output reconstructed on Snapshot.Tasks[i].Output while running.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	c2 := config(t)
+	c2.Engine.Providers["test-model"] = &callOnceProvider{}
+	c2.Engine.Tools["stream_echo"] = agent.Tool{
+		Schema: ai.Schema{Name: "stream_echo", Description: "echo", Parameters: map[string]any{"type": "object"}},
+		Replay: agent.Safe,
+		Stream: func(_ context.Context, _, _ string, emit ai.Emit) (string, error) {
+			if err := emit("live chunk 1\n"); err != nil {
+				return "", err
+			}
+			close(started)
+			<-release
+			return "final output", nil
+		},
+	}
+	r2 := start(t, c2)
+	defer r2.Close()
+	id2 := session(t, r2)
+	if _, e := r2.Submit(t.Context(), id2, "tool-snap", "run"); e != nil {
+		t.Fatal(e)
+	}
+	<-started
+	snap2, err := r2.Snapshot(t.Context(), id2, 0)
+	if err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	var gotToolOut string
+	for _, tk := range snap2.Tasks {
+		if tk.Kind == "tool" && tk.CallID == "call-stream-1" {
+			gotToolOut = tk.Output
+		}
+	}
+	close(release)
+	if gotToolOut != "live chunk 1\n" {
+		t.Fatalf("expected running Task.Output=%q, got %q (tasks=%+v)", "live chunk 1\n", gotToolOut, snap2.Tasks)
+	}
+	wait(t, r2, id2, "completed")
 }
 
 func TestCancel(t *testing.T) {

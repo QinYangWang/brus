@@ -40,6 +40,13 @@ const (
 	ChildCompleted     EventKind = "child.completed"
 	UsageUpdated       EventKind = "usage.updated"
 	ContextCompacted   EventKind = "context.compacted"
+	PlanUpdated        EventKind = "plan.updated"
+	WorktreeCreated    EventKind = "worktree.created"
+	WorktreeCleaned    EventKind = "worktree.cleaned"
+	VerifyStarted      EventKind = "verify.started"
+	VerifyVerdict      EventKind = "verify.verdict"
+	DeliveryReady      EventKind = "delivery.ready"
+	DeliveryShipped    EventKind = "delivery.shipped"
 )
 
 func (e Event) Kind() EventKind         { return EventKind(e.Type) }

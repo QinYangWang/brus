@@ -13,18 +13,23 @@ go run ./cmd/brus list
 go run ./cmd/brus-desktop
 ```
 
-The desktop app uses MyGo Native UI (`v1.0.0-beta.15`) and requires a graphical desktop environment. On first launch, no default `local` workspace is created—click **Add project** in the empty state or use `+` in the **Projects** section (or open **Settings → Projects**) to pick an authorized workspace. Press `Ctrl/Cmd+N` to start a new chat and switch project, model, reasoning effort, and file permissions along the bottom of the composer. Press `Enter` or `Ctrl/Cmd+Enter` to send, and `Shift+Enter` for a new line. Pressing `Enter` while a run is active queues the submission. The first message creates the session. Use the search icon in the sidebar header or `Ctrl/Cmd+K` to search session titles and projects. The collapse/expand button toggles the sidebar, whose 1px divider spans the full window height. **Earlier messages** loads history in pages. The top-right toolbar keeps only **Summary** and **Right sidebar** (mutually exclusive): Summary shows a compact overview card (status, change stats, token usage, workspace/model), highlighted pending change, latest output preview, sources, and quick-open actions; the right sidebar provides a new-tab opener, unified **Files & Changes** (switching seamlessly between the pending Diff/Proposal review and the combined files/attachments list), **Terminal** (powered by MyGo's Ghostty `libghostty-vt` plugin), and output view. Pending file changes automatically open **Files & Changes** directly on the diff view for approval or rejection.
+The desktop app uses MyGo Native UI (`v1.0.0-beta.15`) and requires a graphical desktop environment. On first launch, no default `local` workspace is created—click **Add project** in the empty state or use `+` in the **Projects** section (or open **Settings → Projects**) to pick an authorized workspace. Press `Ctrl/Cmd+N` to start a new chat and switch project, model, and reasoning effort along the bottom of the composer. New desktop chats default directly to Pi-style `trust` mode with no project-trust confirmation step (policy blocks and read-only sessions still apply). Press `Enter` or `Ctrl/Cmd+Enter` to send, and `Shift+Enter` for a new line. Pressing `Enter` while a run is active queues the submission. The first message creates the session. Use the search icon in the sidebar header or `Ctrl/Cmd+K` to search session titles and projects. The collapse/expand button toggles the sidebar, whose 1px divider spans the full window height. **Earlier messages** loads history in pages. The top-right toolbar keeps only **Summary** and **Right sidebar** (mutually exclusive): Summary shows a compact overview card (status, change stats, token usage, workspace/model), highlighted pending change, latest output preview, sources, and quick-open actions; the right sidebar provides a new-tab opener, unified **Files & Changes** (switching seamlessly between the pending Diff/Proposal review and the combined files/attachments list), **Terminal** (powered by MyGo's Ghostty `libghostty-vt` plugin), and output view. Pending file changes automatically open **Files & Changes** directly on the diff view for approval or rejection.
 
 The sidebar contains New chat, a compact project-grouped conversation tree (running spinners and small status dots for waiting or failed runs instead of inline status labels), and a bottom Settings row. Conversations use a clean layout without per-turn centered model/timestamp headers: day dividers when a day changes, borderless right-aligned user bubbles with timestamp and edit-in-composer/copy actions, a collapsible tool trace with real file/command/query details, inline edit +/- line counts, and expandable tool outputs (traces auto-expand for a pending change under review), plus author-less Markdown replies. Pending file changes automatically open Changes; approval buttons appear in the Changes footer while that pane is open, or in a single inline strip above the composer otherwise (never duplicated). The shared composer is a flat, shadow-free surface with faint border, borderless project, permission-mode, model, and effort controls, and the default UI font is the bundled `Inter Variable` font (OFL, system fonts such as PingFang SC or Microsoft YaHei still fall back for CJK). Timestamps and durations come directly from database run records (`run.created` / `run.finished`). New and existing sessions share the exact same composer layout. Click the model selector to browse models grouped by provider, search by name/provider/route, navigate with `↑` / `↓`, press `Enter` to select, and `Esc` to close. Drag the reasoning effort slider or press `Tab` / `Shift+Tab` to cycle between Default, Low, Medium, and High. Models marked unsupported hide the slider. Changes on an existing session apply to the next submitted message. Click the `+` button in the composer to attach multiple local UTF-8 text files (up to 128 KiB total with the prompt). Do not attach secrets or credentials.
 
-- **Settings → General**: Switch interface language (**System**, **English**, or **简体中文**; saved locally and applied immediately), pick the default model, reasoning effort, and file permissions for new chats.
-- **Settings → Appearance**: Configure theme, contrast, font, message size, and **Verbose** mode (expand tool traces by default).
+- **Settings → General**: Switch interface language (**System**, **English**, or **简体中文**; saved locally and applied immediately), pick the default model and reasoning effort for new chats.
+- **Settings → Appearance**: Configure theme, font, message size, and **Verbose** mode (expand tool traces by default).
 - **Settings → Shortcuts**: Search and customize navigation shortcuts (`Ctrl/Cmd` + letter or digit, optional `Shift`). `Esc` cancels recording. Send and New line keys are fixed.
+- **Settings → Plugins**: Browse global and project skills (`SKILL.md`) and manage Skills directories / MCP endpoint and discovered `mcp_*` tools.
 
 Use the CLI to continue sessions, approve or deny tasks, or cancel runs:
 
 ```sh
 go run ./cmd/brus send SESSION_ID read go.mod
+go run ./cmd/brus ship --verify "go test ./..." "Implement feature X" # defaults to --autonomy autopilot via local gh CLI
+go run ./cmd/brus ship --autonomy local --verify "go test ./..." "Implement feature X"
+go run ./cmd/brus land SESSION_ID
+go run ./cmd/brus discard SESSION_ID
 go run ./cmd/brus show SESSION_ID
 go run ./cmd/brus events SESSION_ID
 go run ./cmd/brus approve TASK_ID
@@ -48,7 +53,7 @@ For local Magpie (`http://127.0.0.1:3425/v1`):
 
 ### Built-in Providers & Local Credentials
 
-Provider configuration is managed directly by Brus (no Magpie CLI required) under **Settings → Providers** (and **Settings → Devices**):
+Provider configuration is managed directly by Brus (no Magpie CLI required) under **Settings → Providers**:
 
 - **Subscriptions**: ChatGPT, Claude, GitHub Copilot (OAuth / device code login, token refresh, or local login import), plus Grok, Kimi Code, Vercel Token Pass, and MiMo Token Plan (token or local import).
 - **API keys**: OpenAI, Anthropic, DeepSeek, OpenRouter, Gemini, xAI, Kimi, Zhipu GLM, SiliconFlow, Ollama, local Magpie (`http://127.0.0.1:3425/v1`), and custom OpenAI / Responses / Anthropic compatible endpoints.
@@ -82,9 +87,9 @@ export BRUS_WORKSPACE=api
 
 Only register trusted directories free of secrets. Models can read files inside registered workspaces (including hidden files), and conversation/tool outputs are persisted in SQLite. Keep databases outside workspaces.
 
-Built-in `read`, `list`, `glob`, and `grep` execute directly (`safe`). `write` and `edit` require approval (`verify`). `BRUS_READ_ONLY=1` disables write tools. Tasks entering `unknown` after a crash may already have taken effect: verify the result before approving or rejecting; they are never auto-replayed. No HTTP route executes arbitrary commands directly.
+Built-in `read`, `list`, `glob`, and `grep` execute directly (`safe`). `write` and `edit` require approval (`verify`). Tasks entering `unknown` after a crash may already have taken effect: verify the result before approving or rejecting; they are never auto-replayed. No HTTP route executes arbitrary commands directly.
 
-New sessions default to `ask` (or `read` / `write`, configurable via `BRUS_MODE`). `write` pre-authorizes workspace file edits while Shell, MCP, and computer actions still require approval each time. `fork` resets `write` back to `ask`. `BRUS_WORKERS` sets background worker concurrency (default `3`, max `64`).
+New sessions in the runtime/CLI default to `ask` (or `read` / `write` / `trust`, configurable via `BRUS_MODE`); new chats in `brus-desktop` default directly to `trust`. `write` pre-authorizes workspace file edits while Shell, MCP, and computer actions still require approval each time. `trust` runs non-blocked tools directly without per-call prompts while policy blocks and read-only sessions still apply. `fork` resets `write` and `trust` back to `ask`. `BRUS_WORKERS` sets background worker concurrency (default `3`, max `64`).
 
 ## Instructions & System Prompt
 
@@ -97,13 +102,19 @@ Workspace preamble/addendum files take precedence over host values, while contex
 
 Within one model turn, consecutive `Safe` tool tasks can run concurrently on the worker pool (non-safe tools and model turns remain barriers), and history is reordered to the assistant's call order. If a model response stops at the output token limit (`length`), its tool calls are not executed; each receives an error tool result so the model can re-issue it.
 
-## Extensions
+## Extensions & Runtime Config (`config.json`)
 
-- `BRUS_SKILLS`: Trusted skills root directory. Each subdirectory's `SKILL.md` is registered as `skill_<dir>`.
-- `BRUS_MCP`: Trusted MCP Streamable HTTP endpoint. Discovered tools are prefixed with `mcp_` and require approval each time (`never`).
+Brus stores non-secret runtime settings in `~/.brus/config.json` (override path with `BRUS_CONFIG`), editable from **Settings → Security & Config** in `brus-desktop` or inspected via `brus config`. API keys, tokens, and model credentials are never written to `config.json`. Existing `BRUS_*` environment variables remain supported as overrides on top of `config.json`.
+
+- **Beagle guard (enabled by default)**: `beagle.enabled` and `beagle.blockDangerous` both default to `true`. Even without a local `beagle.brusm` weights file, built-in rules run in `rules` mode and hard-block dangerous commands (`sudo`, `curl`, `git push`, `rm -rf .`, `rm -rf /`, etc.)—including in `trust` mode—while read-only calls bypass checks completely. Optional `beagle.modelPath` (env override `BRUS_BEAGLE_MODEL`) loads a custom `.brusm` BERT model instead of `<configDir>/models/beagle.brusm`.
+- `skillsDirs` (`BRUS_SKILLS`): Trusted skills root directories. Skills are progressively disclosed via `<available_skills>` metadata and loaded on demand with `read("@skills/<dir>/SKILL.md")`.
+- `maxTurns` (`BRUS_MAX_TURNS`): Main-session turn budget (default `40`; final turn disables tools for graceful wrap-up).
+- `compactTokens` (`BRUS_COMPACT_TOKENS`): Estimated active-branch token threshold for SQLite-backed epoch compaction (default `120000`).
+- `mcpEndpoint` (`BRUS_MCP`): Trusted MCP Streamable HTTP endpoint. Discovered tools are prefixed with `mcp_` and require approval each time (`never`).
 - `BRUS_SHELL=1`: Enables the Linux Bubblewrap tool (`bwrap` required, network isolated, read-only system dirs, workspace bound at `/work`, allowlisted environment). Refuses to fall back to the host shell.
-- `BRUS_DELEGATE=0`: Disables the `delegate` sub-agent tool. By default it stays registered, but the system prompt instructs models to investigate directly unless delegation is requested or clearly parallelizes read-only work.
-- `BRUS_COMPUTER_USE=1`: Enables opt-in desktop inspection and control tools (`computer_windows` and `computer_screenshot` as `safe`, `computer_action` as `never`). Backed by MyGo's `plugins/screencapture` and Brus's upstream-ready, zero-CGO [`plugins/osinput`](docs/plugins/osinput.md). On macOS, grant Screen Recording and Accessibility permissions in System Settings.
+- `delegate` (`BRUS_DELEGATE=1`): Optional `delegate` sub-agent tool (defaults to `false` to match Pi's 4-tool core surface; toggle in **Settings → Security & Config** or `config.json`).
+- `defaultEffort` (`BRUS_EFFORT`): Defaults to `medium` (matching Pi's default thinking level; automatically omitted on providers without effort support such as Anthropic Messages).
+- `computerUse` (`BRUS_COMPUTER_USE=1`): Enables opt-in desktop inspection and control tools (`computer_windows` and `computer_screenshot` as `safe`, `computer_action` as `never`). Backed by MyGo's `plugins/screencapture` and Brus's upstream-ready, zero-CGO [`plugins/osinput`](docs/plugins/osinput.md). On macOS, grant Screen Recording and Accessibility permissions in System Settings.
 - Custom Go providers and tools can be registered directly with `Engine.Before`, `After`, and `Transform`. See [Execution Engine](docs/architecture/agent.md).
 
 ## Persistent Server Mode

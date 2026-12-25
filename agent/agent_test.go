@@ -111,3 +111,30 @@ func TestToolClassifyAndTimeout(t *testing.T) {
 		t.Fatalf("expected custom Tool.Timeout deadline exceeded, got %q", got)
 	}
 }
+
+type loopingProvider struct {
+	calls        int
+	disabledLast bool
+}
+
+func (p *loopingProvider) Stream(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	p.calls++
+	if q.DisableTools {
+		p.disabledLast = true
+		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "wrapped up"}}, nil
+	}
+	return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c", Type: "function", Function: ai.Function{Name: "noop", Arguments: "{}"}}}}}, nil
+}
+
+func TestRunGracefulWindDown(t *testing.T) {
+	p := &loopingProvider{}
+	e := agent.Engine{
+		MaxTurns:  3,
+		Providers: map[string]ai.Provider{"loop": p},
+		Tools:     map[string]agent.Tool{"noop": {Schema: ai.Schema{Name: "noop"}, Replay: agent.Safe, Execute: func(context.Context, string, string) (string, error) { return "ok", nil }}},
+	}
+	msgs, err := e.Run(t.Context(), t.TempDir(), "loop", []ai.Message{{Role: "user", Content: "go"}}, nil, nil)
+	if err != nil || !p.disabledLast || p.calls != 3 || msgs[len(msgs)-1].Content != "wrapped up" {
+		t.Fatalf("expected graceful wind-down: calls=%d disabled=%v err=%v last=%+v", p.calls, p.disabledLast, err, msgs[len(msgs)-1])
+	}
+}

@@ -107,35 +107,57 @@ func local(magpieKey string) (*durable.Runtime, error) {
 			providers[m] = base
 		}
 	}
-	registry := tools.Files()
-	if os.Getenv("BRUS_DELEGATE") != "0" {
+	var skillsDirs []string
+	if dir := os.Getenv("BRUS_SKILLS"); dir != "" {
+		skillsDirs = append(skillsDirs, dir)
+	}
+	configDir := filepath.Dir(path)
+	if abs, e := filepath.Abs(configDir); e == nil {
+		configDir = abs
+	}
+	configPath := os.Getenv("BRUS_CONFIG")
+	if configPath == "" {
+		configPath = filepath.Join(configDir, "config.json")
+	}
+	settings, _, err := durable.LoadRuntimeSettingsFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	applyEnvOverrides(&settings)
+	if err := durable.ValidateRuntimeSettings(&settings); err != nil {
+		return nil, err
+	}
+	if len(skillsDirs) > 0 {
+		settings.SkillsDirs = skillsDirs
+	}
+	allSkillDirs := append([]string(nil), settings.SkillsDirs...)
+	allSkillDirs = append(allSkillDirs, filepath.Join(configDir, "skills"))
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		allSkillDirs = append(allSkillDirs, filepath.Join(home, ".agents", "skills"))
+	}
+	registry := tools.Core(tools.CoreOptions{SkillsDirs: allSkillDirs})
+	registry["update_plan"] = tools.UpdatePlan()
+	for k, v := range tools.ShipTools() {
+		registry[k] = v
+	}
+	if settings.Delegate {
 		registry["delegate"] = tools.Delegate()
 	}
-	registry["ask_user"] = tools.AskUser()
-	if os.Getenv("BRUS_SHELL") != "0" && (os.Getenv("BRUS_SHELL") == "1" || tools.SandboxAvailable()) {
-		registry["shell"] = tools.Shell()
+	if settings.AskUser {
+		registry["ask_user"] = tools.AskUser()
 	}
-	if os.Getenv("BRUS_COMPUTER_USE") == "1" {
+	if settings.ComputerUse {
 		for k, v := range tools.Computer(nil) {
 			registry[k] = v
 		}
 	}
-	if dir := os.Getenv("BRUS_SKILLS"); dir != "" {
-		skills, e := tools.Skills(dir)
-		if e != nil {
-			return nil, e
-		}
-		for k, v := range skills {
-			registry[k] = v
-		}
-	}
-	if endpoint := os.Getenv("BRUS_MCP"); endpoint != "" {
-		if !valid(endpoint) {
+	if settings.MCPEndpoint != "" {
+		if !valid(settings.MCPEndpoint) {
 			return nil, errors.New("invalid MCP endpoint")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		remote, e := tools.MCP(ctx, endpoint)
+		remote, e := tools.MCP(ctx, settings.MCPEndpoint)
 		if e != nil {
 			return nil, errors.New("MCP discovery failed")
 		}
@@ -143,79 +165,205 @@ func local(magpieKey string) (*durable.Runtime, error) {
 			registry[k] = v
 		}
 	}
-	var extraProtected []string
-	if raw := os.Getenv("BRUS_PROTECTED_PATHS"); raw != "" {
-		extraProtected = strings.Split(raw, ",")
+	gateChain, beagleStatus, beagleDetail, err := buildGateChain(configDir, settings)
+	if err != nil {
+		return nil, err
 	}
-	gates := []agent.ToolGate{tools.ProtectedPathsGate(extraProtected...)}
-	beaglePath := os.Getenv("BRUS_BEAGLE_MODEL")
-	explicitBeagle := beaglePath != ""
-	if beaglePath == "" {
-		cand := filepath.Join(filepath.Dir(path), "models", "beagle.brusm")
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			beaglePath = cand
-		}
+	providersPath := os.Getenv("BRUS_PROVIDERS_FILE")
+	if providersPath == "" {
+		providersPath = filepath.Join(configDir, "providers.json")
 	}
-	if beaglePath != "" {
-		if beagle, err := tools.OpenBeagleJudge(beaglePath); err != nil {
-			if explicitBeagle {
-				return nil, errors.New("failed to load Beagle model")
+	prompt := agent.LoadAgentPrompt(configDir)
+	if settings.SystemPrompt != "" {
+		prompt.Preamble = settings.SystemPrompt
+	}
+	if settings.AppendPrompt != "" {
+		prompt.Append = settings.AppendPrompt
+	}
+	return durable.Open(durable.Config{
+		Path:          path,
+		Workers:       settings.Workers,
+		Roots:         roots,
+		ProvidersPath: providersPath,
+		ProviderName:  providerName,
+		Prompt:        prompt,
+		MaxTurns:      settings.MaxTurns,
+		CompactTokens: settings.CompactTokens,
+		SkillsDirs:    settings.SkillsDirs,
+		BuiltinSkills: settings.UseBuiltinSkills(),
+		AutoTitle:     settings.AutoTitle,
+		TitleModel:    settings.TitleModel,
+		ConfigPath:    configPath,
+		Settings:      &settings,
+		BeagleStatus:  beagleStatus,
+		BeagleDetail:  beagleDetail,
+		ApplySettings: func(next durable.RuntimeSettings) (agent.ToolGate, string, string, error) {
+			return buildGateChain(configDir, next)
+		},
+		Engine: agent.Engine{Providers: providers, Tools: registry, BeforeToolCall: gateChain},
+	})
+}
+
+func parseEnvBool(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true, true
+	case "0", "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func expandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if p == "~" {
+				return home
 			}
-			slog.Warn("skipping invalid Beagle model", "path", beaglePath, "err", err)
-		} else {
-			gates = append(gates, tools.NewJudgeGate(beagle, tools.JudgeGateOptions{}))
+			return filepath.Join(home, p[2:])
 		}
 	}
-	if guardURL := os.Getenv("BRUS_GUARD_URL"); guardURL != "" {
-		if !valid(guardURL) {
-			return nil, errors.New("invalid BRUS_GUARD_URL")
+	return p
+}
+
+func applyEnvOverrides(s *durable.RuntimeSettings) {
+	if raw, ok := os.LookupEnv("BRUS_BEAGLE_ENABLED"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.Beagle.Enabled = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_BEAGLE_BLOCK_DANGEROUS"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.Beagle.BlockDangerous = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_BEAGLE_MODEL"); ok && strings.TrimSpace(raw) != "" {
+		s.Beagle.ModelPath = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_GUARD_URL"); ok {
+		s.Guard.URL = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_GUARD_KIND"); ok {
+		s.Guard.Kind = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_GUARD_MODEL"); ok {
+		s.Guard.Model = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_PROTECTED_PATHS"); ok {
+		s.ProtectedPaths = strings.Split(raw, ",")
+	}
+	if raw, ok := os.LookupEnv("BRUS_MAX_TURNS"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			s.MaxTurns = n
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_COMPACT_TOKENS"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			s.CompactTokens = n
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_WORKERS"); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+			s.Workers = n
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_AUTO_TITLE"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.AutoTitle = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_TITLE_MODEL"); ok {
+		s.TitleModel = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_DELEGATE"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.Delegate = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_ASK_USER"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.AskUser = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_COMPUTER_USE"); ok {
+		if b, valid := parseEnvBool(raw); valid {
+			s.ComputerUse = b
+		}
+	}
+	if raw, ok := os.LookupEnv("BRUS_MCP"); ok {
+		s.MCPEndpoint = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_SYSTEM_PROMPT"); ok {
+		s.SystemPrompt = raw
+	}
+	if raw, ok := os.LookupEnv("BRUS_APPEND_SYSTEM_PROMPT"); ok {
+		s.AppendPrompt = raw
+	}
+	if raw, ok := os.LookupEnv("BRUS_MODE"); ok {
+		s.DefaultMode = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("BRUS_EFFORT"); ok {
+		s.DefaultEffort = strings.TrimSpace(raw)
+	}
+}
+
+func buildGateChain(configDir string, s durable.RuntimeSettings) (agent.ToolGate, string, string, error) {
+	gates := []agent.ToolGate{tools.ProtectedPathsGate(s.ProtectedPaths...)}
+	beagleStatus := "disabled"
+	beagleDetail := ""
+	if s.Beagle.Enabled {
+		explicit := strings.TrimSpace(s.Beagle.ModelPath) != ""
+		modelPath := filepath.Join(configDir, "models", "beagle.brusm")
+		if explicit {
+			modelPath = expandHomePath(s.Beagle.ModelPath)
+		}
+		beagle, err := tools.OpenBeagleJudge(modelPath)
+		if err == nil {
+			beagleStatus = "model"
+			beagleDetail = modelPath
+			gates = append(gates, tools.NewBeagleGate(beagle, tools.BeagleGateOptions{
+				Enabled:        true,
+				BlockDangerous: s.Beagle.BlockDangerous,
+			}))
+		} else if explicit {
+			return nil, "error", "failed to load Beagle model", errors.New("failed to load Beagle model")
+		} else {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("skipping invalid Beagle model", "path", modelPath, "err", err)
+			}
+			beagleStatus = "rules"
+			beagleDetail = modelPath
+			gates = append(gates, tools.NewBeagleGate(nil, tools.BeagleGateOptions{
+				Enabled:        true,
+				BlockDangerous: s.Beagle.BlockDangerous,
+			}))
+		}
+	}
+	if s.Guard.URL != "" {
+		if !valid(s.Guard.URL) {
+			return nil, beagleStatus, beagleDetail, errors.New("invalid guard URL")
 		}
 		guardKey := os.Getenv("BRUS_GUARD_API_KEY")
-		if os.Getenv("BRUS_GUARD_KIND") == "jev" {
+		if s.Guard.Kind == "jev" {
 			gates = append(gates, tools.NewJudgeGate(&tools.JevHTTPJudge{
-				Endpoint: guardURL,
+				Endpoint: s.Guard.URL,
 				APIKey:   guardKey,
-			}, tools.JudgeGateOptions{}))
+			}, tools.JudgeGateOptions{BlockDangerous: s.Beagle.Enabled && s.Beagle.BlockDangerous}))
 		} else {
-			guardModel := os.Getenv("BRUS_GUARD_MODEL")
+			guardModel := s.Guard.Model
 			if guardModel == "" {
 				guardModel = "qwen2.5-coder:1.5b"
 			}
 			gates = append(gates, tools.NewJudgeGate(&tools.OpenAICompatJudge{
-				Endpoint: guardURL,
+				Endpoint: s.Guard.URL,
 				Model:    guardModel,
 				APIKey:   guardKey,
-			}, tools.JudgeGateOptions{}))
+			}, tools.JudgeGateOptions{BlockDangerous: s.Beagle.Enabled && s.Beagle.BlockDangerous}))
 		}
 	}
-	workers, _ := strconv.Atoi(os.Getenv("BRUS_WORKERS"))
-	providersPath := os.Getenv("BRUS_PROVIDERS_FILE")
-	if providersPath == "" {
-		providersPath = filepath.Join(filepath.Dir(path), "providers.json")
-	}
-	configDir := filepath.Dir(path)
-	if abs, e := filepath.Abs(configDir); e == nil {
-		configDir = abs
-	}
-	prompt := agent.LoadAgentPrompt(configDir)
-	if s := os.Getenv("BRUS_SYSTEM_PROMPT"); s != "" {
-		prompt.Preamble = s
-	}
-	if s := os.Getenv("BRUS_APPEND_SYSTEM_PROMPT"); s != "" {
-		prompt.Append = s
-	}
-	return durable.Open(durable.Config{
-		Path:          path,
-		Workers:       workers,
-		Roots:         roots,
-		ReadOnly:      os.Getenv("BRUS_READ_ONLY") == "1",
-		ProvidersPath: providersPath,
-		ProviderName:  providerName,
-		Prompt:        prompt,
-		AutoTitle:     os.Getenv("BRUS_AUTO_TITLE") != "0",
-		TitleModel:    os.Getenv("BRUS_TITLE_MODEL"),
-		Engine:        agent.Engine{Providers: providers, Tools: registry, BeforeToolCall: agent.ChainGates(gates...)},
-	})
+	return agent.ChainGates(gates...), beagleStatus, beagleDetail, nil
 }
 
 func Servers() (map[string]client.Remote, error) {

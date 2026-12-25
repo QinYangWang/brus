@@ -111,41 +111,20 @@ func (c *preferencesClient) List(context.Context) ([]durable.Session, error) {
 
 func TestSettingsPagesUseCurrentClientAndPreferences(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
-	info := durable.Info{Workspaces: []string{"demo", "service"}, Models: []string{"test-model", "deepseek"}, ReadOnly: true}
+	info := durable.Info{Workspaces: []string{"demo", "service"}, Models: []string{"test-model", "deepseek"}}
 	backend := &preferencesClient{info: info}
-	queue := make(chan func(), 4)
 	a := &app{
 		host: "Local", connection: "已连接", c: backend, ctx: t.Context(), info: info,
 		targets:          []Target{{Name: "Local", Client: backend}},
-		page:             "设备",
+		page:             "通用",
 		preferencesState: preferencesState{path: path},
-		dispatch:         func(fn func()) { queue <- fn },
 	}
 	a.restorePreferences()
 	v := ui.NewTester(a.view, 1000, 700)
 	v.Frame()
-	for _, text := range []string{"本地", "连接状态", "已连接", "工作区", "demo", "service", "模型", "test-model", "deepseek", "只读", "仅允许只读工具", "刷新"} {
-		if !v.HasText(text) {
-			t.Fatal(text, v.Texts())
-		}
+	if v.HasText("设备") || v.HasText("项目") && v.HasText("设置") && canonicalPage(a.page) == "devices" {
+		t.Fatalf("devices settings page should be removed: %v", v.Texts())
 	}
-	if err := v.Click("刷新"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case fn := <-queue:
-		fn()
-		v.Frame()
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresh did not finish")
-	}
-	if backend.calls.Load() != 1 || a.busy {
-		t.Fatal(backend.calls.Load(), a.busy)
-	}
-
-	a.page = "通用"
-	a.syncState()
-	v.Frame()
 	for _, text := range []string{"默认模型", "可用模型", "test-model", "deepseek"} {
 		if !v.HasText(text) {
 			t.Fatal(text, v.Texts())
@@ -214,8 +193,10 @@ func TestAppearanceAndShortcutControls(t *testing.T) {
 	if v.HasText("搜索设置") {
 		t.Fatal("unexpected settings search")
 	}
+	if v.HasText("对比度") {
+		t.Fatal("contrast setting should be removed")
+	}
 	click("详细")
-	click("增强")
 	click("14px")
 	click("16px")
 	click("系统默认")
@@ -223,7 +204,7 @@ func TestAppearanceAndShortcutControls(t *testing.T) {
 	if v.HasText("节日装饰") {
 		t.Fatal("seasonal accent should be removed")
 	}
-	if !a.Verbose || !a.Strong || a.Size != 16 || a.Font != fontOptions()[1] {
+	if !a.Verbose || a.Size != 16 || a.Font != fontOptions()[1] {
 		t.Fatal(a.appearanceOptions)
 	}
 	click("快捷指令")

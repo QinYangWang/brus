@@ -83,7 +83,7 @@ func TestProviderSettingsCardAndAddPopover(t *testing.T) {
 	pc := &stubProvidersClient{items: []durable.ProviderSpec{
 		{ID: "1", Name: "magpie", Kind: "api", Detail: "API 密钥 sk-…7890", QuotaPct: -1},
 	}}
-	a := &app{host: "Local", page: "设备", c: pc, ctx: t.Context(), dispatch: func(fn func()) { fn() }, connection: "已连接"}
+	a := &app{host: "Local", page: "providers", c: pc, ctx: t.Context(), dispatch: func(fn func()) { fn() }, connection: "已连接"}
 	a.prov.loaded = true
 	a.prov.items = pc.items
 	a.prov.catalog, _ = durable.SubscriptionCatalog(t.Context())
@@ -92,7 +92,7 @@ func TestProviderSettingsCardAndAddPopover(t *testing.T) {
 	v.Frame()
 	v.Frame()
 	if _, ok := v.Find("提供商"); !ok {
-		t.Fatal("provider settings section missing on device page")
+		t.Fatal("provider settings section missing on providers page")
 	}
 	if _, ok := v.Find("magpie"); !ok {
 		t.Fatal("configured provider row missing")

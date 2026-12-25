@@ -12,13 +12,11 @@ import (
 	"github.com/QinYangWang/brus/components/lucide"
 	kitTheme "github.com/QinYangWang/brus/components/theme"
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type appearanceOptions struct {
 	Verbose bool   `json:"verbose,omitempty"`
-	Strong  bool   `json:"strongContrast,omitempty"`
 	Font    string `json:"font,omitempty"`
 	Size    int    `json:"fontSize,omitempty"`
 }
@@ -78,15 +76,6 @@ func (a *app) applyAppearance() {
 		if a.Font != "" {
 			t.Font = a.Font
 		}
-		if a.Strong {
-			if t.Dark {
-				t.Text, t.TextMuted, t.Border = s.Hex("#ffffff"), s.Hex("#dadada"), s.Hex("#777777")
-			} else {
-				t.Text, t.TextMuted, t.Border = s.Hex("#111111"), s.Hex("#454545"), s.Hex("#989898")
-			}
-			t.BorderStrong = t.Border
-			t.Accent, t.AccentPressed = t.Text, t.Text
-		}
 	})
 }
 
@@ -115,18 +104,6 @@ func (a *app) appearancePage() {
 		layout.SettingsRow(true, a.tr("theme"), "", func() {
 			action.SegmentedControl(a.themeSig, []string{a.tr("themeSystem"), a.tr("themeLight"), a.tr("themeDark")}, themeIcons).OnChange(func() {
 				a.theme = a.themeSig.Peek()
-				a.applyAppearance()
-				a.savePreferences()
-				a.bump()
-			})
-		})
-		layout.SettingsRow(false, a.tr("contrast"), "", func() {
-			selected := 0
-			if a.Strong {
-				selected = 1
-			}
-			action.SegmentedControlControlled([]string{a.tr("optDefault"), a.tr("optStrong")}, nil, selected, func(i int) {
-				a.Strong = i == 1
 				a.applyAppearance()
 				a.savePreferences()
 				a.bump()

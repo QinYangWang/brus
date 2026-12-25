@@ -11,12 +11,27 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/QinYangWang/brus/desktop"
 	"github.com/QinYangWang/brus/desktop/dogart"
 )
 
 func main() {
-	outDir := flag.String("out", "artifacts", "output directory for rendered videos and stills")
+	mode := flag.String("mode", "welcome", "render mode: welcome or audit")
+	outDir := flag.String("out", "artifacts", "output directory for rendered videos, stills, or motion audit report")
 	flag.Parse()
+
+	if *mode == "audit" {
+		report, err := desktop.RunMotionAudit(desktop.MotionAuditOptions{OutDir: *outDir})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "motion audit: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(report.Summary())
+		if !report.Passed {
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", *outDir, err)

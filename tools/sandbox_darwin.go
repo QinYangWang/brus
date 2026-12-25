@@ -71,6 +71,9 @@ func buildSandboxedCmd(ctx context.Context, realRoot, realWorkdir, command strin
 		profile.WriteString(`(deny file-read* (subpath "` + escapeSBPL(p) + `"))` + "\n")
 	}
 	profile.WriteString(`(allow file-write* (subpath "` + escapeSBPL(realRoot) + `") (subpath "` + escapeSBPL(realTmp) + `") (literal "/dev/null") (literal "/dev/zero"))` + "\n")
+	if wtGitDir := resolveWorktreeGitDir(realRoot); wtGitDir != "" {
+		profile.WriteString(`(allow file-write* (subpath "` + escapeSBPL(wtGitDir) + `"))` + "\n")
+	}
 	profile.WriteString("(deny network*)\n")
 
 	cmd := exec.CommandContext(ctx, exe, "-p", profile.String(), "/bin/sh", "-c", command)

@@ -100,10 +100,11 @@ func (a *app) switchTarget(target Target) {
 	}
 	a.c, a.host = target.Client, target.Name
 	a.connection = "连接中…"
-	a.panel, a.model, a.workspace, a.mode = 0, 0, 0, 0
+	a.panel, a.model, a.workspace, a.mode = 0, 0, 0, modeTrust
 	a.diff, a.code = nil, nil
 	a.snap, a.info = durable.Snapshot{}, durable.Info{}
 	a.sessions, a.added = nil, nil
+	a.rt = runtimeSettingsState{}
 	a.clearDraft()
 	a.projectFilter = ""
 	a.sessionProject = ""
@@ -190,6 +191,7 @@ func (a *app) applyLocation(target navLocation, draft draftState) {
 			}
 		} else {
 			a.chosen = target.fresh
+			a.mode = modeTrust
 			if a.snap.Session.ID != "" {
 				a.snap = durable.Snapshot{}
 				if a.c != nil && !a.busy {
@@ -354,13 +356,12 @@ func (a *app) view() {
 	a.syncNavigation()
 
 	type appearanceKey struct {
-		theme  int
-		strong bool
-		font   string
+		theme int
+		font  string
 	}
 	ui.Watch(func() appearanceKey {
 		a.rev.Get()
-		return appearanceKey{theme: a.themeSig.Get(), strong: a.Strong, font: a.Font}
+		return appearanceKey{theme: a.themeSig.Get(), font: a.Font}
 	}, func(_, _ appearanceKey) {
 		a.applyAppearance()
 		a.syncWindowButtonTheme(a.window)
@@ -404,7 +405,7 @@ func (a *app) view() {
 				a.rev.Get()
 				layout.NavItem(layout.Item{Icon: lucide.Gear, Label: a.tr("settings"), Selected: false}, func() {
 					if a.page == "" {
-						a.settings("projects")
+						a.settings("general")
 					} else {
 						a.settings("")
 					}

@@ -170,7 +170,7 @@ func TestSubagentStatusBarBackAndShortcut(t *testing.T) {
 func TestSubagentOpenCodePreviews(t *testing.T) {
 	mkSeed := func() *app {
 		now := time.Now().Unix()
-		b := &app{host: "Local", chosen: true, summaryOpen: true, Verbose: true, trustedProjects: []string{"brus"}}
+		b := &app{host: "Local", chosen: true, summaryOpen: true, Verbose: true}
 		seedRedesignShell(b)
 		b.sessions[4].Title = "Child · Retry policy audit"
 		b.sessions[5].Title = "Child · Backoff unit tests"
@@ -258,7 +258,7 @@ func TestSubagentOpenCodePreviews(t *testing.T) {
 
 func TestSideOpenCodePreviews(t *testing.T) {
 	mk := func(tab string) *app {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: tab, sideTabs: []string{tab}, trustedProjects: []string{"brus"}}
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: tab, sideTabs: []string{tab}}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		if tab == "files" {

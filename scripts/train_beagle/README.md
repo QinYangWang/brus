@@ -26,10 +26,18 @@ You can optionally append real Brus `tool.judged` logs with `--extra-jsonl path/
 
 ## Using in Brus
 
-Brus automatically loads `~/.brus/models/beagle.brusm` if present, or reads the path specified by `BRUS_BEAGLE_MODEL`:
+Beagle is **enabled by default** in Brus (`beagle.enabled=true`, `beagle.blockDangerous=true` in `~/.brus/config.json` and **Settings → Security & Config**). Even without a trained `beagle.brusm` file, Beagle runs in built-in `rules` mode and hard-blocks dangerous commands (`sudo`, `curl`, `git push`, destructive recursive `rm`, etc.) including in `trust` mode.
 
-```bash
-export BRUS_BEAGLE_MODEL=~/.brus/models/beagle.brusm
+When `~/.brus/models/beagle.brusm` exists (or `beagle.modelPath` is set in **Settings → Security & Config**, `~/.brus/config.json`, or `BRUS_BEAGLE_MODEL`), Brus automatically upgrades to `model` mode:
+
+```json
+{
+  "beagle": {
+    "enabled": true,
+    "blockDangerous": true,
+    "modelPath": "~/.brus/models/beagle.brusm"
+  }
+}
 ```
 
 Beagle sits in Tier 2 behind `os.Root` / Seatbelt / `bwrap` sandboxing and deterministic `ProtectedPathsGate` + `ClassifyShellCommand` AST checks. Pure read-only calls bypass Beagle completely, and dangerous/unsandboxed shell commands can be upgraded to `block` but never downgraded to `allow`.

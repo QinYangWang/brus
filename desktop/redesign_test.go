@@ -162,16 +162,12 @@ func TestNewTaskScreenRedesign(t *testing.T) {
 		t.Fatalf("populated composer should enable send: %+v ok=%v", send, ok)
 	}
 
-	// New projects ask for trust instead of showing a file permission selector.
-	if v.HasText("File permissions") || !v.HasText("Trust project folder?") {
-		t.Fatalf("expected project trust prompt without file permissions UI: %v", v.Texts())
+	// New chats default straight to trust mode with no file permission selector or project trust prompt.
+	if v.HasText("File permissions") || v.HasText("Trust project folder?") {
+		t.Fatalf("expected neither file permissions UI nor project trust prompt: %v", v.Texts())
 	}
-	if err := v.Click("Trust (this session only)"); err != nil {
-		t.Fatal(err, v.Texts())
-	}
-	v.Frame()
-	if a.mode != 3 || v.HasText("Trust project folder?") {
-		t.Fatalf("expected session trust (mode 3) and prompt dismissed, mode=%d", a.mode)
+	if got := a.submissionProfile().Mode; got != "trust" {
+		t.Fatalf("expected default submission mode trust, got %q", got)
 	}
 
 	saveDesktopPreview(t, "screen-1-new-task", func() *ui.Tester {

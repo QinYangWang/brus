@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +160,35 @@ func TestConversationDragToEndWithFloatingPrompt(t *testing.T) {
 	prompt, _ := v.Find("消息")
 	if !ok || last.Y+last.H > prompt.Y-16 || a.listScroll.MaxY()-a.listScroll.Y() > 0.5 {
 		t.Fatal("new response did not follow the end", last, prompt)
+	}
+}
+
+func TestDuplicateTraceRowKeysAndPersistedFailureReason(t *testing.T) {
+	buf := &lockedBuffer{}
+	prev := log.Writer()
+	log.SetOutput(buf)
+	defer log.SetOutput(prev)
+
+	a := &app{host: "Local", chosen: true, Verbose: true}
+	a.snap = durable.Snapshot{
+		Session: durable.Session{ID: "s1", Model: "demo", Status: "failed", Run: "r1"},
+		Error:   "turn limit",
+		Entries: []durable.Entry{
+			{ID: 1, RunID: "r1", Status: "failed", Message: ai.Message{Role: "user", Content: "check"}},
+			{ID: 2, RunID: "r1", Status: "failed", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
+				{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"durable/store.go"}`}},
+				{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"durable/store.go"}`}},
+			}}},
+			{ID: 3, RunID: "r1", Status: "failed", Message: ai.Message{Role: "tool", CallID: "c1", Content: "part 1"}},
+			{ID: 4, RunID: "r1", Status: "failed", Message: ai.Message{Role: "tool", CallID: "c2", Content: "part 2"}},
+		},
+	}
+	v := conversationTester(a, 900, 700)
+	v.Frame()
+	if strings.Contains(buf.String(), "given twice under one parent") {
+		t.Fatalf("duplicate trace-row key warning emitted:\n%s", buf.String())
+	}
+	if !v.HasText("turn limit") {
+		t.Fatalf("expected persisted Snapshot.Error to display when notice is empty: %v", v.Texts())
 	}
 }

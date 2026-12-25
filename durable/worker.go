@@ -14,18 +14,52 @@ import (
 )
 
 type step struct {
-	mode, effort string
-	preparing    bool
-	attempt      int
+	mode, effort   string
+	preparing      bool
+	attempt        int
+	isChild        bool
+	childRole      string
+	deliveryActive bool
+	modelTurn      int
+	leafID         int64
+	anchorID       int64
+	cacheKey       string
+	cacheAnchors   []int
+	estTokens      int
+	branchEntries  int
 	job
-	kind, input, model, workspace string
-	userIntent                    string
-	policy                        agent.Policy
-	approved                      int
-	messages                      []ai.Message
+	kind, input, model, workspace, workdir string
+	userIntent                             string
+	policy                                 agent.Policy
+	approved                               int
+	messages                               []ai.Message
+}
+
+const (
+	defaultMainMaxTurns  = 40
+	defaultChildMaxTurns = 12
+)
+
+func (r *Runtime) maxTurns(isChild bool) int {
+	if isChild {
+		if r.cfg.ChildMaxTurns > 0 {
+			return r.cfg.ChildMaxTurns
+		}
+		return defaultChildMaxTurns
+	}
+	r.settingsMu.RLock()
+	mt := r.settings.MaxTurns
+	r.settingsMu.RUnlock()
+	if mt > 0 {
+		return mt
+	}
+	return defaultMainMaxTurns
 }
 
 func (j job) finish(t *sql.Tx, state, reason string) error {
+	return j.finishWithFingerprint(t, state, reason, "")
+}
+func (j job) finishWithFingerprint(t *sql.Tx, state, reason, fp string) error {
 	if _, e := t.Exec("UPDATE run SET status=?,finished=unixepoch() WHERE id=? AND finished IS NULL", state, j.Run); e != nil {
 		return e
 	}
@@ -38,7 +72,7 @@ func (j job) finish(t *sql.Tx, state, reason string) error {
 	if e := j.event(t, "run."+state, reason); e != nil {
 		return e
 	}
-	return j.resumeParent(t, state)
+	return j.resumeParentWithFingerprint(t, state, fp)
 }
 func (j job) pause(t *sql.Tx, state, kind, data string) error {
 	if _, e := t.Exec("UPDATE run SET status=? WHERE id=?", state, j.Run); e != nil {
@@ -116,9 +150,6 @@ func (r *Runtime) Decide(ctx context.Context, id string, allow bool) error {
 		} else {
 			a := -1
 			if allow {
-				if r.cfg.ReadOnly {
-					return errors.New("read only")
-				}
 				a = 1
 			}
 			if _, e := t.Exec("UPDATE task SET state='pending',approved=? WHERE id=?", a, id); e != nil {
@@ -237,12 +268,12 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 	if err := promote(t); err != nil {
 		return err
 	}
-	e := t.QueryRow(`SELECT t.id,t.run,r.session,t.kind,t.input,t.policy,t.approved,s.workspace,s.model,coalesce(p.mode,''),coalesce(p.effort,''),t.attempt
+	e := t.QueryRow(`SELECT t.id,t.run,r.session,t.kind,t.input,t.policy,t.approved,s.workspace,s.model,coalesce(p.mode,''),coalesce(p.effort,''),t.attempt,EXISTS(SELECT 1 FROM child c WHERE c.session=s.id),coalesce((SELECT c.role FROM child c WHERE c.session=s.id),''),EXISTS(SELECT 1 FROM run_delivery d WHERE d.run=r.id),coalesce(r.workdir,''),coalesce(s.leaf_id,0)
  FROM task t JOIN run r ON t.run=r.id JOIN session s ON s.id=r.session LEFT JOIN profile p ON p.session=s.id LEFT JOIN retry y ON y.task=t.id
  WHERE t.state='pending' AND coalesce(y.wake,0)<=unixepoch() AND r.status='running' AND NOT EXISTS
  (SELECT 1 FROM task x WHERE x.run=t.run AND x.rowid<t.rowid AND x.state NOT IN ('done','failed','cancelled')
   AND NOT (x.state='running' AND x.kind='tool' AND x.policy='safe' AND t.kind='tool' AND t.policy='safe'
-   AND x.input NOT LIKE '%"function":{"name":"delegate"%' AND t.input NOT LIKE '%"function":{"name":"delegate"%')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt)
+   AND x.input NOT LIKE '%"function":{"name":"delegate"%' AND t.input NOT LIKE '%"function":{"name":"delegate"%')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt, &s.isChild, &s.childRole, &s.deliveryActive, &s.workdir, &s.leafID)
 	if e != nil {
 		return e
 	}
@@ -251,8 +282,23 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 		if e = json.Unmarshal([]byte(s.input), &c); e != nil {
 			return e
 		}
-		if c.Function.Name == "delegate" && r.cfg.Engine.Tools["delegate"].Schema.Name == "delegate" {
-			e = s.delegate(t, c)
+		if s.isChild && !roleAllowsTool(s.childRole, c.Function.Name) {
+			e = s.toolErrorDone(t, c.ID, "error: tool "+c.Function.Name+" is not permitted for role "+s.childRole)
+			s.ID = ""
+			return e
+		}
+		if c.Function.Name == "delegate" && (r.cfg.Engine.Tools["delegate"].Schema.Name == "delegate" || s.deliveryActive) {
+			e = r.delegateChild(t, s, c)
+			s.ID = ""
+			return e
+		}
+		if c.Function.Name == "update_plan" {
+			e = s.savePlan(t, c)
+			s.ID = ""
+			return e
+		}
+		if c.Function.Name == "ship_babysit" {
+			e = s.scheduleBabysit(t, c)
 			s.ID = ""
 			return e
 		}
@@ -261,7 +307,7 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 			s.ID = ""
 			return e
 		}
-		if s.approved == 0 && r.cfg.Engine.BeforeToolCall != nil {
+		if s.approved == 0 && (r.beforeToolCall() != nil || ((c.Function.Name == "ship_pr" || c.Function.Name == "ship_merge") && s.deliveryActive)) {
 			var judged int
 			if e = t.QueryRow("SELECT count(*) FROM event WHERE task=? AND kind='tool.judged'", s.ID).Scan(&judged); e != nil {
 				return e
@@ -273,7 +319,7 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 				return e
 			}
 		}
-		if s.policy != agent.Safe && s.approved == 0 && !r.cfg.ReadOnly && s.mode != "read" {
+		if s.policy != agent.Safe && s.approved == 0 && s.mode != "read" {
 			if s.policy == agent.Verify && (c.Function.Name == "write" || c.Function.Name == "edit") {
 				s.preparing = true
 				_, e = t.Exec("UPDATE task SET state='preparing' WHERE id=?", s.ID)
@@ -305,38 +351,36 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 		if e = s.steer(t); e != nil {
 			return e
 		}
-		entries, e := history(t, s.Session, 0, 600, true)
+		if e = t.QueryRow("SELECT count(*) FROM task WHERE run=? AND kind='model'", s.Run).Scan(&s.modelTurn); e != nil {
+			return e
+		}
+		entries, anchors, anchorID, e := branchHistory(t, s.Session, 0, 600, true)
 		if e != nil {
 			return e
 		}
-		for len(entries) > 0 && entries[0].Message.Role != "user" {
+		for len(entries) > 0 && entries[0].Message.Role != "user" && entries[0].Kind != "compaction" {
 			entries = entries[1:]
-		}
-		if len(entries) > 100 {
-			i := len(entries) - 80
-			for i > 0 && entries[i].Message.Role != "user" {
-				i--
+			for i := range anchors {
+				anchors[i]--
 			}
-			if i > 0 {
-				var summary strings.Builder
-				for _, v := range entries[:i] {
-					if v.Message.Role == "tool" {
-						continue
-					}
-					b := []rune(v.Message.Content)
-					summary.WriteString(v.Message.Role + ": " + string(b[:min(len(b), 160)]) + "\n")
-				}
-				s.messages = append(s.messages, ai.Message{Role: "user", Content: "Earlier conversation excerpts:\n" + summary.String()})
-				entries = entries[i:]
-				if e = s.event(t, "context.compacted", strconv.Itoa(i)); e != nil {
-					return e
-				}
+		}
+		var validAnchors []int
+		for _, a := range anchors {
+			if a >= 0 && a < len(entries) {
+				validAnchors = append(validAnchors, a)
 			}
 		}
 		for _, v := range entries {
 			s.messages = append(s.messages, v.Message)
 		}
 		s.messages = orderToolResults(s.messages)
+		s.cacheAnchors = validAnchors
+		s.anchorID = anchorID
+		s.estTokens = estimateTokens(entries)
+		s.branchEntries = len(entries)
+		if len(entries) > 0 {
+			s.leafID = entries[len(entries)-1].ID
+		}
 		return s.event(t, "message.started", "")
 	}
 	return s.event(t, "tool.started", s.input)
@@ -367,8 +411,31 @@ func (r *Runtime) worker() {
 			}
 			continue
 		}
+		if s.kind == "setup" {
+			if err := r.runSetupWorktree(r.ctx, s); err != nil && r.ctx.Err() == nil {
+				slog.Error("worktree setup failed", "err", err)
+			}
+			continue
+		}
+		if s.kind == "gate" {
+			if err := r.runCompletionGate(r.ctx, s); err != nil && r.ctx.Err() == nil {
+				slog.Error("completion gate failed", "err", err)
+			}
+			continue
+		}
 		if s.kind == "model" {
-			s.messages = withSystemPrompt(s.messages, r.systemPrompt(s))
+			if err := r.maybeCompact(r.ctx, &s); err != nil && r.ctx.Err() == nil {
+				slog.Error("compaction failed", "err", err)
+			}
+			blocks := r.systemPromptBlocks(s)
+			var shifted int
+			s.messages, shifted = withSystemBlocks(s.messages, blocks)
+			if shifted > 0 {
+				for i := range s.cacheAnchors {
+					s.cacheAnchors[i] += shifted
+				}
+			}
+			s.cacheKey = s.Session
 		}
 		r.execute(s)
 	}
@@ -431,7 +498,38 @@ func (r *Runtime) execute(s step) {
 			return flushThinking()
 		}
 		eng := r.engineSnapshot()
-		result, failure = eng.Generate(ctx, ai.Request{Model: s.model, Messages: s.messages, Effort: s.effort, Progress: progress}, func(d string) error {
+		maxTurns := r.maxTurns(s.isChild)
+		effort := s.effort
+		if effort == "" {
+			effort = r.defaultEffort()
+		}
+		req := ai.Request{
+			Model:        s.model,
+			Messages:     s.messages,
+			Effort:       effort,
+			Progress:     progress,
+			CacheKey:     s.cacheKey,
+			CacheAnchors: s.cacheAnchors,
+		}
+		if s.isChild {
+			req.Tools = r.childToolsForRole(s.childRole)
+		} else if s.deliveryActive {
+			req.Tools = r.deliveryTools()
+		}
+		if s.modelTurn >= maxTurns {
+			req.DisableTools = true
+			req.Tools = nil
+			req.Messages = append(append([]ai.Message(nil), req.Messages...), ai.Message{
+				Role:    "user",
+				Content: "[Turn budget reached. Tools are disabled for this final turn. Summarize what is done, what remains, and any key risks based on what you already observed.]",
+			})
+		} else if maxTurns > 3 && s.modelTurn == maxTurns-2 {
+			req.Messages = append(append([]ai.Message(nil), req.Messages...), ai.Message{
+				Role:    "user",
+				Content: "[Turn budget: 2 turns left. Finish verification or prepare your final summary.]",
+			})
+		}
+		result, failure = eng.Generate(ctx, req, func(d string) error {
 			buf.WriteString(d)
 			if time.Since(last) > 60*time.Millisecond || buf.Len() >= 4096 {
 				return flush()
@@ -464,7 +562,7 @@ func (r *Runtime) execute(s step) {
 						eng := r.cfg.Engine
 						// BeforeToolCall already ran outside transaction in prepare().
 						eng.BeforeToolCall = nil
-						result.Message = eng.InvokeStream(ctx, r.workspaceRoot(s.workspace), c, s.approved == 1 && !r.cfg.ReadOnly && s.mode != "read", func(chunk string) error {
+						result.Message = eng.InvokeStream(ctx, r.effectiveWorkdir(s.workspace, s.workdir), c, s.approved == 1 && s.mode != "read", func(chunk string) error {
 							return r.tx(ctx, func(t *sql.Tx) error { return s.event(t, "tool.output", chunk) })
 						})
 					}
@@ -477,6 +575,10 @@ func (r *Runtime) execute(s step) {
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	var childFP string
+	if s.kind == "model" && s.isChild && s.childRole == "verifier" && failure == nil && len(result.Message.Calls) == 0 {
+		childFP = workspaceFingerprint(ctx, r.effectiveWorkdir(s.workspace, s.workdir))
 	}
 	runCompleted := false
 	err := r.tx(ctx, func(t *sql.Tx) error {
@@ -493,12 +595,13 @@ func (r *Runtime) execute(s step) {
 				}
 				return s.event(t, "task.retrying", failure.Error())
 			}
-			return s.finish(t, "failed", failure.Error())
+			return s.finishWithFingerprint(t, "failed", failure.Error(), childFP)
 		}
-		if e := r.complete(t, s, result); e != nil {
+		if e := r.completeWithFingerprint(t, s, result, childFP); e != nil {
 			return e
 		}
-		if s.kind == "model" && r.cfg.AutoTitle {
+		autoTitle, _ := r.autoTitleConfig()
+		if s.kind == "model" && autoTitle {
 			var status string
 			if e := t.QueryRow("SELECT status FROM run WHERE id=?", s.Run).Scan(&status); e == nil && status == "completed" {
 				runCompleted = true
@@ -514,6 +617,9 @@ func (r *Runtime) execute(s step) {
 	}
 }
 func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
+	return r.completeWithFingerprint(t, s, v, "")
+}
+func (r *Runtime) completeWithFingerprint(t *sql.Tx, s step, v ai.Result, fp string) error {
 	if _, e := t.Exec("UPDATE task SET state='done' WHERE id=?", s.ID); e != nil {
 		return e
 	}
@@ -524,7 +630,7 @@ func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
 		return e
 	}
 	if s.kind == "model" {
-		if _, e := t.Exec("INSERT INTO accounting VALUES(?,?,?,?)", s.ID, v.Usage.Input, v.Usage.Output, v.Usage.CostUSD); e != nil {
+		if _, e := t.Exec("INSERT INTO accounting(task,input,output,cost,cached_input) VALUES(?,?,?,?,?)", s.ID, v.Usage.Input, v.Usage.Output, v.Usage.CostUSD, v.Usage.CachedInput); e != nil {
 			return e
 		}
 		if e := s.event(t, "message.completed", v.Stop); e != nil {
@@ -538,14 +644,25 @@ func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
 			return e
 		}
 		if len(v.Message.Calls) == 0 && steering == 0 {
-			return s.finish(t, "completed", "")
+			if !s.isChild {
+				var activeDelivery int
+				if e := t.QueryRow("SELECT count(*) FROM run_delivery WHERE run=? AND status='active'", s.Run).Scan(&activeDelivery); e == nil && activeDelivery > 0 {
+					return s.queue(t, "gate", "", agent.Safe)
+				}
+			}
+			return s.finishWithFingerprint(t, "completed", "", fp)
 		}
 		var n int
 		if e := t.QueryRow("SELECT count(*) FROM task WHERE run=? AND kind='model'", s.Run).Scan(&n); e != nil {
 			return e
 		}
-		if n >= 16 || len(v.Message.Calls) > 32 {
-			return s.finish(t, "failed", "turn limit")
+		maxTurns := r.maxTurns(s.isChild)
+		if n >= maxTurns && len(v.Message.Calls) > 0 {
+			// Final wind-down turn should not execute further tools; finish cleanly.
+			return s.finishWithFingerprint(t, "completed", "turn budget reached", fp)
+		}
+		if len(v.Message.Calls) > 32 {
+			return s.finish(t, "failed", "tool call limit")
 		}
 		if v.Stop == "length" && len(v.Message.Calls) > 0 {
 			for _, c := range v.Message.Calls {
@@ -573,6 +690,10 @@ func (r *Runtime) complete(t *sql.Tx, s step, v ai.Result) error {
 			}
 		}
 		return s.queue(t, "model", "", agent.Safe)
+	}
+	var c ai.Call
+	if json.Unmarshal([]byte(s.input), &c) == nil && strings.HasPrefix(c.Function.Name, "ship_") {
+		r.recordShipResultTx(t, s, c.Function.Name, v.Message.Content)
 	}
 	kind := "tool.completed"
 	if strings.HasPrefix(v.Message.Content, "error:") {

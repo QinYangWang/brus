@@ -23,7 +23,7 @@ func main() {
 }
 func run() error {
 	a := os.Args[1:]
-	usage := errors.New("brus fork SESSION | schedule SESSION DURATION PROMPT | steer SESSION PROMPT | info | list | new TITLE | chat PROMPT | send SESSION PROMPT | show SESSION | events SESSION | approve TASK | deny TASK | cancel RUN")
+	usage := errors.New("brus fork SESSION | schedule SESSION DURATION PROMPT | steer SESSION PROMPT | info | config | list | new TITLE | chat PROMPT | ship [--autonomy autopilot|pr|local] [--verify CMD] [--no-worktree] [--no-verifier] GOAL | land SESSION | discard SESSION | send SESSION PROMPT | show SESSION | events SESSION | approve TASK | deny TASK | cancel RUN")
 	if len(a) == 0 {
 		return usage
 	}
@@ -45,6 +45,18 @@ func run() error {
 		return printJSON(c.List(ctx))
 	case "info":
 		return printJSON(c.Info(ctx))
+	case "config":
+		sc, ok := c.(client.SettingsClient)
+		if !ok {
+			return errors.New("settings not supported by this client")
+		}
+		v, err := sc.Settings(ctx)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
 	}
 	if len(a) < 2 {
 		return usage
@@ -97,6 +109,118 @@ func run() error {
 		return errors.New("no pending approval for this task")
 	case "cancel":
 		return c.Abort(ctx, id)
+	case "land":
+		dc, ok := c.(client.DeliveryClient)
+		if !ok {
+			return errors.New("delivery not supported by this client")
+		}
+		return printJSON(dc.LandDelivery(ctx, id))
+	case "discard":
+		dc, ok := c.(client.DeliveryClient)
+		if !ok {
+			return errors.New("delivery not supported by this client")
+		}
+		return dc.DiscardDelivery(ctx, id)
+	case "ship":
+		autonomy := "autopilot"
+		verifyCmd := ""
+		worktree := true
+		requireVerifier := true
+		rest := a[1:]
+		for len(rest) > 0 && strings.HasPrefix(rest[0], "--") {
+			switch rest[0] {
+			case "--autonomy":
+				if len(rest) < 2 {
+					return usage
+				}
+				autonomy = rest[1]
+				rest = rest[2:]
+			case "--verify":
+				if len(rest) < 2 {
+					return usage
+				}
+				verifyCmd = rest[1]
+				rest = rest[2:]
+			case "--no-worktree":
+				worktree = false
+				rest = rest[1:]
+			case "--no-verifier":
+				requireVerifier = false
+				rest = rest[1:]
+			default:
+				return usage
+			}
+		}
+		goal := strings.TrimSpace(strings.Join(rest, " "))
+		if goal == "" {
+			return usage
+		}
+		w, m := os.Getenv("BRUS_WORKSPACE"), os.Getenv("BRUS_MODEL")
+		if w == "" || m == "" {
+			info, err := c.Info(ctx)
+			if err != nil {
+				return err
+			}
+			if w == "" {
+				if len(info.Workspaces) == 0 {
+					return errors.New("no workspace configured: set BRUS_ROOTS or add a project in brus-desktop")
+				}
+				w = info.Workspaces[0]
+			}
+			if m == "" {
+				if len(info.Models) == 0 {
+					return errors.New("no model configured: set MAGPIE_API_KEY or BRUS_MODEL")
+				}
+				m = info.Models[0]
+			}
+		}
+		mode := os.Getenv("BRUS_MODE")
+		if mode == "" {
+			mode = "trust"
+		}
+		effort := os.Getenv("BRUS_EFFORT")
+		if effort == "" {
+			if sc, ok := c.(client.SettingsClient); ok {
+				if sv, err := sc.Settings(ctx); err == nil {
+					effort = sv.Settings.DefaultEffort
+				}
+			}
+		}
+		sid, err := c.Create(ctx, durable.Session{Mode: mode, Effort: effort, Title: string([]rune(goal)[:min(40, len([]rune(goal)))]), Workspace: w, Model: m})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "session", sid)
+		snap, err := c.Snapshot(ctx, sid, 0)
+		if err != nil {
+			return err
+		}
+		key := os.Getenv("BRUS_KEY")
+		if key == "" {
+			key = rand.Text()
+		}
+		runID, err := c.Schedule(ctx, sid, durable.Submission{
+			Key:    key,
+			Prompt: goal,
+			Delivery: &durable.DeliverySpec{
+				Autonomy:        autonomy,
+				VerifyCmd:       verifyCmd,
+				RequireVerifier: requireVerifier,
+				Worktree:        worktree,
+			},
+		})
+		if err != nil {
+			return err
+		}
+		if err := follow(ctx, c, sid, runID, snap.Sequence); err != nil {
+			return err
+		}
+		if dc, ok := c.(client.DeliveryClient); ok {
+			if dv, err := dc.Delivery(ctx, sid); err == nil {
+				return printJSON(dv, nil)
+			}
+		}
+		return nil
 	case "events":
 		return c.Watch(ctx, id, 0, func(v durable.Event) error { return printJSON(v, nil) })
 	case "new", "chat":
@@ -119,7 +243,20 @@ func run() error {
 				m = info.Models[0]
 			}
 		}
-		id, e = c.Create(ctx, durable.Session{Mode: os.Getenv("BRUS_MODE"), Effort: os.Getenv("BRUS_EFFORT"), Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
+		mode, effort := os.Getenv("BRUS_MODE"), os.Getenv("BRUS_EFFORT")
+		if mode == "" || effort == "" {
+			if sc, ok := c.(client.SettingsClient); ok {
+				if sv, err := sc.Settings(ctx); err == nil {
+					if mode == "" {
+						mode = sv.Settings.DefaultMode
+					}
+					if effort == "" {
+						effort = sv.Settings.DefaultEffort
+					}
+				}
+			}
+		}
+		id, e = c.Create(ctx, durable.Session{Mode: mode, Effort: effort, Title: string([]rune(id)[:min(40, len([]rune(id)))]), Workspace: w, Model: m})
 		if e != nil {
 			return e
 		}
@@ -162,6 +299,8 @@ func follow(ctx context.Context, c client.Client, id, run string, seq int64) err
 		switch v.Type {
 		case "tool.output", "thinking.delta", "message.delta":
 			fmt.Print(v.Data)
+		case "plan.updated", "verify.verdict", "worktree.created", "worktree.cleaned", "delivery.ready", "delivery.shipped":
+			fmt.Fprintf(os.Stderr, "\n[%s] %s\n", v.Type, v.Data)
 		case "run.completed":
 			fmt.Println()
 			return done
