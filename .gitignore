@@ -2,5 +2,15 @@
 *.db
 *.db-*
 *.db.lock
+*.secrets
+*.patch
+*.diff
+*.orig
+*.log
+*.brusm
 .env
+.env.*
+!.env.example
 .DS_Store
+design-previews/
+node_modules/
