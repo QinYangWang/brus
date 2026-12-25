@@ -278,8 +278,12 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 				s.preparing = true
 				_, e = t.Exec("UPDATE task SET state='preparing' WHERE id=?", s.ID)
 				return e
-			}
-			if tool := r.cfg.Engine.Tools[c.Function.Name]; s.mode == "write" && tool.SandboxWrite != nil && tool.SandboxWrite(c.Function.Arguments) {
+			} else if s.mode == "trust" {
+				if _, e = t.Exec("UPDATE task SET approved=1 WHERE id=?", s.ID); e != nil {
+					return e
+				}
+				s.approved = 1
+			} else if tool := r.cfg.Engine.Tools[c.Function.Name]; s.mode == "write" && tool.SandboxWrite != nil && tool.SandboxWrite(c.Function.Arguments) {
 				if _, e = t.Exec("UPDATE task SET approved=1 WHERE id=?", s.ID); e != nil {
 					return e
 				}

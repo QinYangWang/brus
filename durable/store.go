@@ -361,7 +361,7 @@ func (r *Runtime) Create(ctx context.Context, s Session) (string, error) {
 	}
 	j := job{Session: rand.Text()}
 	return j.Session, r.tx(ctx, func(t *sql.Tx) error {
-		if s.Parent != "" || s.Mode != "" && s.Mode != "ask" && s.Mode != "read" && s.Mode != "write" {
+		if s.Parent != "" || s.Mode != "" && s.Mode != "ask" && s.Mode != "read" && s.Mode != "write" && s.Mode != "trust" {
 			return errors.New("invalid profile")
 		}
 		switch s.Effort {
@@ -569,6 +569,32 @@ func (r *Runtime) RenameSession(ctx context.Context, id, title string) error {
 		}
 		_, err = t.Exec("INSERT INTO event(session,run,task,kind,data) VALUES(?,'','','session.renamed',?)", id, title)
 		return err
+	})
+}
+
+// SetSessionMode updates a session's permission mode and emits session.profile.
+func (r *Runtime) SetSessionMode(ctx context.Context, id, mode string) error {
+	if mode == "" {
+		mode = "ask"
+	}
+	switch mode {
+	case "ask", "read", "write", "trust":
+	default:
+		return errors.New("invalid mode")
+	}
+	return r.tx(ctx, func(t *sql.Tx) error {
+		var model, effort string
+		if err := t.QueryRow("SELECT s.model,coalesce(p.effort,'') FROM session s LEFT JOIN profile p ON p.session=s.id WHERE s.id=?", id).Scan(&model, &effort); err != nil {
+			return err
+		}
+		res, err := t.Exec("UPDATE profile SET mode=? WHERE session=?", mode, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return sql.ErrNoRows
+		}
+		return (job{Session: id}).event(t, "session.profile", model+"/"+effort+"/"+mode)
 	})
 }
 

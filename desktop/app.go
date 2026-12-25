@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/components/layout"
@@ -55,6 +56,8 @@ type app struct {
 	input, notice, host string
 	workspace, model    int
 	busy                bool
+	trustedProjects     []string
+	trustDeclined       map[string]bool
 	summaryOpen         bool
 	sideOpen            bool
 	sideTabs            []string
@@ -94,31 +97,34 @@ type app struct {
 	questionTaskID      string
 
 	// MyGo 1.0 retained-mode signals (lazily initialized by init()).
-	rev               *ui.Signal[int]
-	inputSig          *ui.Signal[string]
-	modeSig           *ui.Signal[int]
-	effortSig         *ui.Signal[int]
-	themeSig          *ui.Signal[int]
-	langSig           *ui.Signal[int]
-	panelSig          *ui.Signal[int]
-	openSig           *ui.Signal[bool]
-	querySig          *ui.Signal[string]
-	projectFilterSig  *ui.Signal[string]
-	shortcutFilterSig *ui.Signal[string]
-	sideQuerySig      *ui.Signal[string]
-	partialSig        *ui.Signal[string]
-	streamDoneSig     *ui.Signal[bool]
-	progressSig       *ui.Signal[string]
-	hiddenSig         *ui.Signal[bool]
-	createProjOpenSig *ui.Signal[bool]
-	newProjNameSig    *ui.Signal[string]
-	newProjPathSig    *ui.Signal[string]
-	removeProjOpenSig *ui.Signal[bool]
-	renameOpenSig     *ui.Signal[bool]
-	renameTitleSig    *ui.Signal[string]
-	questionInputSig  *ui.Signal[string]
-	summaryTasksOpen  *ui.Signal[bool]
-	signalsBound      bool
+	rev                  *ui.Signal[int]
+	inputSig             *ui.Signal[string]
+	modeSig              *ui.Signal[int]
+	effortSig            *ui.Signal[int]
+	themeSig             *ui.Signal[int]
+	langSig              *ui.Signal[int]
+	panelSig             *ui.Signal[int]
+	openSig              *ui.Signal[bool]
+	querySig             *ui.Signal[string]
+	projectFilterSig     *ui.Signal[string]
+	shortcutFilterSig    *ui.Signal[string]
+	sideQuerySig         *ui.Signal[string]
+	partialSig           *ui.Signal[string]
+	streamDoneSig        *ui.Signal[bool]
+	progressSig          *ui.Signal[string]
+	hiddenSig            *ui.Signal[bool]
+	createProjOpenSig    *ui.Signal[bool]
+	newProjNameSig       *ui.Signal[string]
+	newProjPathSig       *ui.Signal[string]
+	removeProjOpenSig    *ui.Signal[bool]
+	renameOpenSig        *ui.Signal[bool]
+	renameTitleSig       *ui.Signal[string]
+	questionInputSig     *ui.Signal[string]
+	summaryTasksOpen     *ui.Signal[bool]
+	summarySubagentsOpen *ui.Signal[bool]
+	subagentCapsuleOpen  *ui.Signal[bool]
+	subagentClock        *ui.Signal[int64]
+	signalsBound         bool
 }
 
 func (a *app) init() {
@@ -149,6 +155,9 @@ func (a *app) init() {
 	a.renameTitleSig = ui.NewSignal(a.renameTitle)
 	a.questionInputSig = ui.NewSignal(a.questionInput)
 	a.summaryTasksOpen = ui.NewSignal(true)
+	a.summarySubagentsOpen = ui.NewSignal(true)
+	a.subagentCapsuleOpen = ui.NewSignal(false)
+	a.subagentClock = ui.NewSignal(time.Now().Unix())
 	if a.listScroll == nil {
 		a.listScroll = ui.NewScrollState()
 	}
@@ -450,7 +459,15 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 						a.mode = 1
 					case "write":
 						a.mode = 2
+					case "trust":
+						a.mode = 3
 					default:
+						a.mode = 0
+					}
+				} else {
+					if a.isWorkspaceTrusted(a.currentTrustWorkspace()) {
+						a.mode = 3
+					} else {
 						a.mode = 0
 					}
 				}
@@ -481,7 +498,7 @@ func (a *app) loadRequest(id, prompt string, action func(context.Context) error,
 				})
 			case "thinking.completed":
 				update(func() { a.progress = "" })
-			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "question.asked", "question.answered":
+			case "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "session.profile", "question.asked", "question.answered":
 				var err error
 				seq, err = refresh()
 				if err != nil {

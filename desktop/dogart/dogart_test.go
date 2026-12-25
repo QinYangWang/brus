@@ -2,6 +2,7 @@ package dogart
 
 import (
 	"fmt"
+	"image"
 	"testing"
 )
 
@@ -20,35 +21,26 @@ func TestAutoColorInversion(t *testing.T) {
 	lightImg := AvatarImage(cfg, false)
 	darkImg := AvatarImage(cfg, true)
 
-	// Top-left background pixel must be light in Light mode and dark in Dark mode.
-	lr, lg, lb := lightImg.RGBAAt(4, 4).R, lightImg.RGBAAt(4, 4).G, lightImg.RGBAAt(4, 4).B
-	dr, dg, db := darkImg.RGBAAt(4, 4).R, darkImg.RGBAAt(4, 4).G, darkImg.RGBAAt(4, 4).B
-	if lr != 255 || lg != 255 || lb != 255 {
-		t.Fatalf("expected pure white default backdrop in light mode, got rgb(%d,%d,%d)", lr, lg, lb)
-	}
-	if int(dr)+int(dg)+int(db) > 180 {
-		t.Fatalf("expected dark backdrop in dark mode, got rgb(%d,%d,%d)", dr, dg, db)
+	// Neutral swatch is pure white in both Light and Dark modes.
+	for _, im := range []*image.RGBA{lightImg, darkImg} {
+		c := im.RGBAAt(4, 4)
+		if c.R != 255 || c.G != 255 || c.B != 255 {
+			t.Fatalf("expected pure white default backdrop, got rgb(%d,%d,%d)", c.R, c.G, c.B)
+		}
 	}
 
-	// Verify ink strokes invert from dark (<80) in Light mode to bright (>200) in Dark mode.
-	darkInkFound, lightInkFound := false, false
+	darkInkFound := false
 	for y := 0; y < 256; y += 2 {
 		for x := 0; x < 256; x += 2 {
 			lc := lightImg.RGBAAt(x, y)
 			dc := darkImg.RGBAAt(x, y)
-			if lc.R < 50 && lc.G < 50 && lc.B < 50 {
+			if lc.R < 50 && lc.G < 50 && lc.B < 50 && dc.R < 50 && dc.G < 50 && dc.B < 50 {
 				darkInkFound = true
-			}
-			if dc.R > 210 && dc.G > 210 && dc.B > 210 {
-				lightInkFound = true
 			}
 		}
 	}
 	if !darkInkFound {
-		t.Fatal("expected dark line-art ink pixels in light mode")
-	}
-	if !lightInkFound {
-		t.Fatal("expected inverted light line-art ink pixels in dark mode")
+		t.Fatal("expected dark line-art ink pixels on white backdrop in both themes")
 	}
 }
 

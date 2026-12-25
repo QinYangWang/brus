@@ -54,12 +54,6 @@ func (a *app) generalPage() {
 			action.SegmentedControl(a.effortSig, []string{a.tr("effortDefault"), a.tr("effortLow"), a.tr("effortMedium"), a.tr("effortHigh")}, nil).Label(a.tr("effortLabel"))
 		})
 	})
-	layout.SettingsSection(a.tr("modeLabel"), func() {
-		layout.SettingsRow(true, a.tr("modeLabel"), a.tr("newChatMode"), func() {
-			action.SegmentedControl(a.modeSig, []string{a.tr("modeAsk"), a.tr("modeRead"), a.tr("modeWrite")}, nil).Label(a.tr("modeLabel"))
-		})
-	})
-	display.Text(a.tr("modeHint")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 }
 
 func (a *app) connectionStatusColor() s.Color {

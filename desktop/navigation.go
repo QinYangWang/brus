@@ -12,6 +12,7 @@ import (
 	"github.com/QinYangWang/brus/components/nav"
 	"github.com/QinYangWang/brus/components/overlay"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -330,6 +331,9 @@ func (a *app) openSession(id string) {
 	if id == "" || a.busy {
 		return
 	}
+	if a.subagentCapsuleOpen != nil {
+		a.subagentCapsuleOpen.Set(false)
+	}
 	a.syncNavigation()
 	current := a.location()
 	target := navLocation{session: id}
@@ -547,6 +551,9 @@ func (a *app) conversationTitle() string {
 	if title == "" {
 		title = a.tr("newConversation")
 	}
+	if a.snap.Session.Parent != "" {
+		return firstNonEmpty(cleanChildSessionTitle(title), title)
+	}
 	return title
 }
 
@@ -571,12 +578,11 @@ func (a *app) sessionNav() {
 						}).Menu(func(m *ui.Menu) {
 							overlay.StyleMenu(m)
 							m.Item(a.tr("newSquadMember")).OnClick(a.openNewSquadDialog)
-							m.Item(a.tr("customizeAvatar")).OnClick(a.openAvatarPicker)
 						})
 					})
 					if len(a.squad) == 0 {
 						dcomp.SquadRow(dcomp.SquadRowProps{
-							Avatar:   a.avatar,
+							Avatar:   dogart.DefaultAvatar(),
 							Title:    a.tr("newSquadMember"),
 							Subtitle: a.tr("newSquadMemberSub"),
 							Disabled: a.busy,
@@ -654,9 +660,10 @@ func (a *app) sessionNav() {
 							if label == "" {
 								label = item.Workspace
 							}
+							indent := float32(24)
 							layout.SessionRow(layout.SessionRowProps{
 								Label:    label,
-								Indent:   24,
+								Indent:   indent,
 								DotColor: sessionAttentionColor(item.Status),
 								Selected: a.snap.Session.ID == item.ID,
 								Running:  item.Status == "running",

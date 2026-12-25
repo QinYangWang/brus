@@ -10,6 +10,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/lucide"
+	"github.com/QinYangWang/brus/components/theme"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -203,6 +204,8 @@ type traceRowView struct {
 	isSearch, isEdit, hasAdd bool
 	mono                     bool
 	outputID                 string
+	callID, subPrompt        string
+	isDelegate               bool
 }
 
 func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
@@ -231,8 +234,12 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 			}
 			return ""
 		}
-		row := traceRowView{icon: checkIcon, verb: name, mono: true, outputID: call.ID}
+		row := traceRowView{icon: checkIcon, verb: name, mono: true, outputID: call.ID, callID: call.ID}
 		switch name {
+		case "delegate":
+			prompt := strArg("prompt")
+			row.verb, row.detail, row.subPrompt = "subagent", subagentPromptTitle(prompt, 72), prompt
+			row.isDelegate, row.icon = true, lucide.Sparkles
 		case "read":
 			row.verb, row.detail = "Read", strArg("path")
 			row.icon = fileSearchIcon
@@ -351,7 +358,13 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 			userCol.OnHover(func(in bool) { hovered.Set(in) })
 			userCol.Children(func() {
 				if text != "" {
-					dcomp.UserMessage(text, a.bodySize())
+					ui.Row().Style(
+						style.Width(style.Fill), style.Justify(style.End),
+						style.Enter(style.Opacity(0), style.Translate(0, 8)),
+						ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}}),
+					).Children(func() {
+						dcomp.UserMessage(text, a.bodySize())
+					})
 				}
 				ui.Row().Style(
 					style.Justify(style.End),
@@ -407,6 +420,54 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 			for ri, row := range rows {
 				row := row
 				itemKey := openKey + ":row:" + strconv.Itoa(ri)
+				if row.isDelegate {
+					var call ai.Call
+					for _, c := range turn.Calls {
+						if c.ID == row.callID {
+							call = c
+							break
+						}
+					}
+					item := a.delegateSubagentItem(call, turn, time.Now())
+					if row.detail != "" {
+						item.Title = row.detail
+					}
+					out, hasOut := turn.Outputs[row.outputID]
+					var openSig *ui.Signal[bool]
+					if hasOut || item.ChildID != "" {
+						openSig = stateBool(a, itemKey+":subout", false)
+					}
+					fullTip := item.FullPrompt
+					if r := []rune(fullTip); len(r) > 200 {
+						fullTip = string(r[:200]) + "…"
+					}
+					col := theme.Colors.BrandSolid
+					switch item.State {
+					case subStateWaiting:
+						col = style.Palette.Warning
+					case subStateFailed:
+						col = style.Palette.Danger
+					case subStateDone:
+						col = style.Palette.Success
+					case subStateStopped:
+						col = style.Palette.TextMuted
+					}
+					var metaFn func() string
+					if item.State == subStateRunning || item.State == subStateWaiting {
+						metaFn = func() string {
+							a.rev.Get()
+							return a.delegateSubagentItem(call, turn, a.subagentNow()).Elapsed
+						}
+					}
+					dcomp.SubagentRow(dcomp.SubagentRowProps{
+						Title: item.Title, FullTitle: fullTip, StatusLabel: item.StatusLabel, Meta: item.Elapsed, MetaFunc: metaFn,
+						StatusColor: col, CanOpen: item.CanOpen, Open: openSig, AnimateIn: true,
+						Output: out.Message.Content, EmptyOutput: a.tr("subagentRunningPlaceholder"),
+						ExpandLabel: a.tr("subagentToggleResult"), CollapseLabel: a.tr("subagentHideResult"),
+						OnOpen: func() { a.openSession(item.ChildID) },
+					})
+					continue
+				}
 				out, hasOut := turn.Outputs[row.outputID]
 				output := ""
 				if hasOut {
@@ -425,7 +486,13 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 		})
 
 		if turn.Answer != nil && turn.Answer.Message.Content != "" {
-			dcomp.Markdown(turn.Answer.Message.Content, a.bodySize())
+			ui.Column().Style(
+				style.Width(style.Fill), style.MinWidth(0),
+				style.Enter(style.Opacity(0), style.Translate(0, 8)),
+				ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}}),
+			).Children(func() {
+				dcomp.Markdown(turn.Answer.Message.Content, a.bodySize())
+			})
 		}
 		if turn.Partial != "" {
 			dcomp.MarkdownStream(turn.Partial, !working, a.bodySize())
@@ -435,6 +502,11 @@ func (a *app) turnView(turn turnTrace, index int, isActive bool, isLast bool, no
 			row := ui.Row().Style(
 				style.Gap(4),
 				style.Margin(-6, 0, 0, 0),
+				style.Enter(style.Opacity(0), style.Translate(0, 4)),
+				ui.Animate(&ui.Transition{
+					Opacity: true, Pose: true, Colors: true,
+					Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0}},
+				}),
 				style.Dynamic(func() style.Attr {
 					if hovered.Get() {
 						return style.Opacity(1)

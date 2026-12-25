@@ -158,7 +158,7 @@ func (a *app) matchesSessionFilter(sess durable.Session) bool {
 func (a *app) sessionsForProject(project string) []durable.Session {
 	var pinned, rest []durable.Session
 	for _, sess := range a.sessions {
-		if sess.Workspace != project || a.isArchived(sess.ID) || !a.matchesSessionFilter(sess) {
+		if sess.Workspace != project || sess.Parent != "" || a.isArchived(sess.ID) || !a.matchesSessionFilter(sess) {
 			continue
 		}
 		if a.isPinned(sess.ID) {

@@ -38,7 +38,7 @@ func (s scoped) List(c context.Context) ([]durable.Session, error) {
 	return slices.DeleteFunc(v, func(v durable.Session) bool { return !s.allows(v) }), e
 }
 func (s scoped) Create(c context.Context, v durable.Session) (string, error) {
-	if len(s.Sessions) > 0 || !s.allows(v) || v.Mode == "write" {
+	if len(s.Sessions) > 0 || !s.allows(v) || v.Mode == "write" || v.Mode == "trust" {
 		return "", denied
 	}
 	return s.Client.Create(c, v)
@@ -98,6 +98,19 @@ func (s scoped) DeleteSession(context.Context, string) error {
 func (s scoped) Abort(c context.Context, id string) error { return s.control(c, id, false, false) }
 func (s scoped) Decide(c context.Context, id string, yes bool) error {
 	return s.control(c, id, true, yes)
+}
+func (s scoped) SetSessionMode(c context.Context, id, mode string) error {
+	if mode == "write" || mode == "trust" {
+		return denied
+	}
+	if err := s.check(c, id); err != nil {
+		return err
+	}
+	mc, ok := s.Client.(client.SessionModeClient)
+	if !ok {
+		return denied
+	}
+	return mc.SetSessionMode(c, id, mode)
 }
 func (s scoped) Answer(c context.Context, id, answer string) error {
 	all, e := s.List(c)

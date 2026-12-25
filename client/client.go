@@ -37,6 +37,11 @@ type SessionsClient interface {
 	DeleteSession(context.Context, string) error
 }
 
+// SessionModeClient is an optional client extension for changing a session's permission mode.
+type SessionModeClient interface {
+	SetSessionMode(context.Context, string, string) error
+}
+
 // QuestionsClient is an optional client extension for answering ask_user prompts.
 type QuestionsClient interface {
 	Answer(context.Context, string, string) error
@@ -121,6 +126,9 @@ func (r Remote) Abort(c context.Context, id string) error {
 }
 func (r Remote) Decide(c context.Context, id string, a bool) error {
 	return r.do(c, "approvals/"+id+"/decision", a, nil)
+}
+func (r Remote) SetSessionMode(c context.Context, id, mode string) error {
+	return r.do(c, "sessions/"+id+"/mode", map[string]string{"mode": mode}, nil)
 }
 func (r Remote) Watch(c context.Context, id string, seq int64, send func(durable.Event) error) error {
 	for {

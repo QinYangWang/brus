@@ -14,6 +14,7 @@ All routes require an `Authorization: Bearer <token>` header and exchange JSON (
 | `POST` | `/v1/sessions/{id}/title` | `{"title":"New title"}`; renames session and emits `session.renamed` |
 | `POST` | `/v1/sessions/{id}/delete` | Owner token only. Deletes an idle session and its records (`409` if running, `403` for observer/scoped) |
 | `POST` | `/v1/sessions/{id}/fork` | JSON string title; returns new session ID |
+| `POST` | `/v1/sessions/{id}/mode` | `{"mode":"trust"}`; updates permission mode (`ask`, `read`, `write`, `trust`) and emits `session.profile`. Scoped tokens cannot switch to `write` or `trust`. |
 | `POST` | `/v1/sessions` | `{"Workspace":"local","Model":"gpt-4.1-mini","Title":"Code review"}`; returns session ID |
 | `GET` | `/v1/sessions/{id}/snapshot` | Optional `before` Entry ID (exclusive, previous 100 entries). Each entry includes `RunID`, `Status`, `Created`, `Finished` (Unix seconds) for turn grouping and duration display. |
 | `GET` | `/v1/sessions/{id}/events` | SSE stream; `Last-Event-ID` specifies the last processed cursor |
@@ -24,7 +25,7 @@ All routes require an `Authorization: Bearer <token>` header and exchange JSON (
 
 Fetch a snapshot before subscribing to [events](events.md). Keep the same `Key` and `Prompt` when retrying submissions.
 
-On session creation, `Mode` accepts `ask`, `read`, or `write`, and `Effort` accepts `low`, `medium`, or `high`. Submissions accept optional `Wake` (Unix seconds) and `Steer` (boolean). An optional `Profile` (`Model`, `Effort`, `Mode`) updates the session profile in the same transaction and emits `session.profile` when the turn starts immediately (idle session and non-full queue); queued or steer submissions do not alter session settings. An empty `Effort` restores default reasoning. Queued submissions return a pre-allocated run ID; mid-run steering returns the active run ID. Snapshots include `Tasks`, `Change`, `Usage`, optional `ApprovalReason` (from `tool.judged` events), and optional `Question` (`taskId`, `question`, `options`, `multiSelect`) when paused on `ask_user`. Approvals apply strictly to the specified task ID.
+On session creation, `Mode` accepts `ask`, `read`, `write`, or `trust`, and `Effort` accepts `low`, `medium`, or `high`. In `trust` mode (Pi-style trust), non-blocked tool calls run immediately without per-call approval prompts; `GateBlock` policy blocks and server read-only mode still apply, and forking resets `trust` to `ask`. Submissions accept optional `Wake` (Unix seconds) and `Steer` (boolean). An optional `Profile` (`Model`, `Effort`, `Mode`) updates the session profile in the same transaction and emits `session.profile` when the turn starts immediately (idle session and non-full queue); queued or steer submissions do not alter session settings. An empty `Effort` restores default reasoning. Queued submissions return a pre-allocated run ID; mid-run steering returns the active run ID. Snapshots include `Tasks`, `Change`, `Usage`, optional `ApprovalReason` (from `tool.judged` events), and optional `Question` (`taskId`, `question`, `options`, `multiSelect`) when paused on `ask_user`. Approvals apply strictly to the specified task ID.
 
 ## Provider Configuration (Owner Token Only)
 

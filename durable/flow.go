@@ -57,6 +57,9 @@ type Task struct {
 	ID, Kind, State, Policy, Child, Path string
 	Attempt                              int
 	Wake                                 int64
+	CallID                               string `json:",omitempty"`
+	Created                              int64  `json:",omitempty"`
+	Finished                             int64  `json:",omitempty"`
 }
 type Change struct {
 	Task, Path, Original, Proposed string
@@ -178,7 +181,7 @@ func (r *Runtime) applySubmissionProfile(t *sql.Tx, j job, id string, p *Submiss
 	switch mode {
 	case "":
 		mode = "ask"
-	case "ask", "read", "write":
+	case "ask", "read", "write", "trust":
 	default:
 		return errors.New("invalid profile mode")
 	}
@@ -228,7 +231,7 @@ func (r *Runtime) Fork(ctx context.Context, id, title string) (string, error) {
 			return e
 		}
 		s.Parent = id
-		if s.Mode == "write" {
+		if s.Mode == "write" || s.Mode == "trust" {
 			s.Mode = "ask"
 		}
 		s.Title = title
@@ -313,14 +316,14 @@ func (j job) resumeParent(t *sql.Tx, state string) error {
 	return p.event(t, "tool.completed", out)
 }
 func (v *Snapshot) details(t *sql.Tx) error {
-	rows, e := t.Query(`SELECT t.id,t.kind,t.state,t.policy,t.attempt,coalesce(c.session,''),coalesce(k.path,''),coalesce(y.wake,0) FROM task t LEFT JOIN child c ON c.task=t.id LEFT JOIN checkpoint k ON k.task=t.id LEFT JOIN retry y ON y.task=t.id WHERE t.run=? UNION ALL SELECT id,'submission',CASE WHEN wake>unixepoch() THEN 'sleeping' ELSE 'pending' END,'safe',0,'','',wake FROM inbox WHERE session=?`, v.Session.Run, v.Session.ID)
+	rows, e := t.Query(`SELECT t.id,t.kind,t.state,t.policy,t.attempt,coalesce(c.session,''),coalesce(k.path,''),coalesce(y.wake,0),CASE WHEN t.kind='tool' AND json_valid(t.input) THEN coalesce(json_extract(t.input,'$.id'),'') ELSE '' END,CASE WHEN c.session IS NOT NULL THEN coalesce((SELECT r.created FROM run r WHERE r.session=c.session ORDER BY r.rowid DESC LIMIT 1),0) ELSE 0 END,CASE WHEN c.session IS NOT NULL THEN coalesce((SELECT r.finished FROM run r WHERE r.session=c.session ORDER BY r.rowid DESC LIMIT 1),0) ELSE 0 END FROM task t LEFT JOIN child c ON c.task=t.id LEFT JOIN checkpoint k ON k.task=t.id LEFT JOIN retry y ON y.task=t.id WHERE t.run=? UNION ALL SELECT id,'submission',CASE WHEN wake>unixepoch() THEN 'sleeping' ELSE 'pending' END,'safe',0,'','',wake,'',0,0 FROM inbox WHERE session=?`, v.Session.Run, v.Session.ID)
 	if e != nil {
 		return e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var a Task
-		if e = rows.Scan(&a.ID, &a.Kind, &a.State, &a.Policy, &a.Attempt, &a.Child, &a.Path, &a.Wake); e != nil {
+		if e = rows.Scan(&a.ID, &a.Kind, &a.State, &a.Policy, &a.Attempt, &a.Child, &a.Path, &a.Wake, &a.CallID, &a.Created, &a.Finished); e != nil {
 			return e
 		}
 		v.Tasks = append(v.Tasks, a)

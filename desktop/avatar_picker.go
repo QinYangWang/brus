@@ -1,41 +1,25 @@
 package desktop
 
 import (
-	"math/rand/v2"
-
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/egoist/mygo/ui"
 )
 
 type botAvatarState struct {
-	avatar           dogart.AvatarConfig
-	avatarOpen       bool
-	avatarTab        int // 0: Breeds, 1: Accessories, 2: Presets
-	avatarOpenSig    *ui.Signal[bool]
-	welcomePlayer    *ui.VideoPlayer
-	welcomePlayerDrk bool
-	welcomePlayerSet bool
+	avatar        dogart.AvatarConfig
+	avatarOpen    bool
+	avatarTab     int // 0: Breeds, 1: Accessories, 2: Presets
+	avatarOpenSig *ui.Signal[bool]
 }
 
 func (a *app) initAvatar() {
-	if a.avatar.Breed == "" {
-		a.avatar = dogart.DefaultAvatar()
-	} else {
-		a.avatar = a.avatar.Normalize()
-	}
+	cfg := a.avatar.Normalize()
+	cfg.Swatch = "neutral"
+	a.avatar = cfg
 	if a.avatarOpenSig == nil {
 		a.avatarOpenSig = ui.NewSignal(a.avatarOpen)
 	}
-}
-
-func (a *app) openAvatarPicker() {
-	a.init()
-	a.avatarForSquad = false
-	a.avatarSquadID = ""
-	a.avatarOpen = true
-	setSig(a.avatarOpenSig, true)
-	a.bump()
 }
 
 func (a *app) closeAvatarPicker() {
@@ -48,53 +32,15 @@ func (a *app) closeAvatarPicker() {
 }
 
 func (a *app) setBotAvatar(cfg dogart.AvatarConfig) {
-	a.avatar = cfg.Normalize()
+	cfg = cfg.Normalize()
+	cfg.Swatch = "neutral"
+	a.avatar = cfg
 	a.savePreferences()
 	a.bump()
 }
 
-func (a *app) randomizeBotAvatar() {
-	cfg := dogart.AvatarConfig{
-		Breed:      dogart.Breeds[rand.IntN(len(dogart.Breeds))].ID,
-		Hat:        dogart.Hats[rand.IntN(len(dogart.Hats))].ID,
-		Eyewear:    dogart.Eyewears[rand.IntN(len(dogart.Eyewears))].ID,
-		Headphones: rand.IntN(3) == 0,
-		Trinket:    dogart.Trinkets[rand.IntN(len(dogart.Trinkets))].ID,
-		Swatch:     "neutral",
-	}
-	a.setBotAvatar(cfg)
-}
-
-func (a *app) currentWelcomePlayer(dark bool) *ui.VideoPlayer {
-	if a.welcomePlayerSet && a.welcomePlayerDrk == dark {
-		return a.welcomePlayer
-	}
-	if a.welcomePlayer != nil {
-		a.welcomePlayer.Close()
-		a.welcomePlayer = nil
-	}
-	p, err := dogart.WelcomePlayer(dark)
-	if err == nil {
-		a.welcomePlayer = p
-	}
-	a.welcomePlayerDrk = dark
-	a.welcomePlayerSet = true
-	return a.welcomePlayer
-}
-
 func brusLogoMark(size float32) ui.Element {
 	return dcomp.BrusLogoMark(size)
-}
-
-func (a *app) botAvatarButton(size float32, tooltip string) ui.Element {
-	a.initAvatar()
-	return dcomp.BotAvatarButton(a.avatar, size, tooltip, a.openAvatarPicker)
-}
-
-func (a *app) welcomeHero() {
-	a.initAvatar()
-	dark := ui.Untrack(dogart.IsDark)
-	dcomp.WelcomeHero(a.currentWelcomePlayer(dark), a.avatar, a.openAvatarPicker)
 }
 
 func (a *app) avatarText() *dcomp.AvatarText {

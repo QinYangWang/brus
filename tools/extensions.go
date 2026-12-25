@@ -24,7 +24,7 @@ func one(name, description, key string) ai.Schema {
 
 // Delegate is intercepted by the durable scheduler. It is unavailable in memory-only loops.
 func Delegate() agent.Tool {
-	return agent.Tool{Schema: one("delegate", "Ask a read-only child agent to investigate one question", "prompt"), Replay: agent.Safe, Execute: func(context.Context, string, string) (string, error) {
+	return agent.Tool{Schema: one("delegate", "Ask a read-only child agent to investigate one independent question; prefer investigating directly unless parallel delegation helps", "prompt"), Replay: agent.Safe, Execute: func(context.Context, string, string) (string, error) {
 		return "", errors.New("requires durable scheduler")
 	}}
 }

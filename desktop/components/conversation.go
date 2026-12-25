@@ -113,6 +113,7 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 		s.Radius(theme.RadiusMD),
 		s.TextColor(s.Palette.TextMuted),
 		s.Hover(s.TextColor(s.Palette.Text)),
+		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}),
 	)
 	trig.Children(func() {
 		if icon != nil {
@@ -129,7 +130,7 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 				}
 				return s.Rotate(0)
 			}),
-			ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
+			ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.05}}}),
 		)
 	})
 	parts.Panel(func(panel ui.Element) {
@@ -140,6 +141,14 @@ func CollapsibleTrace(open *ui.Signal[bool], traceLabel string, icon *ui.SVG, co
 			s.BorderColor(theme.Colors.BorderSubtle),
 			s.BorderWidth(s.Pad(0, 0, 0, 1).Logical()),
 			s.Gap(2),
+			s.Overflow(s.Clip),
+			s.Enter(s.Collapse(true), s.Opacity(0)),
+			s.Exit(s.Collapse(true), s.Opacity(0)),
+			ui.Animate(&ui.Transition{
+				Opacity:      true,
+				Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}},
+				ExitDuration: 180 * time.Millisecond, ExitEase: ui.EaseOut,
+			}),
 		)
 		content()
 	})
@@ -232,6 +241,7 @@ func traceRowContent(p TraceRowProps, expandable bool) {
 				}
 				return s.Rotate(0)
 			}),
+			ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.05}}}),
 		)
 	}
 }
@@ -264,6 +274,10 @@ func traceOutputPanel(output string) {
 		s.Padding(8, 12),
 		s.Radius(theme.RadiusLG),
 		s.Background(theme.Colors.Card),
+		s.Overflow(s.Clip),
+		s.Enter(s.Collapse(true), s.Opacity(0)),
+		s.Exit(s.Collapse(true), s.Opacity(0)),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}, ExitDuration: 180 * time.Millisecond, ExitEase: ui.EaseOut}),
 	).Children(func() {
 		layout.ScrollAreaMax(200).Children(func() {
 			display.Text(output).Selectable().Style(s.Font(theme.FontMono), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))

@@ -107,7 +107,7 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 		addRule("shell runs commands in a sandboxed workspace without network access (read-only inspection commands run automatically; mutating or unsandboxed commands require approval).")
 	}
 	if names["delegate"] {
-		addRule("Use delegate to ask a read-only child agent to investigate one question.")
+		addRule("Investigate and make changes directly yourself by default; use delegate only when the user asks for sub-agents or an independent read-only investigation clearly benefits from running in parallel.")
 	}
 	if names["ask_user"] {
 		addRule("Use ask_user when acceptance criteria are ambiguous, multiple conflicting approaches exist, or a constraint conflict needs a user decision before making changes.")

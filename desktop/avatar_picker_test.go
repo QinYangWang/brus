@@ -1,11 +1,41 @@
 package desktop
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestBotAvatarAlwaysWhiteBackgroundAndNotInSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	saved := `{"botAvatar":{"breed":"dachshund","eyewear":"round","trinket":"bowtie","swatch":"sage"}}`
+	if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{page: "外观", preferencesState: preferencesState{path: path}}
+	a.restorePreferences()
+	if a.avatar.Swatch != "neutral" || a.avatar.Breed != "dachshund" {
+		t.Fatalf("expected restored bot avatar on neutral swatch, got %+v", a.avatar)
+	}
+	for _, dark := range []bool{false, true} {
+		c := dogart.AvatarImage(a.avatar, dark).RGBAAt(2, 2)
+		if c.R != 255 || c.G != 255 || c.B != 255 {
+			t.Fatalf("expected white bot avatar background (dark=%v), got %+v", dark, c)
+		}
+	}
+	a.setBotAvatar(dogart.Presets[5].Config)
+	if a.avatar.Swatch != "neutral" {
+		t.Fatalf("preset must not override bot avatar white background, got %q", a.avatar.Swatch)
+	}
+	v := ui.NewTester(a.view, 960, 760)
+	v.Frame()
+	if v.HasText("Bot avatar") || v.HasText("Choose a line-art dog breed") {
+		t.Fatalf("bot avatar should not appear in settings: %v", v.Texts())
+	}
+}
 
 func TestWelcomeAndBotAvatarPickerPreviews(t *testing.T) {
 	// 1. Animated welcome screen (Light & Dark)

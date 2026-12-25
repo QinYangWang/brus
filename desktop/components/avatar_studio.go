@@ -23,37 +23,6 @@ func BrusLogoMark(size float32) ui.Element {
 	)
 }
 
-// BotAvatarButton renders the customized line-art dog avatar as a
-// clickable squircle that opens the Bot Avatar Studio.
-func BotAvatarButton(cfg dogart.AvatarConfig, size float32, tooltip string, onClick func()) ui.Element {
-	rad := float32(kitTheme.RadiusLG)
-	if size >= 44 {
-		rad = kitTheme.Radius2XL
-	} else if size <= 24 {
-		rad = kitTheme.RadiusMD
-	}
-	btn := ui.ButtonBase().Role(ui.RoleButton).Label(tooltip).Tooltip(tooltip).Style(
-		s.Width(size),
-		s.Height(size),
-		s.NoShrink(true),
-		s.Radius(rad),
-		s.Overflow(s.Clip),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Hover(s.Opacity(0.88)),
-		kitTheme.FocusRing,
-	)
-	btn.Children(func() {
-		ui.Image(func() ui.ImageSource {
-			return dogart.AvatarBitmap(cfg, dogart.IsDark())
-		}).Style(s.Width(size), s.Height(size))
-	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	return btn
-}
-
 // WelcomeHero renders the animated MyGo plugins/render black-and-white line-art
 // dog stage alongside the customizable bot avatar pill.
 func WelcomeHero(player *ui.VideoPlayer, cfg dogart.AvatarConfig, onCustomize func()) {
@@ -451,9 +420,6 @@ func BotAvatarDialog(p BotAvatarDialogProps) {
 						}
 					})
 				}
-
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(kitTheme.Colors.BorderSubtle))
-				avatarSwatchRow(cfg, dark, t, 26, kitTheme.RadiusMD, p.OnChange)
 			})
 		})
 	}, func() {

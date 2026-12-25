@@ -40,15 +40,15 @@ func SummaryNavRow(icon *ui.SVG, label, accessLabel string, trailing func(), onC
 	}).Style(
 		s.Width(s.Fill),
 		s.Height(32),
-		s.Padding(0, 8),
+		s.Padding(0, 10),
 		s.Gap(10),
 		s.Justify(s.Start),
 		s.Align(s.Center),
-		s.Radius(kitTheme.RadiusLG),
+		s.Radius(kitTheme.RadiusMD),
 	)
 	btn.Children(func() {
 		if icon != nil {
-			display.IconMuted(icon, 15)
+			display.IconMuted(icon, 16)
 		}
 		display.Text(label).Style(
 			s.FontSize(13),

@@ -102,6 +102,7 @@ Within one model turn, consecutive `Safe` tool tasks can run concurrently on the
 - `BRUS_SKILLS`: Trusted skills root directory. Each subdirectory's `SKILL.md` is registered as `skill_<dir>`.
 - `BRUS_MCP`: Trusted MCP Streamable HTTP endpoint. Discovered tools are prefixed with `mcp_` and require approval each time (`never`).
 - `BRUS_SHELL=1`: Enables the Linux Bubblewrap tool (`bwrap` required, network isolated, read-only system dirs, workspace bound at `/work`, allowlisted environment). Refuses to fall back to the host shell.
+- `BRUS_DELEGATE=0`: Disables the `delegate` sub-agent tool. By default it stays registered, but the system prompt instructs models to investigate directly unless delegation is requested or clearly parallelizes read-only work.
 - `BRUS_COMPUTER_USE=1`: Enables opt-in desktop inspection and control tools (`computer_windows` and `computer_screenshot` as `safe`, `computer_action` as `never`). Backed by MyGo's `plugins/screencapture` and Brus's upstream-ready, zero-CGO [`plugins/osinput`](docs/plugins/osinput.md). On macOS, grant Screen Recording and Accessibility permissions in System Settings.
 - Custom Go providers and tools can be registered directly with `Engine.Before`, `After`, and `Transform`. See [Execution Engine](docs/architecture/agent.md).
 

@@ -111,3 +111,12 @@ func TestLoadAgentPromptAndBounds(t *testing.T) {
 		t.Fatalf("symlink escaped workspace: %+v", wp.ContextFile)
 	}
 }
+
+func TestDelegatePromptDiscouragesDefaultDelegation(t *testing.T) {
+	p := agent.BuildSystemPrompt(agent.PromptOptions{
+		Tools: []agent.Tool{tools.Delegate()},
+	})
+	if !strings.Contains(p, "Investigate and make changes directly yourself by default") {
+		t.Fatalf("expected conservative delegate guideline, got:\n%s", p)
+	}
+}

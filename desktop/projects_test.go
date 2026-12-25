@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/QinYangWang/brus/client"
@@ -532,5 +533,50 @@ func TestConversationQuestionAndApprovalReason(t *testing.T) {
 	}
 	if !v.HasText("需要确认清理目录") {
 		t.Fatalf("approval reason missing: %v", v.Texts())
+	}
+}
+
+func TestSessionsForProjectOmitsChildSessions(t *testing.T) {
+	a := &app{sessions: []durable.Session{
+		{ID: "other", Workspace: "p", Title: "Other"},
+		{ID: "child2", Workspace: "p", Parent: "parent", Title: "Child · two"},
+		{ID: "parent", Workspace: "p", Title: "Parent"},
+		{ID: "child1", Workspace: "p", Parent: "parent", Title: "Child · one"},
+	}}
+	got := a.sessionsForProject("p")
+	var ids []string
+	for _, s := range got {
+		ids = append(ids, s.ID)
+	}
+	// Subagent (child) sessions are not listed in the left sidebar; roots stay in order.
+	want := []string{"other", "parent"}
+	if strings.Join(ids, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v, want %v", ids, want)
+	}
+}
+
+func TestProjectTrustPersistsOnlyWhenChoosingAlwaysTrust(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	a := &app{preferencesState: preferencesState{path: path}}
+	a.info.Workspaces = []string{"demo"}
+	a.workspace = 0
+	if !a.shouldShowTrustPrompt() {
+		t.Fatal("untrusted new project should show trust prompt")
+	}
+	// Session-only trust does not persist the workspace in preferences.
+	a.applySessionTrust(false)()
+	if a.mode != 3 || len(a.trustedProjects) != 0 || a.shouldShowTrustPrompt() {
+		t.Fatalf("session-only trust failed: mode=%d trusted=%v", a.mode, a.trustedProjects)
+	}
+
+	// Always trust persists and applies to future new chats on this project.
+	b := &app{preferencesState: preferencesState{path: path}, info: durable.Info{Workspaces: []string{"demo"}}, workspace: 0}
+	b.applySessionTrust(true)()
+	waitForPreferences(t, &b.preferencesState, path, "system", "default")
+	c := &app{preferencesState: preferencesState{path: path}}
+	c.restorePreferences()
+	c.info.Workspaces = []string{"demo"}
+	if !c.isWorkspaceTrusted("demo") || c.shouldShowTrustPrompt() {
+		t.Fatalf("trusted workspace must skip trust prompt: trusted=%v", c.trustedProjects)
 	}
 }

@@ -108,7 +108,9 @@ func local(magpieKey string) (*durable.Runtime, error) {
 		}
 	}
 	registry := tools.Files()
-	registry["delegate"] = tools.Delegate()
+	if os.Getenv("BRUS_DELEGATE") != "0" {
+		registry["delegate"] = tools.Delegate()
+	}
 	registry["ask_user"] = tools.AskUser()
 	if os.Getenv("BRUS_SHELL") != "0" && (os.Getenv("BRUS_SHELL") == "1" || tools.SandboxAvailable()) {
 		registry["shell"] = tools.Shell()

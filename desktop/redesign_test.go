@@ -162,17 +162,16 @@ func TestNewTaskScreenRedesign(t *testing.T) {
 		t.Fatalf("populated composer should enable send: %+v ok=%v", send, ok)
 	}
 
-	// Borderless permission mode select in the composer updates state.
-	if err := v.Click("File permissions"); err != nil {
-		t.Fatal(err)
+	// New projects ask for trust instead of showing a file permission selector.
+	if v.HasText("File permissions") || !v.HasText("Trust project folder?") {
+		t.Fatalf("expected project trust prompt without file permissions UI: %v", v.Texts())
 	}
-	v.Frame()
-	if err := v.Click("Write"); err != nil {
+	if err := v.Click("Trust (this session only)"); err != nil {
 		t.Fatal(err, v.Texts())
 	}
 	v.Frame()
-	if a.mode != 2 {
-		t.Fatalf("mode select = %d, want write (2)", a.mode)
+	if a.mode != 3 || v.HasText("Trust project folder?") {
+		t.Fatalf("expected session trust (mode 3) and prompt dismissed, mode=%d", a.mode)
 	}
 
 	saveDesktopPreview(t, "screen-1-new-task", func() *ui.Tester {

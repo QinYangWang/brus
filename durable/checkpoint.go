@@ -151,6 +151,13 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 				return e
 			}
 		}
+		if s.mode == "trust" && !r.cfg.ReadOnly {
+			if _, e := t.Exec("UPDATE task SET state='pending',approved=1 WHERE id=?", s.ID); e != nil {
+				return e
+			}
+			wake = true
+			return nil
+		}
 		if gateRes.Decision == agent.GateAsk {
 			return s.pause(t, "waiting", "approval.requested", s.input)
 		}

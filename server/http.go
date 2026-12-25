@@ -120,6 +120,17 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(c.Schedule(r.Context(), r.PathValue("id"), v))
 		}
 	})
+	mux.HandleFunc("POST /v1/sessions/{id}/mode", func(w W, r R) {
+		var in struct{ Mode string }
+		mc, ok := c.(client.SessionModeClient)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if read(w, r, &in) {
+			reply(w)(true, mc.SetSessionMode(r.Context(), r.PathValue("id"), in.Mode))
+		}
+	})
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", func(w W, r R) { reply(w)(true, c.Abort(r.Context(), r.PathValue("id"))) })
 	mux.HandleFunc("POST /v1/approvals/{id}/decision", func(w W, r R) {
 		var a bool

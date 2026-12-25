@@ -40,6 +40,8 @@ func modeIndexFromName(m string) int {
 		return 1
 	case "write":
 		return 2
+	case "trust":
+		return 3
 	default:
 		return 0
 	}
@@ -51,7 +53,7 @@ func (a *app) submissionProfile() durable.SubmissionProfile {
 	if slices.Contains(a.info.ModelsWithoutEffort, model) {
 		effort = ""
 	}
-	return durable.SubmissionProfile{Model: model, Effort: effort, Mode: []string{"ask", "read", "write"}[a.mode]}
+	return durable.SubmissionProfile{Model: model, Effort: effort, Mode: []string{"ask", "read", "write", "trust"}[a.mode]}
 }
 
 func (a *app) isActiveSession() bool {
@@ -174,9 +176,6 @@ func (a *app) prompt() {
 		State: &a.promptState,
 	}
 
-	opts.ModeLabel = a.tr("modeLabel")
-	opts.Mode = a.modeSig
-	opts.ModeLabels = []string{a.tr("modeAsk"), a.tr("modeRead"), a.tr("modeWrite")}
 	opts.HeaderVisible = func() bool {
 		a.rev.Get()
 		return a.snap.Session.ID == ""

@@ -82,7 +82,7 @@ type Swatch struct {
 }
 
 var Swatches = []Swatch{
-	{ID: "neutral", Label: "White", Light: color.RGBA{255, 255, 255, 255}, Dark: color.RGBA{34, 34, 38, 255}},
+	{ID: "neutral", Label: "White", Light: color.RGBA{255, 255, 255, 255}, Dark: color.RGBA{255, 255, 255, 255}},
 	{ID: "blue", Label: "Sky", Light: color.RGBA{188, 217, 241, 255}, Dark: color.RGBA{35, 61, 88, 255}},
 	{ID: "violet", Label: "Iris", Light: color.RGBA{210, 196, 237, 255}, Dark: color.RGBA{64, 54, 92, 255}},
 	{ID: "rose", Label: "Rose", Light: color.RGBA{239, 191, 202, 255}, Dark: color.RGBA{88, 52, 64, 255}},
@@ -283,6 +283,9 @@ func AvatarImage(cfg AvatarConfig, dark bool) *image.RGBA {
 		bg = sw.Dark
 	}
 	ink := InkColor(dark)
+	if cfg.Swatch == "neutral" {
+		ink = InkColor(false)
+	}
 
 	const size = 256
 	dst := image.NewRGBA(image.Rect(0, 0, size, size))

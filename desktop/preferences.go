@@ -29,6 +29,7 @@ type savedPreferences struct {
 	ArchivedSessions []string             `json:"archivedSessions,omitempty"`
 	PinnedSessions   []string             `json:"pinnedSessions,omitempty"`
 	PinnedProjects   []string             `json:"pinnedProjects,omitempty"`
+	TrustedProjects  []string             `json:"trustedProjects,omitempty"`
 	Theme            string               `json:"theme"`
 	Effort           string               `json:"effort"`
 	Language         string               `json:"language,omitempty"`
@@ -68,6 +69,7 @@ func (a *app) restorePreferences() {
 	a.validateAppearance()
 	if saved.BotAvatar != nil {
 		a.avatar = saved.BotAvatar.Normalize()
+		a.avatar.Swatch = "neutral"
 	}
 	if len(saved.Squad) > 0 {
 		a.squad = slices.Clone(saved.Squad)
@@ -81,6 +83,7 @@ func (a *app) restorePreferences() {
 	a.archivedSessions = slices.Clone(saved.ArchivedSessions)
 	a.pinnedSessions = slices.Clone(saved.PinnedSessions)
 	a.pinnedProjects = slices.Clone(saved.PinnedProjects)
+	a.trustedProjects = slices.Clone(saved.TrustedProjects)
 	if theme, ok := parsePreferenceIndex(saved.Theme, preferenceThemes[:]); ok {
 		a.theme = theme
 	}
@@ -100,6 +103,7 @@ func (a *app) savePreferences() {
 		ArchivedSessions:  slices.Clone(a.archivedSessions),
 		PinnedSessions:    slices.Clone(a.pinnedSessions),
 		PinnedProjects:    slices.Clone(a.pinnedProjects),
+		TrustedProjects:   slices.Clone(a.trustedProjects),
 	}
 	defaults := defaultShortcuts()
 	for id, keys := range a.shortcuts {

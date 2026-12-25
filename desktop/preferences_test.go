@@ -166,12 +166,11 @@ func TestSettingsPagesUseCurrentClientAndPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Frame()
-	if err := v.Click("写入"); err != nil {
-		t.Fatal(err)
+	if v.HasText("文件权限") {
+		t.Fatalf("file permission setting should be removed: %v", v.Texts())
 	}
-	v.Frame()
-	if a.effort != 3 || a.mode != 2 {
-		t.Fatal(a.effort, a.mode)
+	if a.effort != 3 {
+		t.Fatal(a.effort)
 	}
 
 	a.page = "外观"

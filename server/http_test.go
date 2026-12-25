@@ -283,3 +283,46 @@ func TestQuestionPermissions(t *testing.T) {
 		t.Fatalf("in-scope grant Answer failed: %v", e)
 	}
 }
+
+func TestSetSessionModeEndpointAndScope(t *testing.T) {
+	r, e := durable.Open(durable.Config{
+		Path:  filepath.Join(t.TempDir(), "m.db"),
+		Roots: map[string]string{"w": t.TempDir()},
+		Engine: agent.Engine{
+			Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
+			Tools:     tools.Files(),
+		},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	ctx := context.Background()
+	id, e := r.Create(ctx, durable.Session{Workspace: "w", Model: "test-model"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := Grant{Token: "scoped-mode-token", Workspaces: []string{"w"}, Sessions: []string{id}}
+	srv := httptest.NewServer(WithGrants(r, "owner-mode", "guest-mode", []Grant{g}))
+	defer srv.Close()
+
+	owner := client.Remote{URL: srv.URL, Token: "owner-mode"}
+	if e = owner.SetSessionMode(ctx, id, "trust"); e != nil {
+		t.Fatalf("owner SetSessionMode failed: %v", e)
+	}
+	snap, _ := owner.Snapshot(ctx, id, 0)
+	if snap.Session.Mode != "trust" {
+		t.Fatalf("expected trust mode, got %q", snap.Session.Mode)
+	}
+	if e = owner.SetSessionMode(ctx, id, "bogus"); e == nil {
+		t.Fatal("invalid mode should fail")
+	}
+
+	scoped := client.Remote{URL: srv.URL, Token: g.Token}
+	if e = scoped.SetSessionMode(ctx, id, "trust"); e == nil {
+		t.Fatal("scoped token must not self-grant trust mode")
+	}
+	if e = scoped.SetSessionMode(ctx, id, "ask"); e != nil {
+		t.Fatalf("scoped token lowering to ask should succeed: %v", e)
+	}
+}

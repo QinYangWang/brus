@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
@@ -16,6 +17,7 @@ import (
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/nav"
 	"github.com/QinYangWang/brus/components/overlay"
+	"github.com/QinYangWang/brus/components/theme"
 	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
@@ -407,17 +409,33 @@ func (a *app) summaryPanel() {
 				})
 			})
 		})
-		layout.ScrollArea().Style(style.Padding(8, 12, 16)).Children(func() {
+		layout.ScrollArea().Style(style.Padding(10, 12, 18)).Children(func() {
 			ui.Dynamic(func() {
 				a.rev.Get()
 				s := a.snap.Session
-				totalTokens := a.snap.Usage.Input + a.snap.Usage.Output
+				inTokens, outTokens := a.snap.Usage.Input, a.snap.Usage.Output
+				totalTokens := inTokens + outTokens
 				added, del := changeLineStats(a.snap.Change)
 				subagents := a.summarySubagents(s.ID)
 				sources := promptSources(a.snap.Entries)
 				fileCount := a.summaryFileCount()
+				inRatio := float32(0)
+				inPct, outPct := 0, 0
+				if totalTokens > 0 {
+					inRatio = float32(inTokens) / float32(totalTokens)
+					inPct = (inTokens*100 + totalTokens/2) / totalTokens
+					outPct = (outTokens*100 + totalTokens/2) / totalTokens
+				}
+				railRatio := inRatio
+				if totalTokens == 0 {
+					railRatio = -1
+				}
+				costText := ""
+				if a.snap.Usage.CostUSD > 0 {
+					costText = fmt.Sprintf("$%.4f", a.snap.Usage.CostUSD)
+				}
 
-				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 					if s.Status == "failed" && a.notice != "" {
 						layout.Card(layout.CardProps{Surface: layout.CardDanger, Flat: true}).Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(4)).Children(func() {
 							display.Text(a.tr("runFailed")).Style(style.FontSize(12), style.FontWeight(style.Semibold), style.TextColor(style.Palette.Danger))
@@ -425,138 +443,180 @@ func (a *app) summaryPanel() {
 						})
 					}
 
-					// Section 1: Overview
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Height(28), style.Padding(0, 4, 0, 8), style.Align(style.Center)).Children(func() {
-							display.Text(a.tr("overview")).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-							action.IconButton(lucide.MoreVertical, a.tr("moreOptions"), action.ButtonProps{
-								Variant: action.Transparent,
-								Size:    action.SizeIconSM,
-								Tooltip: a.tr("moreOptions"),
-							}).Menu(func(m *ui.Menu) {
-								overlay.StyleMenu(m)
-								m.Item(a.tr("exportMD")).Disabled(len(a.snap.Entries) == 0).OnClick(a.exportTranscript)
-								m.Item(a.tr("addSource")).Disabled(a.busy || a.picking).OnClick(a.attach)
-								if s.Parent != "" {
-									m.Separator()
-									m.Item(a.tr("backToParent")).OnClick(func() { a.openSession(s.Parent) })
-								}
+					// Context usage hero + 4px share rail + legend/status micro row.
+					dcomp.ContextUsageHeader(dcomp.ContextUsageHeaderProps{
+						TotalText: formatCompactTokens(totalTokens), UnitText: a.tr("tokensUnit"),
+						CostText: costText, StatusText: a.statusName(s.Status),
+						InputLegend:  a.tr("inputShort") + " " + formatCompactTokens(inTokens),
+						OutputLegend: a.tr("outputShort") + " " + formatCompactTokens(outTokens),
+						InputRatio:   railRatio,
+						ExportLabel:  a.tr("exportMD"), MoreLabel: a.tr("moreOptions"),
+						ExportDisabled: len(a.snap.Entries) == 0, OnExport: a.exportTranscript,
+						MoreMenu: func(m *ui.Menu) {
+							overlay.StyleMenu(m)
+							m.Item(a.tr("addSource")).Disabled(a.busy || a.picking).OnClick(a.attach)
+							if s.Parent != "" {
+								m.Item(a.tr("backToParent")).OnClick(func() { a.openSession(s.Parent) })
+							}
+						},
+					})
+
+					// Token ledger card (Context ledger rows with mini bars, value and share %).
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("usage"), Hint: formatCompactTokens(totalTokens)})
+						dcomp.LedgerCard(func() {
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Leading: func() { dcomp.LedgerDot(theme.Colors.BrandSolid) },
+								Label:   a.tr("inputShort"), ShowBar: totalTokens > 0, BarRatio: inRatio, BarColor: theme.Colors.BrandSolid,
+								Value: formatCompactTokens(inTokens), Meta: fmt.Sprintf("%d%%", inPct),
+							})
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Leading: func() { dcomp.LedgerDot(theme.Colors.PositiveSolid) },
+								Label:   a.tr("outputShort"), ShowBar: totalTokens > 0, BarRatio: 1 - inRatio, BarColor: theme.Colors.PositiveSolid,
+								Value: formatCompactTokens(outTokens), Meta: fmt.Sprintf("%d%%", outPct), Divider: true,
 							})
 						})
+					})
 
-						// Review (+N -M)
-						dcomp.SummaryNavRow(lucide.FileDiff, a.tr("review"), a.tr("review"), func() {
-							if a.snap.Change != nil {
-								ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Margin(0, 0, 0, 4)).Children(func() {
-									display.Textf("+%d", added).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Success))
-									display.Textf("−%d", del).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Danger))
-									if a.snap.Approval != "" {
-										display.StatusDot(style.Palette.Warning)
+					// Overview ledger card (navigation rows).
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("overview")})
+						dcomp.LedgerCard(func() {
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Icon: lucide.FileDiff, Label: a.tr("review"), Chevron: true,
+								Trailing: func() {
+									if a.snap.Change != nil {
+										ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+											display.Textf("+%d", added).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
+											display.Textf("−%d", del).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+											if a.snap.Approval != "" {
+												display.StatusDot(style.Palette.Warning)
+											}
+										})
 									}
-								})
-							}
-						}, func() {
-							a.openSideTab("files")
-							a.bump()
-						})
-
-						// Files
-						dcomp.SummaryNavRow(lucide.FileText, a.tr("tabFiles"), a.tr("tabFiles"), func() {
+								},
+								OnClick: func() { a.openSideTab("files"); a.bump() },
+							})
+							fileValue := ""
 							if fileCount > 0 {
-								ui.Spacer()
-								display.Text(strconv.Itoa(fileCount)).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+								fileValue = strconv.Itoa(fileCount)
 							}
-						}, func() {
-							a.openSideFilesList()
-							a.bump()
-						})
-
-						// Terminal
-						dcomp.SummaryNavRow(lucide.Terminal, a.tr("tabTerminal"), a.tr("tabTerminal"), nil, func() {
-							a.openSideTab("terminal")
-							a.bump()
-						})
-
-						// Outputs
-						dcomp.SummaryNavRow(lucide.Code, a.tr("outputs"), a.tr("outputs"), func() {
-							ui.Spacer()
-							display.IconMuted(lucide.ChevronRight, 12)
-						}, func() {
-							a.openSideTab("output")
-							a.bump()
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Icon: lucide.FileText, Label: a.tr("tabFiles"), Value: fileValue, Chevron: true, Divider: true,
+								OnClick: func() { a.openSideFilesList(); a.bump() },
+							})
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Icon: lucide.Terminal, Label: a.tr("tabTerminal"), Chevron: true, Divider: true,
+								OnClick: func() { a.openSideTab("terminal"); a.bump() },
+							})
+							dcomp.LedgerRow(dcomp.LedgerRowProps{
+								Icon: lucide.Code, Label: a.tr("outputs"), Chevron: true, Divider: true,
+								OnClick: func() { a.openSideTab("output"); a.bump() },
+							})
 						})
 					})
 
-					layout.Divider()
-
-					// Section 2: Subagents
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6, 0, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
-							display.Text(a.tr("subagents")).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
-							if len(subagents) > 0 {
-								dcomp.CountPill(len(subagents))
-							}
-						})
-						if len(subagents) == 0 {
-							display.Text(a.tr("noSubagents")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(2, 8))
-						}
-						for _, child := range subagents {
-							child := child
-							title := child.Title
-							if title == "" {
-								title = child.ID
-							}
-							b := action.RowButton(a.tr("subagents") + ":" + title).Tooltip(title)
-							b.Children(func() {
-								if child.Status == "running" || child.Status == "waiting" || child.Status == "failed" {
-									col := style.Palette.Accent
-									if child.Status == "waiting" {
-										col = style.Palette.Warning
-									} else if child.Status == "failed" {
-										col = style.Palette.Danger
-									}
-									ui.Row().Style(style.Width(15), style.Height(15), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-										display.StatusDot(col)
+					// Subagents ledger section (hidden when empty; whisper count, no pill).
+					if len(subagents) > 0 {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("subagents"), Hint: strconv.Itoa(len(subagents)), Open: a.summarySubagentsOpen})
+							ui.Show(a.summarySubagentsOpen.Get, func() {
+								ui.Column().Style(
+									style.Width(style.Fill), style.Gap(4), style.Overflow(style.Clip),
+									style.Enter(style.Collapse(true), style.Opacity(0)),
+									style.Exit(style.Collapse(true), style.Opacity(0)),
+									ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}, ExitDuration: 180 * time.Millisecond, ExitEase: ui.EaseOut}),
+								).Children(func() {
+									ui.Dynamic(func() {
+										a.rev.Get()
+										showAll := stateBool(a, "summary:subagents:all:"+s.ID, false)
+										limit := len(subagents)
+										if !showAll.Get() && limit > 6 {
+											limit = 6
+										}
+										dcomp.LedgerCard(func() {
+											for i := 0; i < limit; i++ {
+												child := subagents[i]
+												item := a.subagentSummaryItem(child, time.Now())
+												col := style.Palette.TextMuted
+												switch item.State {
+												case subStateRunning:
+													col = theme.Colors.BrandSolid
+												case subStateWaiting:
+													col = style.Palette.Warning
+												case subStateFailed:
+													col = style.Palette.Danger
+												}
+												isAlert := item.State == subStateWaiting || item.State == subStateFailed
+												isLive := item.State == subStateRunning || item.State == subStateWaiting
+												id := child.ID
+												var valueFn func() string
+												if isLive {
+													valueFn = func() string {
+														a.rev.Get()
+														sess := a.sessionByID(id)
+														if sess.ID == "" {
+															return ""
+														}
+														return a.subagentSummaryItem(sess, a.subagentNow()).Elapsed
+													}
+												}
+												dotCol := col
+												var trailing func()
+												if isAlert {
+													word := item.StatusLabel
+													trailing = func() {
+														display.Text(word).Style(style.FontSize(11.5), style.TextColor(dotCol), style.NoShrink(true))
+													}
+												}
+												dcomp.LedgerRow(dcomp.LedgerRowProps{
+													Leading: func() { dcomp.LedgerDot(dotCol) },
+													Label:   item.Title, Value: item.Elapsed, ValueFunc: valueFn,
+													Trailing: trailing, Chevron: true, Divider: i > 0,
+													OnClick: func() { a.openSession(id) },
+												})
+											}
+										})
+										if len(subagents) > 6 {
+											label := fmt.Sprintf(a.tr("viewAllSubagentsFmt"), len(subagents))
+											if showAll.Get() {
+												label = a.tr("showFewerSubagents")
+											}
+											action.Button(label, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Style(style.Justify(style.Start), style.Padding(0, 8)).OnClick(func() {
+												showAll.Set(!showAll.Peek())
+												a.bump()
+											})
+										}
 									})
-								} else {
-									display.IconMuted(lucide.CheckCircle, 15)
-								}
-								display.Text(title).Style(style.FontSize(13), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+								})
 							})
-							b.OnClick(func() {
-								a.openSession(child.ID)
-							})
-						}
-					})
+						})
+					}
 
-					// Sources (shown cleanly when attachments or links are present)
+					// Sources ledger section (only when sources exist).
 					if len(sources) > 0 {
-						layout.Divider()
-						ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-							ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 4, 0, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
-								display.Text(a.tr("sources")).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
-								dcomp.CountPill(len(sources))
-								ui.Spacer()
-								action.IconButton(lucide.Plus, a.tr("addSource"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).Disabled(a.busy || a.picking).OnClick(a.attach)
+						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{
+								Title: a.tr("sources"), Hint: strconv.Itoa(len(sources)),
+								Trailing: func() {
+									action.IconButton(lucide.Plus, a.tr("addSource"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).Disabled(a.busy || a.picking).OnClick(a.attach)
+								},
 							})
-							for i := 0; i < min(len(sources), 6); i++ {
-								src := sources[i]
-								icon := lucide.FileText
-								if src.url {
-									icon = lucide.Link
+							dcomp.LedgerCard(func() {
+								for i := 0; i < min(len(sources), 6); i++ {
+									src := sources[i]
+									icon := lucide.FileText
+									if src.url {
+										icon = lucide.Link
+									}
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Icon: icon, Label: src.name, Chevron: true, Divider: i > 0,
+										OnClick: func() { a.openSideSource(src); a.bump() },
+									})
 								}
-								b := action.RowButton(a.tr("sources") + ":" + src.name).Tooltip(src.name)
-								b.Children(func() {
-									display.IconMuted(icon, 14)
-									display.Text(src.name).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-								})
-								b.OnClick(func() {
-									a.openSideSource(src)
-									a.bump()
-								})
-							}
+							})
 							if len(sources) > 6 {
-								action.Button(a.tr("viewAll"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Icon: lucide.Folder}).Style(style.Justify(style.Start), style.Padding(0, 8)).OnClick(func() {
+								action.Button(a.tr("viewAll"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Folder}).Style(style.Justify(style.Start), style.Padding(0, 8)).OnClick(func() {
 									a.openSideFilesList()
 									a.bump()
 								})
@@ -564,94 +624,69 @@ func (a *app) summaryPanel() {
 						})
 					}
 
-					layout.Divider()
-
-					// Section 3: Tasks (collapsible with count pill)
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6, 0, 6), style.Align(style.Center)).Children(func() {
-							dcomp.SummarySectionToggle(a.tr("tasks"), len(a.snap.Tasks), a.summaryTasksOpen)
-						})
+					// Tasks ledger section (non-subagent tasks only; child tasks live in Subagents).
+					visibleTasks := make([]durable.Task, 0, len(a.snap.Tasks))
+					for _, task := range a.snap.Tasks {
+						if task.Child == "" {
+							visibleTasks = append(visibleTasks, task)
+						}
+					}
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("tasks"), Hint: strconv.Itoa(len(visibleTasks)), Open: a.summaryTasksOpen})
 						ui.Show(a.summaryTasksOpen.Get, func() {
-							if len(a.snap.Tasks) == 0 {
-								display.Text(a.tr("noBackgroundTasks")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Padding(2, 8))
+							if len(visibleTasks) == 0 {
+								dcomp.LedgerStatusCard(a.tr("noBackgroundTasks"))
 								return
 							}
-							for _, task := range a.snap.Tasks {
-								task := task
-								label := task.Path
-								if label == "" {
-									label = a.taskKindName(task.Kind) + " · " + a.taskStateName(task.State)
-								}
-								ic := lucide.Terminal
-								if task.State == "done" || task.State == "completed" {
-									ic = lucide.CheckCircle
-								} else if task.Path != "" {
-									ic = lucide.FileText
-								}
-								b := action.RowButton(a.tr("tasks") + ":" + task.ID).Tooltip(label)
-								b.Children(func() {
-									display.IconMuted(ic, 15)
-									display.Text(label).Style(style.FontSize(13), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-								})
-								b.OnClick(func() {
-									if task.Child != "" {
-										a.openSession(task.Child)
-										return
+							dcomp.LedgerCard(func() {
+								for i, task := range visibleTasks {
+									task := task
+									label := task.Path
+									if label == "" {
+										label = a.taskKindName(task.Kind) + " · " + a.taskStateName(task.State)
 									}
-									if task.Path != "" {
-										body, exists := a.fileBody(task.Path)
-										if !exists {
-											body = a.tr("fileBodyMissing")
-										}
-										a.openSideTab("files")
-										a.sideSelectedFile = task.Path
-										a.sideView = &editor.State{Buffer: editor.NewBuffer(body), ReadOnly: true}
-										a.bump()
+									ic := lucide.Terminal
+									if task.State == "done" || task.State == "completed" {
+										ic = lucide.CheckCircle
+									} else if task.Path != "" {
+										ic = lucide.FileText
 									}
-								})
-							}
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Icon: ic, Label: label, Chevron: task.Path != "", Divider: i > 0,
+										OnClick: func() {
+											if task.Path != "" {
+												body, exists := a.fileBody(task.Path)
+												if !exists {
+													body = a.tr("fileBodyMissing")
+												}
+												a.openSideTab("files")
+												a.sideSelectedFile = task.Path
+												a.sideView = &editor.State{Buffer: editor.NewBuffer(body), ReadOnly: true}
+												a.bump()
+											}
+										},
+									})
+								}
+							})
 						})
 					})
 
-					layout.Divider()
-
-					// Quiet session metadata footer
-					ui.Column().Style(style.Width(style.Fill), style.Padding(0, 8), style.Gap(5)).Children(func() {
-						if s.Status != "" {
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-								display.Text(a.tr("status")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-								a.conversationStatusPill(s.Status)
-							})
+					// Quiet workspace · model micro footer line (plus parent back entry).
+					wsModel := s.Workspace
+					if s.Model != "" {
+						if wsModel != "" {
+							wsModel += " · "
 						}
-						if s.Workspace != "" {
-							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								display.Text(a.tr("workspace")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-								display.Text(s.Workspace).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.MaxLines(1), style.Ellipsis("…"))
-							})
-						}
-						if s.Model != "" {
-							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								display.Text(a.tr("model")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-								display.Text(shortModelName(s.Model)).Tooltip(s.Model).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.MaxLines(1), style.Ellipsis("…"))
-							})
-						}
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							display.Text(a.tr("usage")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-							display.Text(formatCompactTokens(totalTokens)).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text))
+						wsModel += shortModelName(s.Model)
+					}
+					if wsModel != "" {
+						display.Text(wsModel).Tooltip(s.Model).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Padding(0, 2), style.Width(style.Fill), style.MaxLines(1), style.Ellipsis("…"))
+					}
+					if s.Parent != "" {
+						action.Button(a.tr("backToParent"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeSM}).Style(style.Width(style.Fill), style.Justify(style.Start), style.Padding(0, 4)).OnClick(func() {
+							a.openSession(s.Parent)
 						})
-						if totalTokens > 0 || a.snap.Usage.CostUSD > 0 {
-							usageLine := fmt.Sprintf(a.tr("inOutShortFmt"), formatCompactTokens(a.snap.Usage.Input), formatCompactTokens(a.snap.Usage.Output))
-							if a.snap.Usage.CostUSD > 0 {
-								usageLine += fmt.Sprintf(" · $%.4f", a.snap.Usage.CostUSD)
-							}
-							display.Text(usageLine).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
-						}
-						if s.Parent != "" {
-							action.Button(a.tr("backToParent"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Style(style.Width(style.Fill), style.Justify(style.Start), style.Margin(4, 0, 0, 0)).OnClick(func() {
-								a.openSession(s.Parent)
-							})
-						}
-					})
+					}
 				})
 			})
 		})
@@ -699,10 +734,7 @@ func (a *app) sidePanel(width func() float32) {
 				})
 			})
 		})
-		ui.Show(func() bool {
-			a.rev.Get()
-			return !isTerminalTab(canonicalSideTab(a.sideTab))
-		}, func() { layout.Divider() })
+		layout.Divider()
 		sideTabSig := ui.NewMemo(func() string {
 			a.rev.Get()
 			return canonicalSideTab(a.sideTab) + ":" + a.locale()
@@ -800,45 +832,54 @@ func (a *app) sideTerminal(key string) {
 func (a *app) sideFilesAndChanges() {
 	ui.Dynamic(func() {
 		a.rev.Get()
-		// 1. Selected attachment / task file / URL viewer
+		// 1. Selected attachment / task file / URL viewer (OpenCode file panel: quiet back icon bar + full-bleed editor)
 		if a.sideSelectedFile != "" {
-			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(12), style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					action.Button(a.tr("backToFiles"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD, Icon: lucide.ChevronLeft}).OnClick(func() {
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Align(style.Center), style.Padding(0, 10), style.Gap(8)).Children(func() {
+					action.IconButton(lucide.ChevronLeft, a.tr("backToFiles"), action.ButtonProps{
+						Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("backToFiles"),
+					}).OnClick(func() {
 						a.sideSelectedFile = ""
 						a.sideShowFileList = true
 						a.sideView = nil
 						a.sideURL = ""
 						a.bump()
 					})
-					display.Text(a.sideSelectedFile).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+					display.Text(a.sideSelectedFile).Tooltip(a.sideSelectedFile).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 				})
+				layout.Divider()
 				if a.sideURL != "" {
-					layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(12), style.Gap(8)).Children(func() {
-						display.Text(a.sideURL).Selectable().Style(style.FontSize(12))
-						display.Text(a.tr("linkNoFetch")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
-						action.Button(a.tr("copyLink"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).OnClick(func() {
-							if err := mygo.Clipboard.Write(transfer.TextData(a.sideURL)); err != nil {
-								a.notice = a.tr("copyFailed") + err.Error()
-							} else {
-								a.notice = a.tr("linkCopied")
-							}
-							a.bump()
+					ui.Column().Style(style.Padding(12), style.Width(style.Fill)).Children(func() {
+						layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(12), style.Gap(8)).Children(func() {
+							display.Text(a.sideURL).Selectable().Style(style.FontSize(12))
+							display.Text(a.tr("linkNoFetch")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
+							action.Button(a.tr("copyLink"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM}).OnClick(func() {
+								if err := mygo.Clipboard.Write(transfer.TextData(a.sideURL)); err != nil {
+									a.notice = a.tr("copyFailed") + err.Error()
+								} else {
+									a.notice = a.tr("linkCopied")
+								}
+								a.bump()
+							})
 						})
 					})
 					return
 				}
-				if a.sideView != nil {
-					dcomp.Editor(a.sideView)
-				}
+				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+					if a.sideView != nil {
+						dcomp.Editor(a.sideView)
+					}
+				})
 			})
 			return
 		}
 
-		// 2. Active pending change diff / proposal review view
+		// 2. OpenCode Review panel: 48px toolbar with file-list toggle, totals and Diff/Proposal
+		// segments; compact file path strip; full-bleed diff; quiet approval footer.
 		if a.snap.Change != nil && !a.sideShowFileList {
 			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(44), style.Align(style.Center), style.Padding(0, 12), style.Gap(10)).Children(func() {
+				added, del := changeLineStats(a.snap.Change)
+				ui.Row().Style(style.Width(style.Fill), style.Height(48), style.Align(style.Center), style.Padding(0, 12), style.Gap(8)).Children(func() {
 					action.IconButton(lucide.Folder, a.tr("fileList"), action.ButtonProps{
 						Variant: action.Transparent,
 						Size:    action.SizeIconSM,
@@ -847,15 +888,22 @@ func (a *app) sideFilesAndChanges() {
 						a.sideShowFileList = true
 						a.bump()
 					})
-					action.SegmentedControl(a.panelSig, []string{a.tr("diff"), a.tr("proposal")}, nil).Label(a.tr("changeView")).Style(style.NoShrink(true))
-					added, del := changeLineStats(a.snap.Change)
 					ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-						display.Text(a.snap.Change.Path).Style(style.Grow(1), style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+						display.Text(a.tr("changes")).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.NoShrink(true))
 						ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
 							display.Textf("+%d", added).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
 							display.Textf("−%d", del).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 						})
 					})
+					action.SegmentedControl(a.panelSig, []string{a.tr("diff"), a.tr("proposal")}, nil).Label(a.tr("changeView")).Style(style.NoShrink(true))
+				})
+				layout.Divider()
+				ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Align(style.Center), style.Padding(0, 12), style.Gap(8)).Children(func() {
+					display.Text("M").Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Warning), style.NoShrink(true))
+					display.Text(a.snap.Change.Path).Tooltip(a.snap.Change.Path).Style(style.Grow(1), style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+					if a.snap.Approval != "" {
+						display.StatusDot(style.Palette.Warning)
+					}
 				})
 				layout.Divider()
 				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
@@ -875,22 +923,28 @@ func (a *app) sideFilesAndChanges() {
 						if a.snap.Session.Status == "unknown" {
 							statusLabel, statusColor = a.tr("statusUnknown"), style.Palette.Danger
 						}
-						display.Text(statusLabel).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(statusColor))
+						ui.Row().Style(style.Align(style.Center), style.Gap(7)).Children(func() {
+							display.StatusDot(statusColor)
+							display.Text(statusLabel).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(statusColor))
+						})
 						if a.snap.Arguments != "" {
 							layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(8, 10)).Children(func() {
-								display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(3), style.Ellipsis("…"))
+								display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.MaxLines(3), style.Ellipsis("…"))
 							})
 						}
-						ui.Row().Style(style.Gap(10)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 							approve := a.tr("approveOnce")
 							if a.snap.Session.Status == "unknown" {
 								approve = a.tr("approveVerified")
 							}
-							action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+							action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
 								task := a.snap.Approval
 								a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
 							})
-							action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
+							if a.snap.Session.Status != "unknown" {
+								action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(false)).Tooltip(a.tr("trustSessionTip"))
+							}
+							action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
 								task := a.snap.Approval
 								a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
 							})
@@ -901,9 +955,11 @@ func (a *app) sideFilesAndChanges() {
 			return
 		}
 
-		// 3. Unified Files & Changes list view
-		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(16, 18), style.Gap(12)).Children(func() {
-			field.SearchInput(a.sideQuerySig, a.tr("searchFiles"), field.InputProps{Placeholder: a.tr("searchFiles"), Size: field.InputMD})
+		// 3. Unified Files & Changes list: Context-style hairline ledger cards + OpenCode M letter mark.
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 8)).Children(func() {
+				field.SearchInput(a.sideQuerySig, a.tr("searchFiles"), field.InputProps{Placeholder: a.tr("searchFiles"), Size: field.InputMD})
+			})
 			layout.ScrollArea().Children(func() {
 				ui.Dynamic(func() {
 					a.rev.Get()
@@ -948,57 +1004,59 @@ func (a *app) sideFilesAndChanges() {
 							a.bump()
 						}})
 					}
+					var filtered []fileRow
+					for _, row := range fileRows {
+						if q == "" || strings.Contains(strings.ToLower(row.label), q) {
+							filtered = append(filtered, row)
+						}
+					}
+					showChange := a.snap.Change != nil && (q == "" || strings.Contains(strings.ToLower(a.snap.Change.Path), q))
 
-					ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(2, 12, 16), style.Gap(12)).Children(func() {
 						shown := 0
-						if a.snap.Change != nil && (q == "" || strings.Contains(strings.ToLower(a.snap.Change.Path), q)) {
+						if showChange {
 							shown++
 							added, del := changeLineStats(a.snap.Change)
-							ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-								display.Text(a.tr("changes")).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
-								b := action.ButtonSlot(a.tr("changes")+":"+a.snap.Change.Path, action.ButtonProps{Variant: action.Transparent, Size: action.SizeLG}).Tooltip(a.snap.Change.Path).Style(
-									style.Width(style.Fill), style.Height(40), style.Padding(0, 12), style.Justify(style.Start), style.Align(style.Center),
-									style.Background(style.Palette.SurfaceHover),
-								)
-								b.Children(func() {
-									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-										display.IconMuted(lucide.FileDiff, 15)
-										display.Text(a.snap.Change.Path).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-										display.Textf("+%d", added).Style(style.FontSize(11.5), style.TextColor(style.Palette.Success))
-										display.Textf("−%d", del).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+							ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+								dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("changes"), Hint: "1"})
+								dcomp.LedgerCard(func() {
+									dcomp.LedgerRow(dcomp.LedgerRowProps{
+										Leading: func() {
+											display.Text("M").Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Warning), style.NoShrink(true))
+										},
+										Label: a.snap.Change.Path, Chevron: true,
+										Trailing: func() {
+											ui.Row().Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+												display.Textf("+%d", added).Style(style.FontSize(11.5), style.TextColor(style.Palette.Success))
+												display.Textf("−%d", del).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+											})
+										},
+										OnClick: func() {
+											a.sideShowFileList = false
+											a.sideSelectedFile = ""
+											a.bump()
+										},
 									})
 								})
-								b.OnClick(func() {
-									a.sideShowFileList = false
-									a.sideSelectedFile = ""
-									a.bump()
-								})
 							})
-						}
-						var filtered []fileRow
-						for _, row := range fileRows {
-							if q == "" || strings.Contains(strings.ToLower(row.label), q) {
-								filtered = append(filtered, row)
-							}
 						}
 						if len(filtered) > 0 {
 							shown += len(filtered)
 							ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-								display.Text(a.tr("tabFiles")).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(style.Palette.TextMuted))
-								for _, r := range filtered {
-									r := r
-									b := action.RowButton(a.tr("tabFiles") + ":" + r.label).Tooltip(r.label)
-									b.Children(func() {
-										display.IconMuted(lucide.FileText, 14)
-										display.Text(r.label).Style(style.FontSize(12.5), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-										display.Text(r.kind).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
-									})
-									b.OnClick(r.run)
-								}
+								dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("tabFiles"), Hint: strconv.Itoa(len(filtered))})
+								dcomp.LedgerCard(func() {
+									for i, r := range filtered {
+										r := r
+										dcomp.LedgerRow(dcomp.LedgerRowProps{
+											Icon: lucide.FileText, Label: r.label, Meta: r.kind, Chevron: true, Divider: i > 0,
+											OnClick: r.run,
+										})
+									}
+								})
 							})
 						}
 						if shown == 0 {
-							display.TextMuted(a.tr("noFiles"))
+							dcomp.LedgerStatusCard(a.tr("noFiles"))
 						}
 					})
 				})
@@ -1045,9 +1103,11 @@ func (a *app) fileBody(path string) (string, bool) {
 }
 
 func (a *app) sideFile() {
-	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(12), style.Gap(8)).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			action.Button(a.tr("backToFiles"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD, Icon: lucide.ChevronLeft}).OnClick(func() {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Align(style.Center), style.Padding(0, 10), style.Gap(8)).Children(func() {
+			action.IconButton(lucide.ChevronLeft, a.tr("backToFiles"), action.ButtonProps{
+				Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("backToFiles"),
+			}).OnClick(func() {
 				a.openSideFilesList()
 				a.bump()
 			})
@@ -1057,11 +1117,14 @@ func (a *app) sideFile() {
 				return strings.TrimPrefix(id, "file:")
 			}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 		})
-		ui.Dynamic(func() {
-			a.rev.Get()
-			if a.sideView != nil {
-				dcomp.Editor(a.sideView)
-			}
+		layout.Divider()
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				a.rev.Get()
+				if a.sideView != nil {
+					dcomp.Editor(a.sideView)
+				}
+			})
 		})
 	})
 }

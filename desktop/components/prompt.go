@@ -5,7 +5,6 @@ import (
 
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/feedback"
-	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
@@ -19,9 +18,6 @@ var arrowUpIcon = lucide.ArrowUp
 // with the caller. Both new and existing conversations render the same layout.
 type PromptOptions struct {
 	Label, Placeholder, SendLabel, StopLabel, AttachLabel string
-	ModeLabel                                             string
-	Mode                                                  *ui.Signal[int]
-	ModeLabels                                            []string
 	RemovePrefix                                          string
 	PickerText                                            *ModelPickerText
 	Focus                                                 bool
@@ -121,65 +117,6 @@ func attachmentChips(o PromptOptions) {
 	})
 }
 
-func modeSelect(o PromptOptions) {
-	sel := ui.SelectBase(o.Mode)
-	current := func() string {
-		i := o.Mode.Get()
-		if i < 0 || i >= len(o.ModeLabels) {
-			i = 0
-		}
-		return o.ModeLabels[i]
-	}
-	icon := func() *ui.SVG {
-		switch o.Mode.Get() {
-		case 1:
-			return lucide.Lock
-		case 2:
-			return lucide.LockOpen
-		default:
-			return lucide.ShieldCheck
-		}
-	}
-	trigger := sel.Trigger.Label(o.ModeLabel).Value(current).Style(
-		s.Height(28),
-		s.MinWidth(0),
-		s.Shrink(1),
-		s.Radius(theme.RadiusFull),
-		s.Padding(0, 8),
-		s.Gap(5),
-		s.Align(s.Center),
-		s.Justify(s.Start),
-		s.Background(s.Transparent),
-		s.Hover(s.Background(theme.Colors.Component)),
-		theme.FocusRing,
-	).Disabled(o.isBusy)
-	trigger.Children(func() {
-		ui.Icon(icon).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Dynamic(func() s.Attr {
-			if o.Mode.Get() == 2 {
-				return s.TextColor(s.Palette.Warning)
-			}
-			return s.TextColor(s.Palette.TextMuted)
-		}))
-		ui.Text(current).Style(s.FontSize(12.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"), s.Dynamic(func() s.Attr {
-			if o.Mode.Get() == 2 {
-				return s.TextColor(s.Palette.Warning)
-			}
-			return s.TextColor(s.Palette.TextMuted)
-		}))
-	})
-	sel.Popup(func(panel ui.Element) {
-		panel.Style(field.SelectPanelStyle(), s.Gap(field.SelectOptionGap), s.MinWidth(156), s.MaxHeight(240))
-		for i, name := range o.ModeLabels {
-			sel.Item(i).Label(name).Style(field.SelectRowStyle()).Children(func() {
-				ui.Text(name).Style(field.SelectLabelStyle())
-				ui.Box().Style(s.Width(15), s.Height(15), s.NoShrink(true)).Children(func() {
-					ui.Show(func() bool { return o.Mode.Get() == i }, field.SelectCheck)
-				})
-			})
-		}
-	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 6})
-}
-
 // PromptInput renders the unified composer used by both new and existing
 // conversations. The caller updates the bound draft on submission.
 func PromptInput(draft *ui.Signal[string], o PromptOptions) {
@@ -263,9 +200,6 @@ func PromptInput(draft *ui.Signal[string], o PromptOptions) {
 				}
 				if o.Leading != nil {
 					o.Leading()
-				}
-				if o.Mode != nil && len(o.ModeLabels) > 0 {
-					modeSelect(o)
 				}
 				ui.Spacer()
 

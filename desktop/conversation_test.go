@@ -163,7 +163,7 @@ func TestSummaryShowsOverviewUsageAndParentEntry(t *testing.T) {
 	v.Frame()
 	for _, text := range []string{
 		"摘要", "概览", "审查", "文件", "终端", "输出内容",
-		"demo", "gpt-4.1", "已完成", "120", "输入 100 · 输出 20", "$0.0010", "返回父会话",
+		"demo", "gpt-4.1", "已完成", "120", "100", "20", "83%", "17%", "$0.0010", "返回父会话",
 	} {
 		if !v.HasText(text) {
 			t.Fatal(text, v.Texts())

@@ -3,9 +3,11 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/components/action"
@@ -67,7 +69,104 @@ func (a *app) conversation() {
 				dcomp.ConversationEmpty(clearance, func() { a.conversationEmpty(); a.conversationFooter() })
 			})
 		})
-	}, a.prompt)
+	}, func() {
+		a.trustPromptCard()
+		a.subagentRunningDock()
+		a.subagentStatusDock()
+		a.prompt()
+	})
+	dcomp.BindSubagentClock(a.subagentClock)
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.snap.Session.Parent == "" || a.recording != "" || a.page != "" {
+			return
+		}
+		if a.subagentCapsuleOpen != nil && a.subagentCapsuleOpen.Peek() {
+			return
+		}
+		a.openSession(a.snap.Session.Parent)
+	})
+}
+
+func (a *app) subagentRunningDock() {
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.snap.Session.Parent == "" && len(a.runningSubagentItems(time.Now())) > 0
+	}, func() {
+		ui.Column().Style(
+			style.Width(style.Fill), style.Padding(0, 0, 8, 0),
+			style.Enter(style.Opacity(0), style.Translate(0, 6)),
+			style.Exit(style.Opacity(0), style.Translate(0, 4)),
+			ui.Animate(&ui.Transition{
+				Opacity: true, Pose: true,
+				Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}},
+				ExitDuration: 160 * time.Millisecond, ExitEase: ui.EaseOut,
+			}),
+		).Children(func() {
+			dcomp.SubagentRunningBar(dcomp.SubagentRunningBarProps{
+				Label: func() string {
+					a.rev.Get()
+					items := a.runningSubagentItems(time.Now())
+					if len(items) == 1 {
+						return a.tr("subagentRunningOne")
+					}
+					return fmt.Sprintf(a.tr("subagentRunningFmt"), len(items))
+				},
+				Hint: a.tr("subagentCapsuleA11y"),
+				Open: a.subagentCapsuleOpen,
+				Items: func() []dcomp.SubagentRunningBarItem {
+					a.rev.Get()
+					items := a.runningSubagentItems(time.Now())
+					list := make([]dcomp.SubagentRunningBarItem, 0, len(items))
+					for _, it := range items {
+						id := it.ChildID
+						list = append(list, dcomp.SubagentRunningBarItem{
+							ChildID: id, Title: it.Title,
+							MetaFunc: func() string {
+								a.rev.Get()
+								sess := a.sessionByID(id)
+								if sess.ID == "" {
+									return ""
+								}
+								return a.subagentSummaryItem(sess, a.subagentNow()).Elapsed
+							},
+						})
+					}
+					return list
+				},
+				OnSelect: func(id string) {
+					a.subagentCapsuleOpen.Set(false)
+					a.openSession(id)
+				},
+			})
+		})
+	})
+}
+
+func (a *app) subagentStatusDock() {
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.snap.Session.Parent != ""
+	}, func() {
+		size := ui.Current().Size()
+		ui.Dynamic(func() {
+			a.rev.Get()
+			s := a.snap.Session
+			st := subagentStateFromStatus(s.Status)
+			dcomp.SubagentStatusBar(dcomp.SubagentStatusBarProps{
+				StatusLabel: a.subagentStateLabel(st),
+				ElapsedFunc: func() string { return sessionRunElapsed(a.snap, a.subagentNow()) },
+				Model:       shortModelName(s.Model),
+				BackLabel:   a.tr("mainSession"),
+				EscLabel:    "Esc",
+				Running:     st == subStateRunning,
+				Danger:      st == subStateFailed,
+				Warning:     st == subStateWaiting,
+				Stopped:     st == subStateStopped,
+				ShowEsc:     size.Get().Width >= 560,
+				OnBack:      func() { a.openSession(s.Parent) },
+			})
+		})
+	})
 }
 
 func (a *app) conversationHeader() {
@@ -285,11 +384,122 @@ func (a *app) conversationApproval(s durable.Session) {
 			action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
 				a.load(s.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
 			})
+			if s.Status != "unknown" {
+				if _, ok := a.c.(client.SessionModeClient); ok {
+					action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeLG}).Disabled(a.busy).OnClick(a.applySessionTrust(false)).Tooltip(a.tr("trustSessionTip"))
+				}
+			}
 			action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeLG}).Disabled(a.busy).OnClick(func() {
 				a.load(s.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
 			})
 		})
 	})
+}
+
+func (a *app) currentTrustWorkspace() string {
+	if a.snap.Session.ID != "" && a.snap.Session.Workspace != "" {
+		return a.snap.Session.Workspace
+	}
+	if a.workspace >= 0 && a.workspace < len(a.info.Workspaces) {
+		return a.info.Workspaces[a.workspace]
+	}
+	return ""
+}
+
+func (a *app) isWorkspaceTrusted(ws string) bool {
+	return ws != "" && slices.Contains(a.trustedProjects, ws)
+}
+
+func (a *app) trustPromptKey() string {
+	if a.snap.Session.ID != "" {
+		return a.snap.Session.ID
+	}
+	return "fresh:" + a.currentTrustWorkspace()
+}
+
+func (a *app) shouldShowTrustPrompt() bool {
+	if a.snap.Session.Parent != "" || a.isWorkspaceTrusted(a.currentTrustWorkspace()) {
+		return false
+	}
+	if a.currentTrustWorkspace() == "" || a.trustDeclined[a.trustPromptKey()] {
+		return false
+	}
+	if a.snap.Session.ID != "" {
+		return a.snap.Session.Mode == "ask" || a.snap.Session.Mode == ""
+	}
+	return a.mode != 3
+}
+
+func (a *app) trustPromptCard() {
+	ui.Show(func() bool {
+		a.rev.Get()
+		return a.shouldShowTrustPrompt()
+	}, func() {
+		ui.Dynamic(func() {
+			a.rev.Get()
+			layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Width(style.Fill), style.Margin(0, 0, 8, 0), style.Padding(12, 14), style.Gap(8)).Children(func() {
+				display.Text(a.tr("trustCardTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(13), style.TextColor(style.Palette.Text))
+				display.Text(a.currentTrustWorkspace()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Ellipsis("…"))
+				display.Text(a.tr("trustCardBody")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+					action.Button(a.tr("trustAlways"), action.ButtonProps{Variant: action.Primary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(true))
+					action.Button(a.tr("trustSessionOnly"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust(false))
+					action.Button(a.tr("trustDecline"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
+						if a.trustDeclined == nil {
+							a.trustDeclined = map[string]bool{}
+						}
+						a.trustDeclined[a.trustPromptKey()] = true
+						if a.snap.Session.ID == "" {
+							a.mode = 0
+							setSig(a.modeSig, 0)
+						}
+						a.bump()
+					})
+				})
+			})
+		})
+	})
+}
+
+// applySessionTrust switches the current session (or the new-chat draft) to
+// Pi-style trust mode and approves any pending tool call. When persistent is
+// true, the workspace is also remembered in preferences so future new chats
+// on this project start trusted without asking again.
+func (a *app) applySessionTrust(persistent bool) func() {
+	return func() {
+		a.init()
+		ws := a.currentTrustWorkspace()
+		if ws == "" {
+			return
+		}
+		if a.trustDeclined != nil {
+			delete(a.trustDeclined, a.trustPromptKey())
+		}
+		if persistent && !slices.Contains(a.trustedProjects, ws) {
+			a.trustedProjects = append(a.trustedProjects, ws)
+			a.savePreferences()
+		}
+		a.mode = 3
+		setSig(a.modeSig, 3)
+		sid := a.snap.Session.ID
+		if sid == "" || a.c == nil {
+			a.bump()
+			return
+		}
+		mc, _ := a.c.(client.SessionModeClient)
+		task := a.snap.Approval
+		a.load(sid, "", func(ctx context.Context) error {
+			if mc != nil {
+				if err := mc.SetSessionMode(ctx, sid, "trust"); err != nil {
+					return err
+				}
+			}
+			if task != "" {
+				return a.c.Decide(ctx, task, true)
+			}
+			return nil
+		})
+	}
 }
 
 func (a *app) submitQuestionAnswer(sessionID, taskID, answer string) {
