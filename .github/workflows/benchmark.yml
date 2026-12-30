@@ -1,0 +1,209 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      harnesses:
+        description: "Comma-separated harnesses (brus,pi,codex,claude-code)"
+        required: true
+        default: "brus,pi,codex,claude-code"
+      suites:
+        description: "Comma-separated suites (terminal-bench-2.1,terminal-bench-science,swebench-verified,aider-polyglot)"
+        required: true
+        default: "terminal-bench-2.1,terminal-bench-science,swebench-verified,aider-polyglot"
+      sample_size:
+        description: "Tasks per suite (TB 2.1 up to 15, SWE-bench up to 25, Aider up to 12)"
+        required: true
+        default: "5"
+      model:
+        description: "Model ID on Kimi Coding Plan or custom endpoint"
+        required: true
+        default: "k3.2-flash"
+      openai_base_url:
+        description: "OpenAI-compatible /v1 base URL (overseas: https://api.kimi.ai/coding/v1)"
+        required: true
+        default: "https://api.kimi.com/coding/v1"
+      anthropic_base_url:
+        description: "Anthropic-compatible base URL (overseas: https://api.kimi.ai/coding)"
+        required: true
+        default: "https://api.kimi.com/coding"
+      brus_api:
+        description: "Wire protocol for Brus"
+        required: true
+        type: choice
+        options:
+          - chat
+          - responses
+          - anthropic
+        default: "chat"
+      effort:
+        description: "Reasoning effort (high recommended for k3.2-flash coding)"
+        required: true
+        type: choice
+        options:
+          - low
+          - medium
+          - high
+        default: "high"
+      timeout_sec:
+        description: "Per-task agent timeout in seconds"
+        required: true
+        default: "420"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Validate secret and build harness matrix
+        id: build
+        env:
+          BENCH_API_KEY: ${{ secrets.BENCH_API_KEY }}
+          HARNESSES: ${{ inputs.harnesses }}
+        run: |
+          if [ -z "${BENCH_API_KEY}" ]; then
+            echo "::error::Repository secret BENCH_API_KEY is not set."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os
+          allowed = {"brus", "pi", "codex", "claude-code"}
+          items = [x.strip() for x in os.environ["HARNESSES"].split(",") if x.strip()]
+          bad = [x for x in items if x not in allowed]
+          if bad:
+              raise SystemExit(f"Unsupported harness(es): {bad}")
+          if not items:
+              raise SystemExit("No harnesses selected.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("matrix=" + json.dumps(items) + "\n")
+          print("Selected harnesses:", items)
+          PY
+
+  benchmark:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Go
+        if: matrix.harness == 'brus'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Free unused runner disk space (for benchmark container images)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h /
+
+      - name: Prepare harness binary or CLI package
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: |
+          mkdir -p /tmp/bench-agents/brus /tmp/bench-agents/node /tmp/bench-agents/npm
+          case "${HARNESS}" in
+            brus)
+              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/bench-agents/brus/brus ./cmd/brus
+              ;;
+            pi|codex|claude-code)
+              NODE_VER="v22.14.0"
+              curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" | tar -xJ --strip-components=1 -C /tmp/bench-agents/node
+              export PATH="/tmp/bench-agents/node/bin:$PATH"
+              case "${HARNESS}" in
+                pi) PKG="@mariozechner/pi-coding-agent" ;;
+                codex) PKG="@openai/codex" ;;
+                claude-code) PKG="@anthropic-ai/claude-code" ;;
+              esac
+              npm install -g --prefix /tmp/bench-agents/npm "${PKG}"
+              ;;
+          esac
+          ls -la /tmp/bench-agents/brus /tmp/bench-agents/npm/bin 2>/dev/null || true
+
+      - name: Run benchmark suite
+        env:
+          BENCH_API_KEY: ${{ secrets.BENCH_API_KEY }}
+          HARNESS: ${{ matrix.harness }}
+          SUITES: ${{ inputs.suites }}
+          SAMPLE_SIZE: ${{ inputs.sample_size }}
+          MODEL: ${{ inputs.model }}
+          OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+          ANTHROPIC_BASE_URL: ${{ inputs.anthropic_base_url }}
+          BRUS_API: ${{ inputs.brus_api }}
+          EFFORT: ${{ inputs.effort }}
+          TIMEOUT_SEC: ${{ inputs.timeout_sec }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/bench-out"
+          python3 scripts/bench/run_benchmark.py \
+            --harness "${HARNESS}" \
+            --suites "${SUITES}" \
+            --sample-size "${SAMPLE_SIZE}" \
+            --model "${MODEL}" \
+            --openai-base-url "${OPENAI_BASE_URL}" \
+            --anthropic-base-url "${ANTHROPIC_BASE_URL}" \
+            --brus-api "${BRUS_API}" \
+            --effort "${EFFORT}" \
+            --timeout "${TIMEOUT_SEC}" \
+            --agents-dir /tmp/bench-agents \
+            --out-dir "${RUNNER_TEMP}/bench-out"
+
+      - name: Upload harness result artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.harness }}
+          path: |
+            ${{ runner.temp }}/bench-out/result.json
+            ${{ runner.temp }}/bench-out/predictions.jsonl
+            ${{ runner.temp }}/bench-out/*/*/eval.log
+            ${{ runner.temp }}/bench-out/*/*/verifier.log
+            ${{ runner.temp }}/bench-out/*/*/model.patch
+          if-no-files-found: warn
+
+  report:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all harness artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Ensure Chromium is available for PNG scorecard
+        run: |
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends chromium-browser fonts-dejavu-core >/dev/null || true
+          fi
+
+      - name: Render scorecard report (PNG / SVG / HTML / MD / JSON)
+        run: |
+          mkdir -p "${RUNNER_TEMP}/report"
+          python3 scripts/bench/render_report.py \
+            --inputs "${RUNNER_TEMP}/artifacts" \
+            --out-dir "${RUNNER_TEMP}/report" \
+            --title "Benchmark results" \
+            --primary brus \
+            --png
+          cat "${RUNNER_TEMP}/report/report.md" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload combined benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-report
+          path: ${{ runner.temp }}/report/

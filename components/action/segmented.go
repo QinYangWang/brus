@@ -1,0 +1,52 @@
+package action
+
+import (
+	"github.com/QinYangWang/brus/components/theme"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func SegmentedControl(active *ui.Signal[int], labels []string, icons []*ui.SVG) ui.Element {
+	parts := ui.SegmentedBase(active)
+	parts.Group.Style(
+		s.Padding(2),
+		s.Radius(theme.RadiusLG),
+		s.Background(theme.Colors.Component),
+	).Children(func() {
+		for i, label := range labels {
+			parts.Segment().Label(label).Tooltip(label).Style(
+				s.Height(26),
+				s.Radius(theme.RadiusMD),
+				s.Padding(0, 10),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(s.Palette.TextMuted),
+				s.Hover(s.TextColor(s.Palette.Text)),
+				s.Checked(
+					s.Background(s.Palette.Surface),
+					s.TextColor(s.Palette.Text),
+					theme.ShadowDefault,
+				),
+				theme.FocusRing,
+			).Children(func() {
+				if i < len(icons) && icons[i] != nil {
+					ui.Icon(icons[i]).Style(s.Width(15), s.Height(15))
+				} else {
+					ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+				}
+			})
+		}
+	})
+	return parts.Group
+}
+
+func SegmentedControlControlled(labels []string, icons []*ui.SVG, selected int, choose func(int)) ui.Element {
+	active := ui.NewSignal(selected)
+	el := SegmentedControl(active, labels, icons)
+	el.OnChange(func() {
+		if choose != nil {
+			choose(active.Peek())
+		}
+	})
+	return el
+}
