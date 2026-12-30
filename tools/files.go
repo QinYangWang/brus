@@ -2,14 +2,12 @@
 package tools
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/format"
 	"io"
 	"io/fs"
 	"net/url"
@@ -20,76 +18,12 @@ import (
 	"sync"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 const (
-	maxReadBytes      = 4 << 20 // 4 MiB max file loaded for paginated read
-	maxReadPageBytes  = 16 << 10
-	defaultReadLines  = 200
-	maxReadLimitLines = 2000
-	maxWriteBytes     = 1 << 20 // 1 MiB matching durable checkpoint preview limit
-	maxListEntries    = 500
+	maxReadBytes  = 4 << 20
+	maxWriteBytes = 1 << 20
 )
-
-// CoreOptions configures the Pi-style 4-tool core set.
-type CoreOptions struct {
-	SkillsDirs []string
-	// PiBuiltins adds Pi's grep, find, and ls built-ins alongside Core's default set.
-	PiBuiltins bool
-	// Bash optionally overrides bash timeout defaults and caps when bash is enabled.
-	Bash *BashOptions
-}
-
-// Core returns Brus's default 5-tool set (read, write, edit, bash, web_fetch).
-// Set PiBuiltins to also expose grep, find, and ls, or BRUS_SHELL=0 to substitute
-// non-shell search/listing tools (grep, find, ls plus list/glob aliases) for bash.
-func Core(opts CoreOptions) map[string]agent.Tool {
-	m := map[string]agent.Tool{
-		"read":      readTool(true, opts.SkillsDirs),
-		"write":     writeTool(),
-		"edit":      editTool(),
-		"web_fetch": WebFetch(),
-	}
-	if os.Getenv("BRUS_SHELL") != "0" {
-		m["bash"] = Bash()
-		if opts.PiBuiltins {
-			m["read"] = piReadTool(true, opts.SkillsDirs)
-			m["write"] = piWriteTool()
-			m["edit"] = piEditTool()
-			m["bash"] = piBashTool(opts)
-			m["grep"] = piGrepTool()
-			m["find"] = piFindTool()
-			m["ls"] = piLsTool()
-		}
-		return m
-	}
-	m["list"] = listTool()
-	m["glob"] = globTool()
-	m["grep"] = grepTool()
-	m["find"] = piFindTool()
-	m["ls"] = piLsTool()
-	if opts.PiBuiltins {
-		m["read"] = piReadTool(true, opts.SkillsDirs)
-		m["write"] = piWriteTool()
-		m["edit"] = piEditTool()
-		m["grep"] = piGrepTool()
-	}
-	return m
-}
-
-func Files() map[string]agent.Tool {
-	return map[string]agent.Tool{
-		"read":  readTool(false, nil),
-		"list":  listTool(),
-		"ls":    piLsTool(),
-		"glob":  globTool(),
-		"find":  piFindTool(),
-		"grep":  grepTool(),
-		"write": writeTool(),
-		"edit":  editTool(),
-	}
-}
 
 func isBinaryData(b []byte) bool {
 	return bytes.IndexByte(b[:min(len(b), 512)], 0) >= 0
@@ -135,9 +69,6 @@ func normalizeWorkspacePath(root, p string) (string, error) {
 	if rel, err := filepath.Rel(absRoot, cleanP); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 		return rel, nil
 	}
-	// Handle symlinked root prefixes (e.g. macOS /var vs /private/var) without
-	// dereferencing the final path element so escaping file symlinks stay caught
-	// by os.OpenRoot.
 	if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
 		if rel, err := filepath.Rel(realRoot, cleanP); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 			return rel, nil
@@ -202,499 +133,6 @@ func openSkillFile(root string, skillsDirs []string, virtualPath string) (string
 		return string(b), nil
 	}
 	return "", errors.New("skill file not found")
-}
-
-func listRootDir(r *os.Root, path string) (string, error) {
-	d, err := r.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer d.Close()
-	entries, err := d.ReadDir(maxListEntries + 1)
-	if err != nil && err != io.EOF {
-		return "", err
-	}
-	truncated := len(entries) > maxListEntries
-	if truncated {
-		entries = entries[:maxListEntries]
-	}
-	names := make([]string, 0, len(entries))
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() {
-			name += "/"
-		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	out := strings.Join(names, "\n")
-	if truncated {
-		out += fmt.Sprintf("\n[truncated at %d entries]", maxListEntries)
-	}
-	return out, nil
-}
-
-func readFileBounded(src io.Reader, reqOffset, reqLimit int) (string, error) {
-	br := bufio.NewReaderSize(src, 32<<10)
-	peek, err := br.Peek(min(512, 32<<10))
-	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
-		return "", err
-	}
-	if isBinaryData(peek) {
-		return "", errors.New("binary file cannot be read as UTF-8 text")
-	}
-
-	rawFastPath := reqOffset <= 0 && reqLimit <= 0
-	offset := reqOffset
-	if offset <= 0 {
-		offset = 1
-	}
-	limit := reqLimit
-	if limit <= 0 {
-		limit = defaultReadLines
-	} else if limit > maxReadLimitLines {
-		limit = maxReadLimitLines
-	}
-	startLine := offset
-	endLine := offset + limit // exclusive
-
-	var (
-		rawBuf       strings.Builder
-		pageBuf      strings.Builder
-		totalBytes   int
-		totalLines   int
-		lastLine     = offset - 1
-		pageStopped  bool
-		hadTrailing  bool
-		seenAnyBytes bool
-	)
-
-	lineNo := 0
-	for {
-		chunk, rerr := br.ReadString('\n')
-		if len(chunk) > 0 {
-			seenAnyBytes = true
-			totalBytes += len(chunk)
-			if totalBytes > maxReadBytes {
-				return "", errors.New("file exceeds 4 MiB")
-			}
-			hadTrailing = strings.HasSuffix(chunk, "\n")
-			lineNo++
-			totalLines = lineNo
-			lineText := strings.TrimSuffix(chunk, "\n")
-
-			if rawFastPath && totalBytes <= maxReadPageBytes && totalLines <= defaultReadLines {
-				rawBuf.WriteString(chunk)
-			} else {
-				rawFastPath = false
-			}
-
-			if !pageStopped && lineNo >= startLine && lineNo < endLine {
-				numbered := fmt.Sprintf("%d: %s\n", lineNo, lineText)
-				if pageBuf.Len() > 0 && pageBuf.Len()+len(numbered) > maxReadPageBytes {
-					pageStopped = true
-				} else {
-					pageBuf.WriteString(numbered)
-					lastLine = lineNo
-				}
-			}
-		}
-		if rerr != nil {
-			if rerr == io.EOF {
-				break
-			}
-			return "", rerr
-		}
-	}
-	// Match strings.Split(s, "\n") line counting semantics for files ending in '\n'.
-	if !seenAnyBytes {
-		totalLines = 1
-	} else if hadTrailing {
-		totalLines++
-		if !pageStopped && totalLines >= startLine && totalLines < endLine {
-			numbered := fmt.Sprintf("%d: \n", totalLines)
-			if pageBuf.Len() == 0 || pageBuf.Len()+len(numbered) <= maxReadPageBytes {
-				pageBuf.WriteString(numbered)
-				lastLine = totalLines
-			}
-		}
-	}
-
-	if rawFastPath && totalBytes <= maxReadPageBytes && totalLines <= defaultReadLines {
-		return rawBuf.String(), nil
-	}
-	if offset > totalLines {
-		return fmt.Sprintf("[offset %d exceeds total lines %d]", offset, totalLines), nil
-	}
-	// An explicit range or symbol is complete when the requested lines fit.
-	if reqLimit > 0 && lastLine-offset+1 == reqLimit {
-		return pageBuf.String(), nil
-	}
-	if lastLine < totalLines {
-		fmt.Fprintf(&pageBuf, "[lines %d-%d of %d; use offset/limit (next offset=%d) to read more]", offset, lastLine, totalLines, lastLine+1)
-	}
-	return pageBuf.String(), nil
-}
-
-type readSection struct {
-	Path   string `json:"path"`
-	Symbol string `json:"symbol"`
-	Offset int    `json:"offset"`
-	Limit  int    `json:"limit"`
-}
-
-func readTool(allowDir bool, skillsDirs []string) agent.Tool {
-	desc := "Read UTF-8 file"
-	props := map[string]any{
-		"path":   map[string]string{"type": "string", "description": "Workspace path"},
-		"offset": map[string]string{"type": "integer", "description": "First line (1-based)"},
-		"limit":  map[string]string{"type": "integer", "description": "Lines (default 200, max 2000, 16 KiB page)"},
-	}
-	if allowDir {
-		desc = "Read a UTF-8 file or list a directory"
-	} else {
-		desc = "Read UTF-8 source. Pass paths to read multiple files or symbol for a Go declaration."
-		props["symbol"] = map[string]string{"type": "string", "description": "Go declaration name, e.g. Run or *Engine.Run. Omit offset and limit."}
-		props["numbered"] = map[string]any{"type": "boolean"}
-		props["paths"] = map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "maxItems": 12}
-	}
-	return agent.Tool{
-		Schema: ai.Schema{Name: "read", Description: desc, Parameters: map[string]any{
-			"type": "object", "properties": props, "additionalProperties": false,
-		}},
-		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			var a struct {
-				readSection
-				Numbered bool
-				Paths    []string
-			}
-			if err := json.Unmarshal([]byte(raw), &a); err != nil {
-				return "", err
-			}
-			if allowDir || len(a.Paths) == 0 {
-				if allowDir && len(a.Paths) > 0 {
-					return "", errors.New("paths is not supported by core read")
-				}
-				return readOne(root, a.readSection, a.Numbered, allowDir, skillsDirs)
-			}
-			if a.Path != "" || a.Symbol != "" {
-				return "", errors.New("choose one of path or paths")
-			}
-			if len(a.Paths) > 12 {
-				return "", errors.New("use 1 to 12 paths")
-			}
-			var out strings.Builder
-			seen := map[string]bool{}
-			for _, p := range a.Paths {
-				if err := ctx.Err(); err != nil {
-					return "", err
-				}
-				if seen[p] {
-					continue
-				}
-				seen[p] = true
-				text, err := readOne(root, readSection{Path: p, Offset: a.Offset, Limit: a.Limit}, a.Numbered, allowDir, skillsDirs)
-				if err != nil {
-					text = "error: " + err.Error()
-				}
-				label := fmt.Sprintf("%q", p)
-				if out.Len()+len(text)+len(label)+10 > 32<<10 {
-					fmt.Fprintf(&out, "[batch truncated before %s]", label)
-					break
-				}
-				fmt.Fprintf(&out, "--- %s ---\n%s\n", label, text)
-			}
-			return out.String(), nil
-		},
-	}
-}
-
-func readOne(root string, a readSection, numbered, allowDir bool, skillsDirs []string) (string, error) {
-	if a.Symbol != "" && (a.Offset != 0 || a.Limit != 0 || !strings.HasSuffix(a.Path, ".go") || strings.HasPrefix(a.Path, "@skills/")) {
-		return "", errors.New("symbol requires one workspace Go path without offset or limit")
-	}
-	if numbered && a.Offset == 0 {
-		a.Offset = 1
-	}
-	if a.Path == "" {
-		return "", errors.New("missing path")
-	}
-	if strings.HasPrefix(a.Path, "@skills/") {
-		s, err := openSkillFile(root, skillsDirs, a.Path)
-		if err != nil {
-			return "", err
-		}
-		return readFileBounded(strings.NewReader(s), a.Offset, a.Limit)
-	}
-	relPath, err := normalizeWorkspacePath(root, a.Path)
-	if err != nil {
-		return "", err
-	}
-	r, err := os.OpenRoot(root)
-	if err != nil {
-		return "", err
-	}
-	defer r.Close()
-	info, err := r.Stat(relPath)
-	if err != nil {
-		return "", err
-	}
-	if allowDir && info.IsDir() {
-		return listRootDir(r, relPath)
-	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New("regular file required")
-	}
-	f, err := r.Open(relPath)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	if a.Symbol != "" {
-		src, e := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
-		if e != nil {
-			return "", e
-		}
-		if len(src) > maxReadBytes {
-			return "", errors.New("file exceeds 4 MiB")
-		}
-		first, last, e := symbolRange(relPath, src, a.Symbol)
-		if e != nil {
-			return "", e
-		}
-		return readFileBounded(bytes.NewReader(src), first, last-first+1)
-	}
-	return readFileBounded(f, a.Offset, a.Limit)
-}
-
-func listTool() agent.Tool {
-	schema := ai.Schema{
-		Name:        "list",
-		Description: "List entries in a workspace directory (sorted, with trailing / for directories)",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "Relative or absolute directory path inside the workspace"},
-			},
-			"required":             []string{"path"},
-			"additionalProperties": false,
-		},
-	}
-	return agent.Tool{
-		Schema: schema,
-		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			var a struct {
-				Path string `json:"path"`
-			}
-			if err := json.Unmarshal([]byte(raw), &a); err != nil {
-				return "", err
-			}
-			if a.Path == "" {
-				return "", errors.New("missing path")
-			}
-			relPath, err := normalizeWorkspacePath(root, a.Path)
-			if err != nil {
-				return "", err
-			}
-			r, err := os.OpenRoot(root)
-			if err != nil {
-				return "", err
-			}
-			defer r.Close()
-			d, err := r.Open(relPath)
-			if err != nil {
-				return "", err
-			}
-			defer d.Close()
-			entries, err := d.ReadDir(maxListEntries + 1)
-			if err != nil && err != io.EOF {
-				return "", err
-			}
-			truncated := len(entries) > maxListEntries
-			if truncated {
-				entries = entries[:maxListEntries]
-			}
-			names := make([]string, 0, len(entries))
-			for _, ent := range entries {
-				name := ent.Name()
-				if ent.IsDir() {
-					name += "/"
-				}
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			out := strings.Join(names, "\n")
-			if truncated {
-				out += fmt.Sprintf("\n[truncated at %d entries]", maxListEntries)
-			}
-			return out, nil
-		},
-	}
-}
-
-func writeTool() agent.Tool {
-	return writeToolWithSchema("Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories (1 MiB limit, workspace paths only).", nil, false)
-}
-
-func writeToolWithSchema(description string, guidelines []string, richDetails bool) agent.Tool {
-	schema := ai.Schema{
-		Name:        "write",
-		Description: description,
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
-				"content": map[string]any{"type": "string", "description": "Content to write to the file"},
-			},
-			"required":             []string{"path", "content"},
-			"additionalProperties": false,
-		},
-	}
-	run := func(ctx context.Context, root, raw string) (agent.ToolResult, error) {
-		var a struct {
-			Path    string  `json:"path"`
-			Content *string `json:"content"`
-		}
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return agent.ToolResult{}, err
-		}
-		if a.Path == "" {
-			return agent.ToolResult{}, errors.New("missing path")
-		}
-		if a.Content == nil {
-			return agent.ToolResult{}, errors.New("missing content")
-		}
-		if len(*a.Content) > maxWriteBytes {
-			return agent.ToolResult{}, errors.New("content exceeds 1 MiB")
-		}
-		relPath, err := normalizeWorkspacePath(root, a.Path)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		r, err := os.OpenRoot(root)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		defer r.Close()
-		mu := fileMutationMutex(root, relPath)
-		mu.Lock()
-		defer mu.Unlock()
-		if dir := filepath.Dir(relPath); dir != "." && dir != "" {
-			if err := r.MkdirAll(dir, 0o755); err != nil {
-				return agent.ToolResult{}, err
-			}
-		}
-		if _, err := replace(ctx, r, relPath, *a.Content); err != nil {
-			return agent.ToolResult{}, err
-		}
-		text := fmt.Sprintf("saved %s (%d bytes)", relPath, len(*a.Content)) + diagnosticsWithRoot(r, relPath, *a.Content)
-		return agent.ToolResult{
-			Text: text,
-			Details: map[string]any{
-				"path":  relPath,
-				"bytes": len(*a.Content),
-			},
-		}, nil
-	}
-	t := agent.Tool{
-		Schema:     schema,
-		Replay:     agent.Verify,
-		Guidelines: guidelines,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			res, err := run(ctx, root, raw)
-			return res.Text, err
-		},
-	}
-	t.ExecuteRich = func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-		if !richDetails {
-			text, err := t.Execute(ctx, root, raw)
-			return agent.ToolResult{Text: text, Content: text}, err
-		}
-		return run(ctx, root, raw)
-	}
-	return t
-}
-
-type editHunk struct {
-	StartLine  int     `json:"start_line"`
-	Old        *string `json:"old"`
-	OldText    *string `json:"oldText"`
-	Content    *string `json:"content"`
-	NewText    *string `json:"newText"`
-	ReplaceAll bool    `json:"replace_all"`
-}
-
-func (h editHunk) oldStr() (*string, bool) {
-	if h.Old != nil {
-		return h.Old, true
-	}
-	if h.OldText != nil {
-		return h.OldText, true
-	}
-	return nil, false
-}
-
-func (h editHunk) newStr() (*string, bool) {
-	if h.Content != nil {
-		return h.Content, true
-	}
-	if h.NewText != nil {
-		return h.NewText, true
-	}
-	return nil, false
-}
-
-func prepareEditInput(raw string) (path string, hunks []editHunk, format bool, err error) {
-	var a struct {
-		Path       string          `json:"path"`
-		Old        *string         `json:"old"`
-		OldText    *string         `json:"oldText"`
-		Content    *string         `json:"content"`
-		NewText    *string         `json:"newText"`
-		ReplaceAll bool            `json:"replace_all"`
-		Format     bool            `json:"format"`
-		StartLine  int             `json:"start_line"`
-		Edits      json.RawMessage `json:"edits"`
-	}
-	if err = json.Unmarshal([]byte(raw), &a); err != nil {
-		return "", nil, false, err
-	}
-	format = a.Format
-	path = a.Path
-	if len(bytes.TrimSpace(a.Edits)) > 0 && string(bytes.TrimSpace(a.Edits)) != "null" {
-		rawEdits := bytes.TrimSpace(a.Edits)
-		// Some models emit `edits` as a JSON-encoded string instead of an array.
-		if rawEdits[0] == '"' {
-			var inner string
-			if err = json.Unmarshal(rawEdits, &inner); err != nil {
-				return "", nil, false, err
-			}
-			rawEdits = bytes.TrimSpace([]byte(inner))
-		}
-		if len(rawEdits) > 0 && rawEdits[0] == '[' {
-			if err = json.Unmarshal(rawEdits, &hunks); err != nil {
-				return "", nil, false, err
-			}
-		} else if len(rawEdits) > 0 && rawEdits[0] == '{' {
-			var single editHunk
-			if err = json.Unmarshal(rawEdits, &single); err != nil {
-				return "", nil, false, err
-			}
-			hunks = []editHunk{single}
-		}
-	}
-	if a.Old != nil || a.OldText != nil || a.Content != nil || a.NewText != nil {
-		hunks = append(hunks, editHunk{
-			Old:        a.Old,
-			OldText:    a.OldText,
-			Content:    a.Content,
-			NewText:    a.NewText,
-			ReplaceAll: a.ReplaceAll, StartLine: a.StartLine,
-		})
-	}
-	return path, hunks, format, nil
 }
 
 func splitBOM(s string) (bom, body string) {
@@ -782,9 +220,6 @@ func splitLeadingIndent(line string) (indent, core string) {
 	return line[:i], normalizeFuzzyLine(line[i:])
 }
 
-// findUniformIndentUniqueSpan matches a 3+ line hunk whose non-empty lines all
-// differ from the file by the exact same leading-whitespace prefix (e.g. off by
-// one tab level) and re-indents newText by that exact delta when unique.
 func findUniformIndentUniqueSpan(base, oldText, newText string) (start, end int, adjustedNew string, count int) {
 	baseLines := strings.Split(base, "\n")
 	oldLines := strings.Split(oldText, "\n")
@@ -896,6 +331,11 @@ func findUniformIndentUniqueSpan(base, oldText, newText string) (start, end int,
 	return start, end, strings.Join(adj, "\n"), 1
 }
 
+type editItem struct {
+	OldText *string `json:"oldText"`
+	NewText *string `json:"newText"`
+}
+
 type editSpan struct {
 	start, end int
 	newText    string
@@ -907,68 +347,126 @@ type EditToolDetails struct {
 	FirstChangedLine int    `json:"firstChangedLine,omitempty"`
 }
 
+func decodeEditItems(raw json.RawMessage) ([]editItem, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var inner string
+		if err := json.Unmarshal(trimmed, &inner); err != nil {
+			return nil, err
+		}
+		return decodeEditItems(json.RawMessage(inner))
+	}
+	if trimmed[0] == '[' {
+		var items []editItem
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+	if trimmed[0] == '{' {
+		var item editItem
+		if err := json.Unmarshal(trimmed, &item); err != nil {
+			return nil, err
+		}
+		return []editItem{item}, nil
+	}
+	return nil, errors.New("edits must be an array of {oldText, newText} replacements")
+}
+
+func prepareEditInput(raw string) (string, []editItem, error) {
+	var a struct {
+		Path  string          `json:"path"`
+		Edits json.RawMessage `json:"edits"`
+	}
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return "", nil, err
+	}
+	items, err := decodeEditItems(a.Edits)
+	if err != nil {
+		return "", nil, err
+	}
+	return a.Path, items, nil
+}
+
+func prepareEditArguments(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		out[k] = v
+	}
+	switch e := out["edits"].(type) {
+	case map[string]any:
+		out["edits"] = []any{e}
+	case string:
+		if trimmed := strings.TrimSpace(e); trimmed != "" {
+			var v any
+			if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
+				switch x := v.(type) {
+				case []any:
+					out["edits"] = x
+				case map[string]any:
+					out["edits"] = []any{x}
+				}
+			}
+		}
+	}
+	return out
+}
+
 func editTool() agent.Tool {
-	schema := ai.Schema{
+	return agent.Tool{
 		Name:        "edit",
-		Description: "Replace exact snippet(s) in a file",
+		Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":        map[string]any{"type": "string", "description": "Workspace file path"},
-				"old":         map[string]any{"type": "string", "description": "Exact text to replace"},
-				"oldText":     map[string]any{"type": "string", "description": "Alias of old (Pi canonical)"},
-				"content":     map[string]any{"type": "string", "description": "Replacement text"},
-				"newText":     map[string]any{"type": "string", "description": "Alias of content (Pi canonical)"},
-				"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences"},
+				"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
 				"edits": map[string]any{
 					"type":        "array",
-					"description": "Disjoint replacements against the original file",
+					"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"old":     map[string]any{"type": "string", "description": "Exact text to replace (or oldText)"},
-							"content": map[string]any{"type": "string", "description": "Replacement text (or newText)"},
-							"oldText": map[string]any{"type": "string", "description": "Exact text for one targeted replacement"},
-							"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit"},
+							"oldText": map[string]any{
+								"type":        "string",
+								"description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+							},
+							"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
 						},
-						"additionalProperties": false,
+						"required": []string{"oldText", "newText"},
 					},
 				},
 			},
-			"required":             []string{"path"},
-			"additionalProperties": false,
+			"required": []string{"path", "edits"},
 		},
-	}
-	return agent.Tool{
-		Schema: schema,
 		Replay: agent.Verify,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			text, _, err := runEditFile(ctx, root, raw)
-			return text, err
+		Guidelines: []string{
+			"Use edit for targeted changes. Batch changes to one file in a single call.",
+			"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
 		},
-		ExecuteRich: func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
+		PrepareArguments: prepareEditArguments,
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 			text, details, err := runEditFile(ctx, root, raw)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			return agent.ToolResult{Text: text, Content: text, Details: details}, nil
+			return agent.ToolResult{Content: text, Details: details}, nil
 		},
 	}
 }
 
 func runEditFile(ctx context.Context, root, raw string) (string, EditToolDetails, error) {
-	path, hunks, doFormat, err := prepareEditInput(raw)
+	path, items, err := prepareEditInput(raw)
 	if err != nil {
 		return "", EditToolDetails{}, err
-	}
-	if path == "" {
-		return "", EditToolDetails{}, errors.New("missing path")
 	}
 	relPath, err := normalizeWorkspacePath(root, path)
 	if err != nil {
 		return "", EditToolDetails{}, err
 	}
-	if len(hunks) == 0 {
+	if len(items) == 0 {
 		return "", EditToolDetails{}, errors.New("Edit tool input is invalid. edits must contain at least one replacement.")
 	}
 	r, err := os.OpenRoot(root)
@@ -999,15 +497,9 @@ func runEditFile(ctx context.Context, root, raw string) (string, EditToolDetails
 		return "", EditToolDetails{}, errors.New("file exceeds 1 MiB")
 	}
 
-	finalText, summary, err := planEdit(string(b), hunks, relPath, doFormat)
+	finalText, summary, err := planEdit(string(b), items, relPath)
 	if err != nil {
 		return "", EditToolDetails{}, err
-	}
-	if doFormat {
-		finalText, err = formatEditedText(relPath, finalText)
-		if err != nil {
-			return "", EditToolDetails{}, err
-		}
 	}
 	original := string(b)
 	details := computeEditDiffDetails(relPath, original, finalText)
@@ -1096,224 +588,101 @@ func replaceMode(ctx context.Context, r *os.Root, p, s string, mode fs.FileMode)
 	return "saved " + p, nil
 }
 
-// PreviewEdit shares parsing, matching and normalization with the actual writer.
 func PreviewEdit(original, raw string) (string, error) {
-	path, hunks, doFormat, err := prepareEditInput(raw)
+	_, items, err := prepareEditInput(raw)
 	if err != nil {
 		return "", err
 	}
-	text, _, err := planEdit(original, hunks, path, doFormat)
-	if err != nil {
-		return "", err
-	}
-	if doFormat {
-		return formatEditedText(path, text)
-	}
-	return text, nil
+	text, _, err := planEdit(original, items, "")
+	return text, err
 }
 
-func formatEditedText(path, text string) (string, error) {
-	if !strings.HasSuffix(strings.ToLower(path), ".go") {
-		return "", errors.New("format is supported for .go files only")
-	}
-	bom, body := splitBOM(text)
-	origEOL := detectLineEnding(body)
-	formatted, err := format.Source([]byte(normalizeToLF(body)))
-	if err != nil {
-		return "", fmt.Errorf("gofmt: %w", err)
-	}
-	out := string(formatted)
-	if origEOL == "\r\n" {
-		out = strings.ReplaceAll(out, "\n", "\r\n")
-	}
-	if len(bom)+len(out) > maxWriteBytes {
-		return "", errors.New("formatted content exceeds 1 MiB")
-	}
-	return bom + out, nil
-}
-func planEdit(original string, hunks []editHunk, path string, doFormat bool) (string, string, error) {
-	if len(hunks) == 0 {
-		return "", "", errors.New("missing old")
+func planEdit(original string, items []editItem, displayPath string) (string, string, error) {
+	if len(items) == 0 {
+		return "", "", errors.New("Edit tool input is invalid. edits must contain at least one replacement.")
 	}
 	bom, body := splitBOM(original)
 	base := normalizeToLF(body)
 
-	hasReplaceAll := false
-	for _, h := range hunks {
-		if h.ReplaceAll {
-			hasReplaceAll = true
-			break
+	spans := make([]editSpan, 0, len(items))
+	for i, item := range items {
+		if item.OldText == nil || *item.OldText == "" {
+			return "", "", fmt.Errorf("edit %d: missing oldText", i+1)
 		}
-	}
-
-	var updated string
-	var replacements []editSpan
-	firstLine, lastLine, appliedCount := 1, 1, 0
-
-	if hasReplaceAll {
-		for _, h := range hunks {
-			if h.StartLine != 0 {
-				return "", "", errors.New("start_line incompatible with replace_all batch")
-			}
+		if item.NewText == nil {
+			return "", "", fmt.Errorf("edit %d: missing newText", i+1)
 		}
-		updated = base
-		for i, h := range hunks {
-			oldPtr, ok := h.oldStr()
-			if !ok || *oldPtr == "" {
-				return "", "", fmt.Errorf("edit %d: missing old text", i+1)
+		oldNorm := normalizeToLF(*item.OldText)
+		newNorm := normalizeToLF(*item.NewText)
+		n := strings.Count(base, oldNorm)
+		var start, end int
+		switch {
+		case n == 1:
+			start = strings.Index(base, oldNorm)
+			end = start + len(oldNorm)
+		case n > 1:
+			return "", "", editAmbiguous(base, oldNorm, n)
+		default:
+			fCount := 0
+			start, end, fCount = findFuzzyUniqueSpan(base, oldNorm)
+			if fCount == 0 {
+				adjNew, iCount := "", 0
+				start, end, adjNew, iCount = findUniformIndentUniqueSpan(base, oldNorm, newNorm)
+				if iCount == 1 {
+					newNorm = adjNew
+					fCount = 1
+				} else if iCount > 1 {
+					return "", "", fmt.Errorf("expected 1 match, found %d indentation-shifted matches (provide more context)", iCount)
+				}
 			}
-			newPtr, ok := h.newStr()
-			if !ok {
-				return "", "", fmt.Errorf("edit %d: missing content", i+1)
-			}
-			oldNorm := normalizeToLF(*oldPtr)
-			newNorm := normalizeToLF(*newPtr)
-			n := strings.Count(updated, oldNorm)
-			if n == 0 {
+			if fCount == 0 {
 				return "", "", editMiss(i, base, oldNorm)
 			}
-			if !h.ReplaceAll && n != 1 {
-				return "", "", editAmbiguous(base, oldNorm, n)
-			}
-			idx := strings.Index(updated, oldNorm)
-			if appliedCount == 0 && idx >= 0 {
-				firstLine = strings.Count(updated[:idx], "\n") + 1
-				lastLine = firstLine + strings.Count(newNorm, "\n")
-			}
-			if h.ReplaceAll {
-				updated = strings.ReplaceAll(updated, oldNorm, newNorm)
-				appliedCount += n
-			} else {
-				updated = strings.Replace(updated, oldNorm, newNorm, 1)
-				appliedCount++
+			if fCount > 1 {
+				return "", "", fmt.Errorf("expected 1 match, found %d (provide more context)", fCount)
 			}
 		}
-		replacements = spansFromBaseDiff(base, updated)
-	} else {
-		// Pi-style: match every hunk against the original normalized snapshot.
-		spans := make([]editSpan, 0, len(hunks))
-		for i, h := range hunks {
-			oldPtr, ok := h.oldStr()
-			if !ok || *oldPtr == "" {
-				return "", "", fmt.Errorf("edit %d: missing old text", i+1)
-			}
-			newPtr, ok := h.newStr()
-			if !ok {
-				return "", "", fmt.Errorf("edit %d: missing content", i+1)
-			}
-			oldNorm := normalizeToLF(*oldPtr)
-			newNorm := normalizeToLF(*newPtr)
-			if h.StartLine < 0 {
-				return "", "", errors.New("invalid start_line")
-			}
-			if h.StartLine > 0 {
-				offset := 0
-				for line := 1; line < h.StartLine; line++ {
-					at := strings.IndexByte(base[offset:], '\n')
-					if at < 0 {
-						return "", "", editMiss(i, base, oldNorm)
-					}
-					offset += at + 1
-				}
-				line, _, _ := strings.Cut(base[offset:], "\n")
-				pos := strings.Index(base[offset:], oldNorm)
-				if pos < 0 || pos > len(line) || (pos < len(line) && strings.Contains(line[pos+1:], oldNorm)) {
-					return "", "", editMiss(i, base, oldNorm)
-				}
-				spans = append(spans, editSpan{offset + pos, offset + pos + len(oldNorm), newNorm})
-				continue
-			}
-			n := strings.Count(base, oldNorm)
-			var start, end int
-			if n == 1 {
-				start = strings.Index(base, oldNorm)
-				end = start + len(oldNorm)
-			} else if n > 1 {
-				return "", "", editAmbiguous(base, oldNorm, n)
-			} else {
-				var fCount int
-				start, end, fCount = findFuzzyUniqueSpan(base, oldNorm)
-				if fCount == 0 {
-					var iCount int
-					var adjNew string
-					start, end, adjNew, iCount = findUniformIndentUniqueSpan(base, oldNorm, newNorm)
-					if iCount == 1 {
-						newNorm = adjNew
-						fCount = 1
-					} else if iCount > 1 {
-						return "", "", fmt.Errorf("expected 1 match, found %d indentation-shifted matches (provide more context)", iCount)
-					}
-				}
-				if fCount == 0 {
-					return "", "", editMiss(i, base, oldNorm)
-				}
-				if fCount > 1 {
-					return "", "", fmt.Errorf("expected 1 match, found %d (provide more context or set replace_all)", fCount)
-				}
-			}
-			spans = append(spans, editSpan{start: start, end: end, newText: newNorm})
-		}
-		replacements = spans
-		sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
-		for i := 1; i < len(spans); i++ {
-			if spans[i].start < spans[i-1].end {
-				return "", "", errors.New("edits overlap; merge nearby edits into one")
-			}
-		}
-		firstLine = strings.Count(base[:spans[0].start], "\n") + 1
-		lastSpan := spans[len(spans)-1]
-		lastLine = strings.Count(base[:lastSpan.start], "\n") + 1 + strings.Count(lastSpan.newText, "\n")
-		appliedCount = len(spans)
-
-		var out strings.Builder
-		pos := 0
-		for _, sp := range spans {
-			out.WriteString(base[pos:sp.start])
-			out.WriteString(sp.newText)
-			pos = sp.end
-		}
-		out.WriteString(base[pos:])
-		updated = out.String()
+		spans = append(spans, editSpan{start: start, end: end, newText: newNorm})
 	}
 
-	if updated == base && !doFormat {
-		return "", "", errors.New("No changes made to " + path + ". The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.")
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	for i := 1; i < len(spans); i++ {
+		if spans[i].start < spans[i-1].end {
+			return "", "", errors.New("edits overlap; merge nearby edits into one")
+		}
+	}
+	firstLine := strings.Count(base[:spans[0].start], "\n") + 1
+	lastSpan := spans[len(spans)-1]
+	lastLine := strings.Count(base[:lastSpan.start], "\n") + 1 + strings.Count(lastSpan.newText, "\n")
+
+	var out strings.Builder
+	pos := 0
+	for _, sp := range spans {
+		out.WriteString(base[pos:sp.start])
+		out.WriteString(sp.newText)
+		pos = sp.end
+	}
+	out.WriteString(base[pos:])
+	updated := out.String()
+
+	if updated == base {
+		label := displayPath
+		if label == "" {
+			label = "file"
+		}
+		return "", "", errors.New("No changes made to " + label + ". The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.")
 	}
 	finalBody := updated
 	if body != base {
-		finalBody = applyReplacementsToOriginal(body, replacements)
+		finalBody = applyReplacementsToOriginal(body, spans)
 	}
 	finalText := bom + finalBody
 	if len(finalText) > maxWriteBytes {
 		return "", "", errors.New("content exceeds 1 MiB")
 	}
+	return finalText, fmt.Sprintf("(%d replacement(s), lines %d-%d)", len(spans), firstLine, lastLine), nil
+}
 
-	return finalText, fmt.Sprintf("(%d replacement(s), lines %d-%d)", appliedCount, firstLine, lastLine) + shortDiff(base, updated), nil
-}
-func shortDiff(a, b string) string {
-	old, newLines := strings.Split(a, "\n"), strings.Split(b, "\n")
-	i := 0
-	for i < min(len(old), len(newLines)) && old[i] == newLines[i] {
-		i++
-	}
-	for min(len(old), len(newLines)) > i && old[len(old)-1] == newLines[len(newLines)-1] {
-		old = old[:len(old)-1]
-		newLines = newLines[:len(newLines)-1]
-	}
-	var buf strings.Builder
-	for _, part := range []struct {
-		sign  string
-		lines []string
-	}{{"-", old[i:]}, {"+", newLines[i:]}} {
-		for _, line := range part.lines[:min(len(part.lines), 4)] {
-			fmt.Fprintf(&buf, "\n%s %s", part.sign, clipLine(line))
-		}
-		if len(part.lines) > 4 {
-			buf.WriteString("\n…")
-		}
-	}
-	return buf.String()
-}
 func editMiss(i int, base, old string) error {
 	const (
 		maxCandidates = 3
@@ -1377,7 +746,6 @@ func editMiss(i int, base, old string) error {
 			}
 		}
 	}
-	// Present candidates in document order so line numbers read top-to-bottom.
 	sort.Ints(picked)
 	var b strings.Builder
 	fmt.Fprintf(&b, "edit %d: old text not found; closest match blocks:", i+1)
@@ -1394,6 +762,7 @@ func editMiss(i int, base, old string) error {
 	}
 	return errors.New(b.String())
 }
+
 func editAmbiguous(base, old string, n int) error {
 	var lines []int
 	offset := 0
@@ -1406,5 +775,5 @@ func editAmbiguous(base, old string, n int) error {
 		lines = append(lines, strings.Count(base[:offset], "\n")+1)
 		offset += len(old)
 	}
-	return fmt.Errorf("expected 1 match, found %d at lines %v; provide more context, start_line or replace_all", n, lines)
+	return fmt.Errorf("expected 1 match, found %d at lines %v; provide more context", n, lines)
 }

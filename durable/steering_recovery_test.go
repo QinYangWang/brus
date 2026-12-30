@@ -5,14 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/QinYangWang/brus/ai"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/QinYangWang/brus/ai"
 )
 
 func closeOnceSignal(ch chan struct{}) {
@@ -37,10 +36,10 @@ func TestSteeringDetachedOnFailureTakeableByKey(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	defer closeOnceSignal(release)
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		close(entered)
 		<-release
-		return ai.Result{}, errors.New("fatal non-retryable failure")
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("fatal non-retryable failure")
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -79,17 +78,17 @@ func TestSteeringNextRunClaimsDetachedRows(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	defer closeOnceSignal(release)
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		last := req.Messages[len(req.Messages)-1].Content
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		last := ai.MessageText(req.Messages[len(req.Messages)-1])
 		if strings.Contains(last, "stranded user guidance") {
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "used guidance"}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("used guidance")}, StopReason: ai.StopStop}, nil
 		}
 		if last == "first" {
 			close(entered)
 			<-release
-			return ai.Result{}, errors.New("fatal non-retryable failure")
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("fatal non-retryable failure")
 		}
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -113,7 +112,7 @@ func TestSteeringNextRunClaimsDetachedRows(t *testing.T) {
 	s2 := wait(t, r, id, "completed")
 	sawSteer := false
 	for _, e := range s2.Entries {
-		if e.Message.Role == "user" && e.Message.Content == "stranded user guidance" {
+		if e.Message.GetRole() == "user" && ai.MessageText(e.Message) == "stranded user guidance" {
 			sawSteer = true
 		}
 	}
@@ -139,23 +138,23 @@ func TestSteeringDetachedResubmitIdleAndActive(t *testing.T) {
 	defer closeOnceSignal(release)
 	defer closeOnceSignal(releaseSecond)
 	var calls atomic.Int32
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		n := calls.Add(1)
 		switch n {
 		case 1:
 			close(entered)
 			<-release
-			return ai.Result{}, errors.New("fatal non-retryable failure")
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("fatal non-retryable failure")
 		case 2:
 			time.Sleep(150 * time.Millisecond)
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "idle resubmit done"}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("idle resubmit done")}, StopReason: ai.StopStop}, nil
 		default:
 			select {
 			case secondStarted <- struct{}{}:
 			default:
 			}
 			<-releaseSecond
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "active run saw messages"}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("active run saw messages")}, StopReason: ai.StopStop}, nil
 		}
 	})
 	r := start(t, c)
@@ -213,13 +212,13 @@ func TestSteeringDetachedResubmitIdleAndActive(t *testing.T) {
 func TestSteeringAbortDetachAndRecall(t *testing.T) {
 	c := config(t)
 	started := make(chan struct{})
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		select {
 		case started <- struct{}{}:
 		default:
 		}
 		<-ctx.Done()
-		return ai.Result{}, ctx.Err()
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -284,9 +283,7 @@ func TestQueuedInputBatchBudgetRecall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := r.Schedule(ctx, "s", Submission{Key: fmt.Sprintf("img-%d", i), Prompt: fmt.Sprintf("m%d", i), Images: []ai.Image{
-			{MediaType: "image/png", Base64: "AQ=="}, {MediaType: "image/png", Base64: "AQ=="},
-		}}); err != nil {
+		if _, err := r.Schedule(ctx, "s", Submission{Key: fmt.Sprintf("img-%d", i), Prompt: fmt.Sprintf("m%d", i), Images: []ai.ImageContent{ai.ImageContent{Type: "image", Data: "AQ==", MimeType: "image/png"}, ai.ImageContent{Type: "image", Data: "AQ==", MimeType: "image/png"}}}); err != nil {
 			t.Fatal(err)
 		}
 	}

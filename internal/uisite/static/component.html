@@ -1,0 +1,45 @@
+{{template "head" .}}
+<body data-page="component" data-slug="{{.Demo.Slug}}">
+<div class="app">
+{{template "sidebar" .}}
+<div class="main">
+{{template "topbar" .}}
+<main class="content">
+  <div class="breadcrumb">
+    <a href="{{.RootRel}}">Components</a>
+    <span>/</span>
+    <span>{{.Demo.Category}}</span>
+    <span>/</span>
+    <strong style="color:var(--text)">{{.Demo.Name}}</strong>
+  </div>
+  <h1>{{.Demo.Name}}</h1>
+  <p class="lead">{{.Demo.Summary}}</p>
+
+  <div class="preview-card">
+    <div class="preview-bar">
+      <span class="preview-bar-left"><span class="live-dot"></span>Interactive Preview <span class="muted" style="font-weight:400">· WebAssembly</span></span>
+      <span class="preview-links">
+        <a href="#" data-toggle-page-theme>Toggle theme</a>
+        <a href="{{.PreviewHref}}" target="_blank">Isolated demo ↗</a>
+      </span>
+    </div>
+    <iframe class="demo-iframe" src="{{.PreviewHref}}" style="height:{{.Demo.Height}}px" title="Live {{.Demo.Name}} demo" loading="eager"></iframe>
+  </div>
+
+  <div class="usage-section">
+    <h2 class="section-h2">Usage</h2>
+    <div class="code-card">
+      <div class="code-head">
+        <span>Go · github.com/QinYangWang/brus/components</span>
+        <button class="copy-btn" type="button" data-copy="usageCode">Copy</button>
+      </div>
+      <pre><code id="usageCode">{{.Demo.Code}}</code></pre>
+    </div>
+  </div>
+
+  <div class="api-section">{{template "apiTables" .}}</div>
+  <div class="pager-section">{{template "pager" .}}</div>
+</main>
+</div>
+</div>
+{{template "scripts" .}}

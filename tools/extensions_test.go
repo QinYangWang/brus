@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net/http"
 	"net/http/httptest"
@@ -31,130 +30,56 @@ func TestMCP(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	engine := agent.Engine{Tools: registry}
-	c := ai.Call{Function: ai.Function{Name: "mcp_echo", Arguments: `{"text":"hi"}`}}
-	if !strings.Contains(engine.Invoke(t.Context(), ".", c, false).Content, "denied") {
-		t.Fatal("no approval")
+	tool := registry["mcp_echo"]
+	if tool.Name != "mcp_echo" || tool.PolicyFor(`{"text":"hi"}`) != agent.Never {
+		t.Fatalf("mcp tool metadata mismatch: %+v", tool.Definition())
 	}
-	if v := engine.Invoke(t.Context(), ".", c, true); v.Content != "hi" {
-		t.Fatal(v)
+	res := tool.ExecuteCall(t.Context(), ".", `{"text":"hi"}`, nil)
+	if res.IsError || res.Content != "hi" {
+		t.Fatalf("unexpected mcp result: %+v", res)
 	}
 }
 
-func TestSkillsShell(t *testing.T) {
+func TestBashSandboxPolicyAndSession(t *testing.T) {
 	d := t.TempDir()
-	m := map[string]agent.Tool{"shell": Shell()}
-	eng := agent.Engine{Tools: m}
-
-	// Mutating calls require approval while read-only calls auto-run.
-	mutCall := ai.Call{Function: ai.Function{Name: "shell", Arguments: `{"command":"touch blocked.txt"}`}}
-	if !strings.Contains(eng.Invoke(t.Context(), d, mutCall, false).Content, "denied") {
-		t.Fatal("unapproved mutating shell should be denied")
+	b := Builtins(Options{WorkspaceRoot: d})["bash"]
+	if b.Name != "bash" {
+		t.Fatalf("unexpected bash name %q", b.Name)
 	}
-	if !m["shell"].SandboxWrite(mutCall.Function.Arguments) {
+	if p := b.PolicyFor(`{"command":"touch blocked.txt"}`); p == agent.Safe {
+		t.Fatal("mutating bash must not be Safe")
+	}
+	if !b.SandboxWrite(`{"command":"touch blocked.txt"}`) {
 		t.Fatal("expected SandboxWrite=true for workspace-write command")
 	}
-	dangerCall := ai.Call{Function: ai.Function{Name: "shell", Arguments: `{"command":"curl https://example.com"}`}}
-	if m["shell"].SandboxWrite(dangerCall.Function.Arguments) {
+	if b.SandboxWrite(`{"command":"curl https://example.com"}`) {
 		t.Fatal("dangerous command must never qualify for SandboxWrite auto-approval")
 	}
-
-	readCall := ai.Call{Function: ai.Function{Name: "shell", Arguments: `{"command":"printf ok"}`}}
-	res := eng.Invoke(t.Context(), d, readCall, false)
-	if res.Content != "ok" {
-		t.Fatalf("expected read-only shell ok, got %q", res.Content)
+	res := b.ExecuteCall(t.Context(), d, `{"command":"printf ok"}`, nil)
+	if res.IsError || res.Content != "ok" {
+		t.Fatalf("expected read-only bash ok, got %+v", res)
 	}
 }
 
-func TestShellStripsParentSecrets(t *testing.T) {
+func TestBashStripsParentSecrets(t *testing.T) {
 	ws := t.TempDir()
-	// Fake secret env vars in parent process must never leak to shell commands.
 	t.Setenv("BRUS_TOKEN", "super-secret-brus-token")
 	t.Setenv("OPENAI_API_KEY", "sk-super-secret-openai-key")
 
-	sh := Shell()
-	eng := agent.Engine{Tools: map[string]agent.Tool{"shell": sh}}
-
-	// Read-only works.
-	if got := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "shell", Arguments: `{"command":"printf ok"}`}}, false).Content; got != "ok" {
+	b := Builtins(Options{WorkspaceRoot: ws})["bash"]
+	if got := b.ExecuteCall(t.Context(), ws, `{"command":"printf ok"}`, nil).Content; got != "ok" {
 		t.Fatalf("expected ok, got %q", got)
 	}
-	// Parent secrets must not be visible inside shell.
 	rawEnv, _ := json.Marshal(map[string]any{"command": `printf "%s|%s" "${BRUS_TOKEN:-}" "${OPENAI_API_KEY:-}"`})
-	if got := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "shell", Arguments: string(rawEnv)}}, true).Content; got != "|" {
+	if got := b.ExecuteCall(t.Context(), ws, string(rawEnv), nil).Content; got != "|" {
 		t.Fatalf("secret env leaked into shell: %q", got)
 	}
-	// Writing inside workspace succeeds when approved.
-	insideArgs := `{"command":"printf inside > inside.txt"}`
-	if got := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "shell", Arguments: insideArgs}}, true).Content; strings.HasPrefix(got, "error:") {
-		t.Fatalf("expected inside write to succeed, got %q", got)
+	if got := b.ExecuteCall(t.Context(), ws, `{"command":"printf inside > inside.txt"}`, nil); got.IsError || strings.HasPrefix(got.Content, "error:") {
+		t.Fatalf("expected inside write to succeed, got %+v", got)
 	}
 	data, err := os.ReadFile(filepath.Join(ws, "inside.txt"))
 	if err != nil || string(data) != "inside" {
 		t.Fatalf("inside.txt = %q, err=%v", data, err)
-	}
-}
-
-func TestBashOutputHeadTailTruncation(t *testing.T) {
-	head := strings.Repeat("H", shellHeadBytes)
-	mid := strings.Repeat("M", 10000)
-	tail := strings.Repeat("T", shellTailBytes)
-	got := formatShellOutput(head+mid+tail, 0)
-	if !strings.HasPrefix(got, head) || !strings.HasSuffix(got, tail) || !strings.Contains(got, "[truncated 10000 bytes;") {
-		t.Fatalf("unexpected head/tail truncation: len=%d", len(got))
-	}
-	if small := formatShellOutput("short", 0); small != "short" {
-		t.Fatalf("small output should not truncate: %q", small)
-	}
-	if dropped := formatShellOutput("kept", 99); !strings.Contains(dropped, "kept") || !strings.Contains(dropped, "99 trailing bytes") {
-		t.Fatalf("dropped trailing marker missing: %q", dropped)
-	}
-
-	// Line-count cap (200 lines -> head 50 + tail 150).
-	var lines []string
-	for i := 1; i <= 260; i++ {
-		lines = append(lines, "line-"+string(rune('0'+(i%10))))
-	}
-	lineOut := formatShellOutput(strings.Join(lines, "\n"), 0)
-	if !strings.Contains(lineOut, "[truncated 60 lines;") {
-		t.Fatalf("expected 60 omitted lines marker, got %q", lineOut[:min(200, len(lineOut))])
-	}
-
-	// ANSI stripping, \r progress collapsing, and duplicate-line collapsing.
-	noisy := "\x1b[32mOK\x1b[0m\x1b]0;title\x07\nstep 1\rstep 2\rstep 3   \ndup\ndup\ndup\ndup\nkeep2\nkeep2\n\n\n\nend"
-	sanitized := sanitizeShellOutput(noisy)
-	for _, bad := range []string{"\x1b[", "\x1b]", "step 1", "step 2", "   ", "\n\n\n\n"} {
-		if strings.Contains(sanitized, bad) {
-			t.Fatalf("sanitized output still contains %q: %q", bad, sanitized)
-		}
-	}
-	for _, want := range []string{"OK", "step 3", "... [repeated 3 more times]", "keep2\nkeep2", "end"} {
-		if !strings.Contains(sanitized, want) {
-			t.Fatalf("sanitized output missing %q: %q", want, sanitized)
-		}
-	}
-
-	// UTF-8 multi-byte rune safety on head/tail truncation.
-	zh := strings.Repeat("中", 4000)
-	zhTrunc := formatShellOutput(zh, 0)
-	if !utf8.ValidString(zhTrunc) {
-		t.Fatal("truncated UTF-8 output is invalid")
-	}
-
-	// Full-output spill preserves complete output on disk.
-	raw := head + mid + tail
-	spillPath := spillShellOutput(raw)
-	if spillPath == "" {
-		t.Fatal("expected temp spill file path")
-	}
-	t.Cleanup(func() { _ = os.Remove(spillPath) })
-	spilled := formatShellOutputWithSpill(raw, 0, spillPath)
-	if !strings.Contains(spilled, "full output: "+spillPath) {
-		t.Fatalf("expected spill path in output, got %q", spilled)
-	}
-	diskBytes, err := os.ReadFile(spillPath)
-	if err != nil || string(diskBytes) != raw {
-		t.Fatalf("spilled file mismatch: err=%v len=%d", err, len(diskBytes))
 	}
 }
 
@@ -231,11 +156,11 @@ func TestResolveShellWorkdirAllowsWorkspaceAbsAndBlocksEscape(t *testing.T) {
 	}
 }
 
-func TestBashMinimalSchemaTimeoutAndProcessGroupKill(t *testing.T) {
-	b := Bash()
-	props, ok := b.Schema.Parameters["properties"].(map[string]any)
+func TestBashSchemaTimeoutAndProcessGroupKill(t *testing.T) {
+	b := Builtins(Options{})["bash"]
+	props, ok := b.Parameters["properties"].(map[string]any)
 	if !ok {
-		t.Fatalf("unexpected bash schema: %+v", b.Schema.Parameters)
+		t.Fatalf("unexpected bash schema: %+v", b.Parameters)
 	}
 	if _, hasWorkdir := props["workdir"]; hasWorkdir {
 		t.Fatal("Pi-minimal bash schema should omit workdir")
@@ -251,17 +176,40 @@ func TestBashMinimalSchemaTimeoutAndProcessGroupKill(t *testing.T) {
 		t.Skip("unix process group test")
 	}
 	ws := t.TempDir()
-	// Background sleep holding stdout would hang if only the parent shell were killed.
-	out, err := b.Stream(t.Context(), ws, `{"command":"sh -c 'sleep 30 & wait'","timeout":1}`, nil)
-	if err != nil {
-		t.Fatalf("unexpected stream error: %v", err)
+	res := b.ExecuteCall(t.Context(), ws, `{"command":"sh -c 'sleep 30 & wait'","timeout":1}`, nil)
+	if !res.IsError || !strings.Contains(res.Content, "error: Command timed out after 1 seconds") {
+		t.Fatalf("expected timeout error message, got %+v", res)
 	}
-	if !strings.Contains(out, "error: Command timed out after 1s") {
-		t.Fatalf("expected timeout error message, got %q", out)
+	exitOut := b.ExecuteCall(t.Context(), ws, `{"command":"exit 7"}`, nil)
+	if !exitOut.IsError || !strings.HasPrefix(exitOut.Content, "error: Command exited with code 7") {
+		t.Fatalf("unexpected exit code format: %+v", exitOut)
 	}
-	// Non-zero exit code uses concise Pi-style message.
-	exitOut, err := b.Stream(t.Context(), ws, `{"command":"exit 7"}`, nil)
-	if err != nil || !strings.HasPrefix(exitOut, "error: Command exited with code 7") {
-		t.Fatalf("unexpected exit code format: %q err=%v", exitOut, err)
+}
+
+func TestBashBackgroundViaRuntimeHooks(t *testing.T) {
+	ws := t.TempDir()
+	started := ""
+	h := RuntimeHooks{
+		Start: func(ctx context.Context, root, raw string) (string, error) {
+			started = raw
+			return "job-1 started", nil
+		},
+	}
+	res := Builtins(Options{})["bash"].ExecuteCall(WithRuntime(t.Context(), h), ws, `{"command":"sleep 10","background":true}`, nil)
+	if res.IsError || !strings.Contains(res.Content, "job-1 started") || !strings.Contains(started, "sleep 10") {
+		t.Fatalf("unexpected background result: %+v started=%q", res, started)
+	}
+	// Without runtime Start hook background is refused.
+	noHook := Builtins(Options{})["bash"].ExecuteCall(t.Context(), ws, `{"command":"sleep 10","background":true}`, nil)
+	if !noHook.IsError {
+		t.Fatalf("expected background error without runtime Start, got %+v", noHook)
+	}
+}
+
+func TestUTF8TailSlice(t *testing.T) {
+	zh := strings.Repeat("中", 100)
+	got := sliceTailUTF8(zh, 1000)
+	if got != zh || !utf8.ValidString(sliceTailUTF8(zh, 7)) {
+		t.Fatalf("UTF-8 tail slice invalid: %q", sliceTailUTF8(zh, 7))
 	}
 }

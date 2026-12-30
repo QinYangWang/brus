@@ -3,7 +3,6 @@ package durable
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,7 +43,7 @@ func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
 		if renamed > 0 {
 			return nil
 		}
-		rows, e := t.Query("SELECT body FROM entry WHERE session=? ORDER BY id ASC LIMIT 20", sessionID)
+		rows, e := t.Query("SELECT coalesce(l.body,e.body) FROM entry e LEFT JOIN large_output l ON l.entry=e.id WHERE e.session=? ORDER BY e.id ASC LIMIT 20", sessionID)
 		if e != nil {
 			return e
 		}
@@ -54,18 +53,18 @@ func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
 			if e = rows.Scan(&raw); e != nil {
 				return e
 			}
-			var msg ai.Message
-			if json.Unmarshal([]byte(raw), &msg) != nil {
+			msg, err := unmarshalChatMessage([]byte(raw))
+			if err != nil {
 				continue
 			}
-			switch msg.Role {
+			switch messageRole(msg) {
 			case "user":
-				if userText == "" && strings.TrimSpace(msg.Content) != "" {
-					userText = clipTitleExcerpt(msg.Content, 400)
+				if userText == "" && strings.TrimSpace(ai.MessageText(msg)) != "" {
+					userText = clipTitleExcerpt(ai.MessageText(msg), 400)
 				}
 			case "assistant":
-				if strings.TrimSpace(msg.Content) != "" {
-					assistantText = clipTitleExcerpt(msg.Content, 300)
+				if strings.TrimSpace(ai.MessageText(msg)) != "" {
+					assistantText = clipTitleExcerpt(ai.MessageText(msg), 300)
 				}
 			}
 		}
@@ -83,10 +82,8 @@ func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
 	if model == "" {
 		model = defaultModel
 	}
-	r.modelMu.RLock()
-	provider := r.cfg.Engine.Providers[model]
-	r.modelMu.RUnlock()
-	if provider == nil {
+	ep, ok := r.modelEndpoint(model)
+	if !ok {
 		return
 	}
 
@@ -102,17 +99,15 @@ func (r *Runtime) maybeAutoTitle(sessionID, defaultModel string) {
 			prompt.WriteString("\n\nAssistant:\n")
 			prompt.WriteString(assistantText)
 		}
-		res, err := provider.Stream(ctx, ai.Request{
-			Model: model,
-			Messages: []ai.Message{
-				{Role: "system", Content: autoTitleSystemPrompt},
-				{Role: "user", Content: prompt.String()},
-			},
-		}, func(string) error { return nil })
+		tc := ai.NormalizeContext(ai.Context{
+			SystemPrompt: autoTitleSystemPrompt,
+			Messages:     []ai.ChatMessage{userTextMessage(prompt.String())},
+		})
+		msg, err := modelEndpointMessage(ctx, ep, tc)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
-		title := cleanGeneratedTitle(res.Message.Content)
+		title := cleanGeneratedTitle(msg.Text())
 		if title == "" {
 			return
 		}

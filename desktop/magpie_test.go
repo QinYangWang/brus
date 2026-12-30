@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/internal/config"
 	"github.com/egoist/mygo/ui"
 )
@@ -25,7 +26,7 @@ func TestMagpieConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	roots, _ := json.Marshal(map[string]string{"demo": dir})
-	for _, key := range []string{"BRUS_ENDPOINT", "BRUS_SKILLS", "BRUS_MCP", "BRUS_SHELL", "BRUS_URL"} {
+	for _, key := range []string{"BRUS_ENDPOINT", "BRUS_SKILLS", "BRUS_MCP", "BRUS_URL"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("BRUS_DB", filepath.Join(t.TempDir(), "test.db"))
@@ -78,10 +79,13 @@ func TestMagpieConversation(t *testing.T) {
 	var read, reply bool
 	for _, e := range a.snap.Entries {
 		m := e.Message
-		if m.Role == "tool" && strings.Contains(m.Content, "ORCHID_720_BRUS") {
+		if m == nil {
+			continue
+		}
+		if m.GetRole() == "toolResult" && strings.Contains(ai.MessageText(m), "ORCHID_720_BRUS") {
 			read = true
 		}
-		if m.Role == "assistant" && strings.Contains(m.Content, "ORCHID_720_BRUS") {
+		if m.GetRole() == "assistant" && strings.Contains(ai.MessageText(m), "ORCHID_720_BRUS") {
 			reply = true
 		}
 	}

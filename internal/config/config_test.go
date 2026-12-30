@@ -169,7 +169,6 @@ func TestLocalMinimalPiCoreToolset(t *testing.T) {
 	t.Setenv("BRUS_ENDPOINT", "")
 	t.Setenv("BRUS_MCP", "")
 	t.Setenv("BRUS_SKILLS", "")
-	t.Setenv("BRUS_SHELL", "")
 	t.Setenv("BRUS_DELEGATE", "0")
 	t.Setenv("BRUS_ASK_USER", "0")
 	t.Setenv("BRUS_COMPUTER_USE", "0")
@@ -180,13 +179,12 @@ func TestLocalMinimalPiCoreToolset(t *testing.T) {
 	}
 	defer r.Close()
 
-	// Ensure default tools.Core returns Brus's 5 minimal core tools (read, write, edit, bash, web_fetch).
-	core := tools.Core(tools.CoreOptions{})
-	if len(core) != 5 {
-		t.Fatalf("expected 5 core tools, got %d", len(core))
+	builtins := tools.Builtins(tools.Options{})
+	if len(builtins) != 8 {
+		t.Fatalf("expected 8 built-in tools, got %d", len(builtins))
 	}
-	for _, want := range []string{"read", "write", "edit", "bash", "web_fetch"} {
-		if _, ok := core[want]; !ok {
+	for _, want := range []string{"read", "write", "edit", "grep", "find", "ls", "bash", "web_fetch"} {
+		if _, ok := builtins[want]; !ok {
 			t.Fatalf("missing core tool %q", want)
 		}
 	}

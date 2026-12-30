@@ -10,56 +10,9 @@ import (
 	"testing"
 )
 
-func TestGrepMergesOverlappingContext(t *testing.T) {
-	dir := t.TempDir()
-	content := "alpha\nhit one\nhit two\nbeta\ngamma\ndelta\nhit three\nomega\n"
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	g := Files()["grep"]
-
-	out, err := g.Execute(t.Context(), dir, `{"path":"a.txt","query":"hit","context":1}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"1- alpha", "2: hit one", "3: hit two", "4- beta", "6- delta", "7: hit three", "8- omega", "--"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("expected %q in output:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "gamma") {
-		t.Fatalf("expected gap line gamma omitted:\n%s", out)
-	}
-	for _, once := range []string{"hit one", "hit two", "beta"} {
-		if strings.Count(out, once) != 1 {
-			t.Fatalf("expected %q once in output:\n%s", once, out)
-		}
-	}
-
-	dirOut, err := g.Execute(t.Context(), dir, `{"query":"hit","context":1,"path":"."}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(dirOut, "a.txt:2: hit one") || !strings.Contains(dirOut, "a.txt:4- beta") {
-		t.Fatalf("unexpected directory grep output:\n%s", dirOut)
-	}
-
-	paged := "hit\nctx\nhit\nctx2\nhit\n"
-	if err := os.WriteFile(filepath.Join(dir, "p.txt"), []byte(paged), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pageOut, err := g.Execute(t.Context(), dir, `{"path":"p.txt","query":"hit","context":1,"offset":1,"limit":1}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(pageOut, "3: hit") || strings.Contains(pageOut, "1- hit") || strings.Contains(pageOut, "5: hit") {
-		t.Fatalf("page leaked out-of-limit matches:\n%s", pageOut)
-	}
-}
-
 func TestEditMissRichCandidateBlocks(t *testing.T) {
 	src := "package demo\n\nfunc processOrder(id string, total int) (int, error) {\n\tif total < 0 {\n\t\treturn 0, ErrInvalid\n\t}\n\treturn total * 2, nil\n}\n\nfunc main() {}\n"
-	_, err := PreviewEdit(src, `{"old":"func processOrder(id string, total int) (int, error) {\n\tif total < 0 {\n\t\treturn 0, ErrInvalidOrder\n\t}\n\treturn total * 3, nil\n}","content":"x"}`)
+	_, err := PreviewEdit(src, `{"path":"x.go","edits":[{"oldText":"func processOrder(id string, total int) (int, error) {\n\tif total < 0 {\n\t\treturn 0, ErrInvalidOrder\n\t}\n\treturn total * 3, nil\n}","newText":"x"}]}`)
 	if err == nil {
 		t.Fatal("expected miss")
 	}
@@ -69,61 +22,25 @@ func TestEditMissRichCandidateBlocks(t *testing.T) {
 			t.Fatalf("expected %q in %q", want, msg)
 		}
 	}
-	// Context block with line numbers and multiple surrounding lines, not just one clipped line.
 	if !strings.Contains(msg, "\n") || len(msg) > 2200 {
 		t.Fatalf("candidate block missing context or too verbose (%d bytes): %q", len(msg), msg)
 	}
 }
 
-func TestEditFormatGoPreviewParity(t *testing.T) {
+func TestEditNoFormatBranchAndSchemaClean(t *testing.T) {
 	dir := t.TempDir()
-	orig := "package demo\n\nfunc add( a,b int )int{return a+b}\n"
+	orig := "package demo\nfunc f( x int )int{return x}\n"
 	if err := os.WriteFile(filepath.Join(dir, "m.go"), []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	raw := `{"path":"m.go","old":"return a+b","content":"return a+b","format":true}`
-	planned, err := PreviewEdit(orig, raw)
-	if err != nil {
-		t.Fatalf("PreviewEdit failed: %v", err)
-	}
-	out, err := Files()["edit"].Execute(t.Context(), dir, raw)
-	if err != nil {
-		t.Fatalf("edit failed: %v (%s)", err, out)
+	raw := `{"path":"m.go","format":true,"edits":[{"oldText":"return x","newText":"return x+1"}]}`
+	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), dir, raw, nil)
+	if res.IsError {
+		t.Fatalf("edit failed: %+v", res)
 	}
 	disk, _ := os.ReadFile(filepath.Join(dir, "m.go"))
-	if string(disk) != planned {
-		t.Fatalf("disk != preview:\ndisk=%q\npreview=%q", string(disk), planned)
-	}
-	if !strings.Contains(string(disk), "func add(a, b int) int { return a + b }") {
-		t.Fatalf("expected gofmt output, got %q", string(disk))
-	}
-	if strings.Contains(out, "gofmt: formatting differs") {
-		t.Fatalf("formatted edit should not warn about gofmt: %s", out)
-	}
-
-	// Without format:true, keep content as edited and give actionable hint.
-	orig2 := "package demo\nfunc f( x int )int{return x}\n"
-	planned2, err := PreviewEdit(orig2, `{"path":"m2.go","old":"return x","content":"return x+1"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if planned2 != "package demo\nfunc f( x int )int{return x+1}\n" {
-		t.Fatalf("unexpected default edit formatting: %q", planned2)
-	}
-	_ = orig
-	if err := os.WriteFile(filepath.Join(dir, "m2.go"), []byte(orig2), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out2, err := Files()["edit"].Execute(t.Context(), dir, `{"path":"m2.go","old":"return x","content":"return x+1"}`)
-	if err != nil || !strings.Contains(out2, "gofmt: formatting differs") || !strings.Contains(out2, "format:true") {
-		t.Fatalf("expected advisory with format:true hint, got %q (%v)", out2, err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("hello world\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Files()["edit"].Execute(t.Context(), dir, `{"path":"note.txt","old":"hello","content":"hi","format":true}`); err == nil {
-		t.Fatal("expected error for format:true on non-Go file")
+	if string(disk) != "package demo\nfunc f( x int )int{return x+1}\n" {
+		t.Fatalf("format parameter must be ignored without formatting: %q", string(disk))
 	}
 }
 
@@ -183,9 +100,9 @@ func TestEditUniformIndentationShiftAndPreviewParity(t *testing.T) {
 	if err := os.WriteFile(p, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	edit := Builtins(Options{})["edit"]
 
-	// Extra tab level in both old and content (exact failure pattern from multi-file UI edits).
-	extraTabRaw := `{"path":"view.go","old":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 62)\n\t\t}","content":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 85)\n\t\t}"}`
+	extraTabRaw := `{"path":"view.go","edits":[{"oldText":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 62)\n\t\t}","newText":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 85)\n\t\t}"}]}`
 	planned, err := PreviewEdit(orig, extraTabRaw)
 	if err != nil {
 		t.Fatalf("PreviewEdit should align unique uniform extra-tab hunk: %v", err)
@@ -194,16 +111,15 @@ func TestEditUniformIndentationShiftAndPreviewParity(t *testing.T) {
 	if planned != want {
 		t.Fatalf("unexpected re-indented preview:\ngot:  %q\nwant: %q", planned, want)
 	}
-	if _, err := Files()["edit"].Execute(t.Context(), dir, extraTabRaw); err != nil {
-		t.Fatalf("edit Execute failed: %v", err)
+	if res, err := edit.Execute(t.Context(), dir, extraTabRaw, nil); err != nil || res.IsError {
+		t.Fatalf("edit Execute failed: %v %+v", err, res)
 	}
 	disk, _ := os.ReadFile(p)
 	if string(disk) != want {
 		t.Fatalf("disk != preview:\ngot:  %q\nwant: %q", string(disk), want)
 	}
 
-	// Missing tab level in old and content -> automatically indents to match file.
-	missingTabRaw := `{"path":"view.go","old":"if ready {\n\trow := buildRow()\n\tapplyPadding(row, 85)\n}","content":"if ready {\n\trow := buildRow()\n\tapplyPadding(row, 64)\n}"}`
+	missingTabRaw := `{"path":"view.go","edits":[{"oldText":"if ready {\n\trow := buildRow()\n\tapplyPadding(row, 85)\n}","newText":"if ready {\n\trow := buildRow()\n\tapplyPadding(row, 64)\n}"}]}`
 	planned2, err := PreviewEdit(string(disk), missingTabRaw)
 	if err != nil {
 		t.Fatalf("PreviewEdit should align unique under-indented hunk: %v", err)
@@ -212,7 +128,6 @@ func TestEditUniformIndentationShiftAndPreviewParity(t *testing.T) {
 		t.Fatalf("under-indented hunk not aligned properly:\n%s", planned2)
 	}
 
-	// Ambiguous duplicate shifted blocks must be rejected safely.
 	dupSrc := orig + "\nfunc renderCopy() {\n\tif ready {\n\t\trow := buildRow()\n\t\tapplyPadding(row, 62)\n\t}\n}\n"
 	if _, err := PreviewEdit(dupSrc, extraTabRaw); err == nil {
 		t.Fatal("expected ambiguous shifted hunk to fail")
@@ -225,36 +140,28 @@ func TestGoPackageDiagnosticsCatchesExternalTestAndArityMismatch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "store.go"), []byte(libSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w := Files()["write"]
-
-	// 1. External package `store_test` referencing bare `Open` and `Config`.
-	extTest := "package store_test\n\nimport \"testing\"\n\nfunc TestExt(t *testing.T) {\n\t_ = Open(Config{Path: \":memory:\"})\n}\n"
-	resExt, err := w.Execute(t.Context(), dir, fmt.Sprintf(`{"path":"ext_test.go","content":%q}`, extTest))
-	if err != nil {
-		t.Fatal(err)
+	w := Builtins(Options{})["write"]
+	execWrite := func(path, content string) string {
+		res := w.ExecuteCall(t.Context(), dir, fmt.Sprintf(`{"path":%q,"content":%q}`, path, content), nil)
+		if res.IsError {
+			t.Fatalf("write failed: %+v", res)
+		}
+		return res.Content
 	}
+
+	resExt := execWrite("ext_test.go", "package store_test\n\nimport \"testing\"\n\nfunc TestExt(t *testing.T) {\n\t_ = Open(Config{Path: \":memory:\"})\n}\n")
 	if !strings.Contains(resExt, "diagnostics: package store_test references unqualified") || !strings.Contains(resExt, "Open") {
 		t.Fatalf("expected external package unqualified symbol diagnostic, got %q", resExt)
 	}
 	_ = os.Remove(filepath.Join(dir, "ext_test.go"))
 
-	// 2. Same-package `store` calling `Open(ctx, cfg)` with wrong arity (2 args instead of 1).
-	arityTest := "package store\n\nimport (\n\t\"context\"\n\t\"testing\"\n)\n\nfunc TestArity(t *testing.T) {\n\t_ = Open(context.Background(), Config{Path: \":memory:\"})\n}\n"
-	resArity, err := w.Execute(t.Context(), dir, fmt.Sprintf(`{"path":"arity_test.go","content":%q}`, arityTest))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resArity := execWrite("arity_test.go", "package store\n\nimport (\n\t\"context\"\n\t\"testing\"\n)\n\nfunc TestArity(t *testing.T) {\n\t_ = Open(context.Background(), Config{Path: \":memory:\"})\n}\n")
 	if !strings.Contains(resArity, "diagnostics: call Open(...) has 2 arg(s), want 1") {
 		t.Fatalf("expected arity mismatch diagnostic, got %q", resArity)
 	}
 	_ = os.Remove(filepath.Join(dir, "arity_test.go"))
 
-	// 3. Valid same-package test produces no spurious package diagnostics.
-	goodTest := "package store\n\nimport \"testing\"\n\nfunc TestGood(t *testing.T) {\n\tif err := Open(Config{Path: \":memory:\"}); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"
-	resGood, err := w.Execute(t.Context(), dir, fmt.Sprintf(`{"path":"good_test.go","content":%q}`, goodTest))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resGood := execWrite("good_test.go", "package store\n\nimport \"testing\"\n\nfunc TestGood(t *testing.T) {\n\tif err := Open(Config{Path: \":memory:\"}); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n")
 	if strings.Contains(resGood, "diagnostics:") {
 		t.Fatalf("unexpected diagnostic on valid test file: %q", resGood)
 	}

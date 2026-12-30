@@ -1,16 +1,23 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
@@ -19,7 +26,6 @@ import (
 	"github.com/QinYangWang/brus/components/nav"
 	"github.com/QinYangWang/brus/components/overlay"
 	"github.com/QinYangWang/brus/components/theme"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -33,8 +39,6 @@ type sourceItem struct {
 	url        bool
 }
 
-// promptSources extracts the attachments and web links recorded in user
-// messages of the current snapshot. Nothing synthetic is added.
 func promptSources(entries []durable.Entry) []sourceItem {
 	var out []sourceItem
 	seen := map[string]bool{}
@@ -48,10 +52,11 @@ func promptSources(entries []durable.Entry) []sourceItem {
 	const start, end = "--- Attachment \"", "\" ---\n"
 	const tail = "\n--- End of attachment ---"
 	for _, entry := range entries {
-		if entry.Kind == "compaction" || entry.Message.Role != "user" {
+		if entry.Kind == "compaction" || entry.Message == nil || entry.Message.GetRole() != "user" {
 			continue
 		}
-		rest := entry.Message.Content
+		content := ai.MessageText(entry.Message)
+		rest := content
 		for {
 			i := strings.Index(rest, start)
 			if i < 0 {
@@ -71,7 +76,7 @@ func promptSources(entries []durable.Entry) []sourceItem {
 			add(sourceItem{name: name, body: rest[:k]})
 			rest = rest[k+len(tail):]
 		}
-		for _, field := range strings.Fields(entry.Message.Content) {
+		for _, field := range strings.Fields(content) {
 			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") {
 				u := strings.TrimRight(field, ".,;，。；)")
 				add(sourceItem{name: u, body: u, url: true})
@@ -82,7 +87,6 @@ func promptSources(entries []durable.Entry) []sourceItem {
 	return out
 }
 
-// changeLineStats computes simple +/- line counts between original and proposed text.
 func changeLineStats(ch *durable.Change) (int, int) {
 	if ch == nil {
 		return 0, 0
@@ -122,7 +126,7 @@ func formatCompactTokens(n int) string {
 }
 
 func (a *app) sideShowingChange() bool {
-	return a.snap.Change != nil && !a.sideShowFileList && a.sideSelectedFile == ""
+	return a.snap.Change != nil && a.sideDiffPath == ""
 }
 
 func (a *app) setSideTab(tab string) {
@@ -151,9 +155,12 @@ func (a *app) closeSideTabAt(index int) {
 	if closing != a.sideTab {
 		return
 	}
-	a.sideView = nil
-	a.sideURL = ""
-	a.sideSelectedFile = ""
+	if closingKey == "files" {
+		a.sideFileReqSeq++
+		a.sideView = nil
+		a.sideURL = ""
+		a.sideSelectedFile = ""
+	}
 	if len(a.sideTabs) == 0 {
 		a.sideOpen = false
 		a.sideTab = ""
@@ -163,7 +170,6 @@ func (a *app) closeSideTabAt(index int) {
 	a.sideTab = a.sideTabs[next]
 }
 
-// newSideTab appends a fresh "new" tab (numbered 2, 3, ... when duplicates exist).
 func (a *app) newSideTab() {
 	name := "new"
 	for n := 2; ; n++ {
@@ -185,39 +191,16 @@ func (a *app) newSideTab() {
 func (a *app) openSideTab(tab string) {
 	a.sideOpen = true
 	a.summaryOpen = false
-	key := canonicalSideTab(tab)
-	if key == "files" {
-		a.sideShowFileList = false
-		a.sideSelectedFile = ""
-		a.sideDiffPath = ""
-		a.sideFileDiff = nil
-		a.sideView = nil
-		a.sideURL = ""
-		a.setSideTab("files")
-		return
-	}
 	a.setSideTab(tab)
-	if key != "terminal" && !strings.HasPrefix(key, "terminal:") {
-		a.sideView = nil
-		a.sideURL = ""
-	}
 }
 
 func (a *app) openSideFilesList() {
-	a.sideOpen = true
-	a.summaryOpen = false
-	a.sideShowFileList = true
-	a.sideSelectedFile = ""
-	a.sideView = nil
-	a.sideURL = ""
-	a.setSideTab("files")
+	a.openSideTab("files")
 }
 
 func (a *app) openSideSource(src sourceItem) {
-	a.sideOpen = true
-	a.summaryOpen = false
-	a.setSideTab("files")
-	a.sideShowFileList = false
+	a.sideFileReqSeq++
+	a.openSideTab("files")
 	if src.url {
 		a.sideSelectedFile = src.name
 		a.sideView = nil
@@ -248,9 +231,9 @@ func (a *app) toggleSide() {
 	}
 }
 
-func (a *app) ensureTerminal(key string) *dcomp.TerminalSession {
+func (a *app) ensureTerminal(key string) *components.TerminalSession {
 	if a.sideTerms == nil {
-		a.sideTerms = map[string]*dcomp.TerminalSession{}
+		a.sideTerms = map[string]*components.TerminalSession{}
 	}
 	if sess := a.sideTerms[key]; sess != nil {
 		return sess
@@ -258,8 +241,8 @@ func (a *app) ensureTerminal(key string) *dcomp.TerminalSession {
 	dir := a.terminalDir()
 	factory := a.newTerminal
 	if factory == nil {
-		factory = func(d string) (*dcomp.TerminalSession, error) {
-			return dcomp.NewTerminalSession(d, func(int) {
+		factory = func(d string) (*components.TerminalSession, error) {
+			return components.NewTerminalSession(d, func(int) {
 				if a.dispatch != nil {
 					a.dispatch(a.bump)
 				}
@@ -268,7 +251,7 @@ func (a *app) ensureTerminal(key string) *dcomp.TerminalSession {
 	}
 	sess, err := factory(dir)
 	if err != nil {
-		sess = dcomp.NewMockTerminalSession(a.tr("tabTerminal"), dir, a.tr("terminalUnavailable")+" "+err.Error(), nil)
+		sess = components.NewMockTerminalSession(a.tr("tabTerminal"), dir, a.tr("terminalUnavailable")+" "+err.Error(), nil)
 	}
 	a.sideTerms[key] = sess
 	return sess
@@ -317,10 +300,9 @@ func (a *app) sideTabIcon(tab string) *ui.SVG {
 	case isTerminalTab(id):
 		return lucide.Terminal
 	case id == "files":
-		if a.snap.Change != nil {
-			return lucide.FileDiff
-		}
 		return lucide.FileText
+	case id == "review":
+		return lucide.FileDiff
 	case strings.HasPrefix(id, "file:"), id == "output":
 		return lucide.FileText
 	default:
@@ -347,33 +329,6 @@ func (a *app) sideTabDisplayLabel(tab string) string {
 		}
 	}
 	return a.sideTabLabel(tab)
-}
-
-func (a *app) summarySubagents(sessionID string) []durable.Session {
-	seen := map[string]bool{}
-	var out []durable.Session
-	add := func(id string) {
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		sess := a.sessionByID(id)
-		if sess.ID == "" {
-			sess = durable.Session{ID: id, Title: id, Status: "completed"}
-		}
-		out = append(out, sess)
-	}
-	for _, task := range a.snap.Tasks {
-		if task.Child != "" {
-			add(task.Child)
-		}
-	}
-	for _, sess := range a.sessions {
-		if sess.Parent == sessionID && sessionID != "" {
-			add(sess.ID)
-		}
-	}
-	return out
 }
 
 func (a *app) summaryFileCount() int {
@@ -411,7 +366,8 @@ func (a *app) summaryPanel() {
 				})
 			})
 		})
-		layout.ScrollArea().Style(style.Padding(10, 12, 18)).Children(func() {
+		layout.ScrollArea().Style(style.Padding(10, 12, 18), style.Gap(10)).Children(func() {
+			a.summaryGit()
 			ui.Dynamic(func() {
 				a.rev.Get()
 				s := a.snap.Session
@@ -423,8 +379,7 @@ func (a *app) summaryPanel() {
 					cachedTokens = 0
 				}
 				billedTokens := newInTokens + outTokens
-				added, del := changeLineStats(a.snap.Change)
-				subagents := a.summarySubagents(s.ID)
+
 				sources := promptSources(a.snap.Entries)
 				fileCount := a.summaryFileCount()
 				inRatio := float32(0)
@@ -464,8 +419,8 @@ func (a *app) summaryPanel() {
 						})
 					}
 
-					// Context usage hero + 4px share rail + legend/status micro row.
-					dcomp.ContextUsageHeader(dcomp.ContextUsageHeaderProps{
+					a.summaryActivities()
+					components.ContextUsageHeader(components.ContextUsageHeaderProps{
 						TotalText: formatCompactTokens(billedTokens), UnitText: a.tr("tokensUnit"),
 						CostText: costText, StatusText: a.statusName(s.Status),
 						InputLegend:  inputLegend,
@@ -482,23 +437,22 @@ func (a *app) summaryPanel() {
 						},
 					})
 
-					// Token ledger card (Context ledger rows with mini bars, value and share %).
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("usage"), Hint: formatCompactTokens(billedTokens)})
-						dcomp.LedgerCard(func() {
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
-								Leading: func() { dcomp.LedgerDot(theme.Colors.BrandSolid) },
+						components.LedgerHeader(components.LedgerHeaderProps{Title: a.tr("usage"), Hint: formatCompactTokens(billedTokens)})
+						components.LedgerCard(func() {
+							components.LedgerRow(components.LedgerRowProps{
+								Leading: func() { components.LedgerDot(theme.Colors.BrandSolid) },
 								Label:   a.tr("inputShort"), ShowBar: billedTokens > 0, BarRatio: inRatio, BarColor: theme.Colors.BrandSolid,
 								Value: formatCompactTokens(newInTokens), Meta: fmt.Sprintf("%d%%", inPct),
 							})
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
-								Leading: func() { dcomp.LedgerDot(theme.Colors.PositiveSolid) },
+							components.LedgerRow(components.LedgerRowProps{
+								Leading: func() { components.LedgerDot(theme.Colors.PositiveSolid) },
 								Label:   a.tr("outputShort"), ShowBar: billedTokens > 0, BarRatio: 1 - inRatio, BarColor: theme.Colors.PositiveSolid,
 								Value: formatCompactTokens(outTokens), Meta: fmt.Sprintf("%d%%", outPct), Divider: true,
 							})
 							if cachedTokens > 0 {
-								dcomp.LedgerRow(dcomp.LedgerRowProps{
-									Leading: func() { dcomp.LedgerDot(theme.Colors.EnterpriseSolid) },
+								components.LedgerRow(components.LedgerRowProps{
+									Leading: func() { components.LedgerDot(theme.Colors.EnterpriseSolid) },
 									Label:   a.tr("cachedShort"), ShowBar: true, BarRatio: cacheRatio, BarColor: theme.Colors.EnterpriseSolid,
 									Value: formatCompactTokens(cachedTokens), Meta: fmt.Sprintf("%d%%", cachePct), Divider: true,
 								})
@@ -506,138 +460,57 @@ func (a *app) summaryPanel() {
 						})
 					})
 
-					// Overview ledger card (navigation rows).
 					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("overview")})
-						dcomp.LedgerCard(func() {
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
+						components.LedgerHeader(components.LedgerHeaderProps{Title: a.tr("overview")})
+						components.LedgerCard(func() {
+							components.LedgerRow(components.LedgerRowProps{
 								Icon: lucide.FileDiff, Label: a.tr("review"), Chevron: true,
 								Trailing: func() {
-									if a.snap.Change != nil {
-										ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-											display.Textf("+%d", added).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
-											display.Textf("−%d", del).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
-											if a.snap.Approval != "" {
-												display.StatusDot(style.Palette.Warning)
-											}
-										})
+									if a.snap.Change != nil && (a.sideGit == nil || !a.sideGit.IsRepo) {
+										added, deleted := changeLineStats(a.snap.Change)
+										summaryLineCounts(added, deleted)
+									}
+									if a.snap.Approval != "" && a.snap.Change != nil {
+										display.StatusDot(style.Palette.Warning)
 									}
 								},
-								OnClick: func() { a.openSideTab("files"); a.bump() },
+								OnClick: func() { a.openSideTab("review"); a.bump() },
 							})
 							fileValue := ""
 							if fileCount > 0 {
 								fileValue = strconv.Itoa(fileCount)
 							}
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
+							components.LedgerRow(components.LedgerRowProps{
 								Icon: lucide.FileText, Label: a.tr("tabFiles"), Value: fileValue, Chevron: true, Divider: true,
 								OnClick: func() { a.openSideFilesList(); a.bump() },
 							})
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
+							components.LedgerRow(components.LedgerRowProps{
 								Icon: lucide.Terminal, Label: a.tr("tabTerminal"), Chevron: true, Divider: true,
 								OnClick: func() { a.openSideTab("terminal"); a.bump() },
 							})
-							dcomp.LedgerRow(dcomp.LedgerRowProps{
+							components.LedgerRow(components.LedgerRowProps{
 								Icon: lucide.Code, Label: a.tr("outputs"), Chevron: true, Divider: true,
 								OnClick: func() { a.openSideTab("output"); a.bump() },
 							})
 						})
 					})
 
-					// Subagents ledger section (hidden when empty; whisper count, no pill).
-					if len(subagents) > 0 {
-						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("subagents"), Hint: strconv.Itoa(len(subagents)), Open: a.summarySubagentsOpen})
-							ui.Show(a.summarySubagentsOpen.Get, func() {
-								ui.Column().Style(
-									style.Width(style.Fill), style.Gap(4), style.Overflow(style.Clip),
-									style.Enter(style.Collapse(true), style.Opacity(0)),
-									style.Exit(style.Collapse(true), style.Opacity(0)),
-									ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}, ExitDuration: 180 * time.Millisecond, ExitEase: ui.EaseOut}),
-								).Children(func() {
-									ui.Dynamic(func() {
-										a.rev.Get()
-										showAll := stateBool(a, "summary:subagents:all:"+s.ID, false)
-										limit := len(subagents)
-										if !showAll.Get() && limit > 6 {
-											limit = 6
-										}
-										dcomp.LedgerCard(func() {
-											for i := 0; i < limit; i++ {
-												child := subagents[i]
-												item := a.subagentSummaryItem(child, time.Now())
-												col := style.Palette.TextMuted
-												switch item.State {
-												case subStateRunning:
-													col = theme.Colors.BrandSolid
-												case subStateWaiting:
-													col = style.Palette.Warning
-												case subStateFailed:
-													col = style.Palette.Danger
-												}
-												isAlert := item.State == subStateWaiting || item.State == subStateFailed
-												isLive := item.State == subStateRunning || item.State == subStateWaiting
-												id := child.ID
-												var valueFn func() string
-												if isLive {
-													valueFn = func() string {
-														a.rev.Get()
-														sess := a.sessionByID(id)
-														if sess.ID == "" {
-															return ""
-														}
-														return a.subagentSummaryItem(sess, a.subagentNow()).Elapsed
-													}
-												}
-												dotCol := col
-												var trailing func()
-												if isAlert {
-													word := item.StatusLabel
-													trailing = func() {
-														display.Text(word).Style(style.FontSize(11.5), style.TextColor(dotCol), style.NoShrink(true))
-													}
-												}
-												dcomp.LedgerRow(dcomp.LedgerRowProps{
-													Leading: func() { dcomp.LedgerDot(dotCol) },
-													Label:   item.Title, Value: item.Elapsed, ValueFunc: valueFn,
-													Trailing: trailing, Chevron: true, Divider: i > 0,
-													OnClick: func() { a.openSession(id) },
-												})
-											}
-										})
-										if len(subagents) > 6 {
-											label := fmt.Sprintf(a.tr("viewAllSubagentsFmt"), len(subagents))
-											if showAll.Get() {
-												label = a.tr("showFewerSubagents")
-											}
-											action.Button(label, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Style(style.Justify(style.Start), style.Padding(0, 8)).OnClick(func() {
-												showAll.Set(!showAll.Peek())
-												a.bump()
-											})
-										}
-									})
-								})
-							})
-						})
-					}
-
-					// Sources ledger section (only when sources exist).
 					if len(sources) > 0 {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-							dcomp.LedgerHeader(dcomp.LedgerHeaderProps{
+							components.LedgerHeader(components.LedgerHeaderProps{
 								Title: a.tr("sources"), Hint: strconv.Itoa(len(sources)),
 								Trailing: func() {
 									action.IconButton(lucide.Plus, a.tr("addSource"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).Disabled(a.busy || a.picking).OnClick(a.attach)
 								},
 							})
-							dcomp.LedgerCard(func() {
+							components.LedgerCard(func() {
 								for i := 0; i < min(len(sources), 6); i++ {
 									src := sources[i]
 									icon := lucide.FileText
 									if src.url {
 										icon = lucide.Link
 									}
-									dcomp.LedgerRow(dcomp.LedgerRowProps{
+									components.LedgerRow(components.LedgerRowProps{
 										Icon: icon, Label: src.name, Chevron: true, Divider: i > 0,
 										OnClick: func() { a.openSideSource(src); a.bump() },
 									})
@@ -652,54 +525,6 @@ func (a *app) summaryPanel() {
 						})
 					}
 
-					// Tasks ledger section (non-subagent tasks only; child tasks live in Subagents).
-					visibleTasks := make([]durable.Task, 0, len(a.snap.Tasks))
-					for _, task := range a.snap.Tasks {
-						if task.Child == "" {
-							visibleTasks = append(visibleTasks, task)
-						}
-					}
-					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-						dcomp.LedgerHeader(dcomp.LedgerHeaderProps{Title: a.tr("tasks"), Hint: strconv.Itoa(len(visibleTasks)), Open: a.summaryTasksOpen})
-						ui.Show(a.summaryTasksOpen.Get, func() {
-							if len(visibleTasks) == 0 {
-								dcomp.LedgerStatusCard(a.tr("noBackgroundTasks"))
-								return
-							}
-							dcomp.LedgerCard(func() {
-								for i, task := range visibleTasks {
-									task := task
-									label := task.Path
-									if label == "" {
-										label = a.taskKindName(task.Kind) + " · " + a.taskStateName(task.State)
-									}
-									ic := lucide.Terminal
-									if task.State == "done" || task.State == "completed" {
-										ic = lucide.CheckCircle
-									} else if task.Path != "" {
-										ic = lucide.FileText
-									}
-									dcomp.LedgerRow(dcomp.LedgerRowProps{
-										Icon: ic, Label: label, Chevron: task.Path != "", Divider: i > 0,
-										OnClick: func() {
-											if task.Path != "" {
-												body, exists := a.fileBody(task.Path)
-												if !exists {
-													body = a.tr("fileBodyMissing")
-												}
-												a.openSideTab("files")
-												a.sideSelectedFile = task.Path
-												a.sideView = &editor.State{Buffer: editor.NewBuffer(body), ReadOnly: true}
-												a.bump()
-											}
-										},
-									})
-								}
-							})
-						})
-					})
-
-					// Quiet workspace · model micro footer line (plus parent back entry).
 					wsModel := s.Workspace
 					if s.Model != "" {
 						if wsModel != "" {
@@ -765,15 +590,19 @@ func (a *app) sidePanel(width func() float32) {
 			a.rev.Get()
 			return canonicalSideTab(a.sideTab) + ":" + a.locale()
 		})
-		ui.DynamicOn(sideTabSig.Get, func(string) { a.sideBody(a.sideTab) })
+		ui.DynamicOn(sideTabSig.Get, func(string) { a.sideBody(a.sideTab, width) })
 	})
 }
 
-func (a *app) sideBody(tab string) {
+func (a *app) sideBody(tab string, width func() float32) {
 	id := canonicalSideTab(tab)
 	switch {
 	case id == "new" || strings.HasPrefix(id, "new:"):
 		a.sideHome()
+	case id == "files":
+		a.sideFilesPanel(width)
+	case id == "review":
+		a.sideReviewPanel(width)
 	case id == "terminal" || strings.HasPrefix(id, "terminal:"):
 		a.sideTerminal(id)
 	case id == "output":
@@ -781,7 +610,7 @@ func (a *app) sideBody(tab string) {
 	case strings.HasPrefix(id, "file:"):
 		a.sideFile()
 	default:
-		a.sideFilesAndChanges()
+		a.sideHome()
 	}
 }
 
@@ -813,10 +642,12 @@ func (a *app) sideHome() {
 				icon  *ui.SVG
 				run   func()
 			}{
-				{a.tr("tabFilesChanges"), lucide.FileDiff, func() {
-					a.sideShowFileList = false
-					a.sideSelectedFile = ""
-					a.setSideTab("files")
+				{a.tr("tabFiles"), lucide.FileText, func() {
+					a.openSideTab("files")
+					a.bump()
+				}},
+				{a.tr("review"), lucide.FileDiff, func() {
+					a.openSideTab("review")
 					a.bump()
 				}},
 				{a.tr("tabTerminal"), lucide.Terminal, func() {
@@ -843,7 +674,7 @@ func (a *app) sideHome() {
 
 func (a *app) sideTerminal(key string) {
 	sess := a.ensureTerminal(key)
-	dcomp.TerminalPane(dcomp.TerminalPaneProps{
+	components.TerminalPane(components.TerminalPaneProps{
 		Session:         sess,
 		FallbackTitle:   a.tr("tabTerminal"),
 		ExitedLabel:     a.tr("terminalExited"),
@@ -852,151 +683,6 @@ func (a *app) sideTerminal(key string) {
 		OnRestart: func() {
 			a.restartTerminal(key)
 		},
-	})
-}
-
-func (a *app) sideFilesAndChanges() {
-	ui.Dynamic(func() {
-		a.rev.Get()
-		if a.sideSelectedFile != "" {
-			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(40), style.Align(style.Center), style.Padding(0, 10), style.Gap(8)).Children(func() {
-					action.IconButton(lucide.ChevronLeft, a.tr("backToFiles"), action.ButtonProps{
-						Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("backToFiles"),
-					}).OnClick(func() {
-						a.sideSelectedFile = ""
-						a.sideShowFileList = true
-						a.sideView = nil
-						a.sideURL = ""
-						a.bump()
-					})
-					display.Text(a.sideSelectedFile).Tooltip(a.sideSelectedFile).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-				})
-				layout.Divider()
-				if a.sideURL != "" {
-					ui.Column().Style(style.Padding(12), style.Width(style.Fill)).Children(func() {
-						layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(12), style.Gap(8)).Children(func() {
-							display.Text(a.sideURL).Selectable().Style(style.FontSize(12))
-							display.Text(a.tr("linkNoFetch")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted))
-							action.Button(a.tr("copyLink"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM}).OnClick(func() {
-								if err := mygo.Clipboard.Write(transfer.TextData(a.sideURL)); err != nil {
-									a.notice = a.tr("copyFailed") + err.Error()
-								} else {
-									a.notice = a.tr("linkCopied")
-								}
-								a.bump()
-							})
-						})
-					})
-					return
-				}
-				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-					if a.sideView != nil {
-						dcomp.Editor(a.sideView)
-					}
-				})
-			})
-			return
-		}
-
-		hasGitDiff := a.sideDiffPath != "" && a.sideFileDiff != nil && (a.snap.Change == nil || a.sideDiffPath != a.snap.Change.Path)
-		if (a.snap.Change != nil || hasGitDiff) && !a.sideShowFileList {
-			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				activePath := a.sideDiffPath
-				added, del := 0, 0
-				if hasGitDiff {
-					added, del = changeLineStats(&durable.Change{Original: a.sideFileOrig, Proposed: a.sideFileProposed})
-				} else if a.snap.Change != nil {
-					activePath = a.snap.Change.Path
-					added, del = changeLineStats(a.snap.Change)
-				}
-				ui.Row().Style(style.Width(style.Fill), style.Height(48), style.Align(style.Center), style.Padding(0, 12), style.Gap(8)).Children(func() {
-					action.IconButton(lucide.Folder, a.tr("fileList"), action.ButtonProps{
-						Variant: action.Transparent,
-						Size:    action.SizeIconSM,
-						Tooltip: a.tr("fileList"),
-					}).OnClick(func() {
-						a.sideShowFileList = true
-						a.bump()
-					})
-					ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-						display.Text(a.tr("changes")).Style(style.FontSize(12.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.NoShrink(true))
-						ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
-							display.Textf("+%d", added).Style(style.FontSize(12), style.TextColor(style.Palette.Success))
-							display.Textf("−%d", del).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
-						})
-					})
-					action.SegmentedControl(a.panelSig, []string{a.tr("diff"), a.tr("proposal")}, nil).Label(a.tr("changeView")).Style(style.NoShrink(true))
-				})
-				layout.Divider()
-				ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Align(style.Center), style.Padding(0, 12), style.Gap(8)).Children(func() {
-					display.Text("M").Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(style.Palette.Warning), style.NoShrink(true))
-					display.Text(activePath).Tooltip(activePath).Style(style.Grow(1), style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
-					if a.snap.Approval != "" && !hasGitDiff {
-						display.StatusDot(style.Palette.Warning)
-					}
-				})
-				layout.Divider()
-				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-					ui.Dynamic(func() {
-						p := a.panelSig.Get()
-						if hasGitDiff {
-							if p == 0 && a.sideFileDiff != nil {
-								dcomp.EditorDiff(a.sideFileDiff)
-							} else if a.sideFileCode != nil {
-								dcomp.Editor(a.sideFileCode)
-							}
-							return
-						}
-						if p == 0 && a.diff != nil {
-							dcomp.EditorDiff(a.diff)
-						} else if a.code != nil {
-							dcomp.Editor(a.code)
-						}
-					})
-				})
-				if a.snap.Approval != "" && !hasGitDiff {
-					layout.Divider()
-					ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(10)).Children(func() {
-						statusLabel, statusColor := a.tr("statusWaiting"), style.Palette.Warning
-						if a.snap.Session.Status == "unknown" {
-							statusLabel, statusColor = a.tr("statusUnknown"), style.Palette.Danger
-						}
-						ui.Row().Style(style.Align(style.Center), style.Gap(7)).Children(func() {
-							display.StatusDot(statusColor)
-							display.Text(statusLabel).Style(style.FontSize(12), style.FontWeight(style.Medium), style.TextColor(statusColor))
-						})
-						if a.snap.Arguments != "" {
-							layout.Card(layout.CardProps{Surface: layout.CardSubtle, Flat: true}).Style(style.Padding(8, 10)).Children(func() {
-								display.Text(a.snap.Arguments).Selectable().Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.MaxLines(3), style.Ellipsis("…"))
-							})
-						}
-						ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-							approve := a.tr("approveOnce")
-							if a.snap.Session.Status == "unknown" {
-								approve = a.tr("approveVerified")
-							}
-							action.Button(approve, action.ButtonProps{Variant: action.Primary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
-								task := a.snap.Approval
-								a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, true) })
-							})
-							if a.snap.Session.Status != "unknown" {
-								if _, ok := a.c.(client.SessionModeClient); ok {
-									action.Button(a.tr("trustSession"), action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD}).Disabled(a.busy).OnClick(a.applySessionTrust).Tooltip(a.tr("trustSessionTip"))
-								}
-							}
-							action.Button(a.tr("reject"), action.ButtonProps{Variant: action.Tertiary, Size: action.SizeMD}).Disabled(a.busy).OnClick(func() {
-								task := a.snap.Approval
-								a.load(a.snap.Session.ID, "", func(ctx context.Context) error { return a.c.Decide(ctx, task, false) })
-							})
-						})
-					})
-				}
-			})
-			return
-		}
-
-		a.sideFileTreeBody()
 	})
 }
 
@@ -1019,9 +705,11 @@ func (a *app) sideOutput() {
 					}
 				}
 				for i := len(a.snap.Entries) - 1; i >= 0; i-- {
-					if a.snap.Entries[i].Message.Role == "assistant" && a.snap.Entries[i].Message.Content != "" {
-						dcomp.Markdown(a.snap.Entries[i].Message.Content, 0)
-						return
+					if msg := a.snap.Entries[i].Message; msg != nil && msg.GetRole() == "assistant" {
+						if text := ai.MessageText(msg); text != "" {
+							components.Markdown(text, 0)
+							return
+						}
 					}
 				}
 				display.TextMuted(a.tr("noAssistantReply"))
@@ -1030,17 +718,204 @@ func (a *app) sideOutput() {
 	})
 }
 
-// fileBody finds the best real content known for path from the snapshot.
-func (a *app) fileBody(path string) (string, bool) {
-	if a.snap.Change != nil && a.snap.Change.Path == path {
-		return a.snap.Change.Proposed, true
+func (a *app) normalizePreviewPath(raw string) string {
+	if raw == "" {
+		return ""
 	}
-	for _, src := range promptSources(a.snap.Entries) {
-		if src.name == path || filepath.Base(src.name) == filepath.Base(path) {
-			return src.body, true
+	p := raw
+	if filepath.IsAbs(p) {
+		if roots := a.workspaceRoots(); len(roots) > 0 {
+			root := filepath.Clean(roots[0])
+			if rel, err := filepath.Rel(root, filepath.Clean(p)); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				p = rel
+			}
 		}
 	}
-	return "", false
+	p = strings.ReplaceAll(filepath.ToSlash(p), "\\", "/")
+	for strings.HasPrefix(p, "./") {
+		p = strings.TrimPrefix(p, "./")
+	}
+	return p
+}
+
+func isBinaryPreviewBytes(b []byte) bool {
+	n := min(len(b), 8000)
+	return bytes.IndexByte(b[:n], 0) >= 0
+}
+
+func previewUTF8Prefix(b []byte, maxBytes int) string {
+	if len(b) <= maxBytes {
+		return string(b)
+	}
+	cut := b[:maxBytes]
+	for len(cut) > 0 && !utf8.Valid(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return string(cut)
+}
+
+func readPreviewRootBytes(rootFS *os.Root, relPath string, limit int) ([]byte, fs.FileInfo, error) {
+	f, err := rootFS.Open(filepath.FromSlash(relPath))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, info, fmt.Errorf("%s is not a regular file", relPath)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)))
+	if err != nil {
+		return nil, info, err
+	}
+	return data, info, nil
+}
+
+func (a *app) resolveSidePreview(rawPath string, maxLocalBytes int) (body string, binary bool, found bool) {
+	a.init()
+	path := a.normalizePreviewPath(rawPath)
+	if path == "" {
+		return "", false, false
+	}
+	ws := a.currentWorkspaceName()
+	if a.sideGitDiffs != nil {
+		if fc, diffCached := a.sideGitDiffs[ws+"\x00"+path]; diffCached {
+			if fc.Status == durable.GitStatusDeleted {
+				return "", false, false
+			}
+			if fc.Binary {
+				return "", true, true
+			}
+			return fc.Proposed, false, true
+		}
+	}
+	if a.sideGit != nil {
+		for _, fc := range a.sideGit.Files {
+			if filepath.ToSlash(fc.Path) == path {
+				if fc.Status == durable.GitStatusDeleted {
+					break
+				}
+				if fc.Binary {
+					return "", true, true
+				}
+				if fc.Loaded || fc.Proposed != "" {
+					return fc.Proposed, false, true
+				}
+				break
+			}
+		}
+	}
+	if a.snap.Change != nil && a.normalizePreviewPath(a.snap.Change.Path) == path {
+		return a.snap.Change.Proposed, false, true
+	}
+	sources := promptSources(a.snap.Entries)
+	for _, src := range sources {
+		if !src.url && (src.name == path || a.normalizePreviewPath(src.name) == path) {
+			return src.body, false, true
+		}
+	}
+	roots := a.workspaceRoots()
+	if len(roots) > 0 && !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
+		if rootFS, err := os.OpenRoot(filepath.Clean(roots[0])); err == nil {
+			data, info, rerr := readPreviewRootBytes(rootFS, path, maxLocalBytes+1)
+			_ = rootFS.Close()
+			if rerr == nil {
+				if isBinaryPreviewBytes(data) || bytes.IndexByte(data, 0) >= 0 {
+					return "", true, true
+				}
+				if maxLocalBytes < (1<<20) && (info.Size() > int64(maxLocalBytes) || len(data) > maxLocalBytes) {
+					return "", false, false
+				}
+				return previewUTF8Prefix(data, maxLocalBytes), false, true
+			}
+		}
+	}
+	for i := len(a.snap.Entries) - 1; i >= 0; i-- {
+		am, ok := ai.AsAssistant(a.snap.Entries[i].Message)
+		if !ok {
+			continue
+		}
+		calls := am.ToolCalls()
+		for j := len(calls) - 1; j >= 0; j-- {
+			call := calls[j]
+			if call.Name != "write" {
+				continue
+			}
+			args := call.Arguments
+			if args == nil {
+				_ = json.Unmarshal([]byte(call.RawArguments()), &args)
+			}
+			callPath, _ := args["path"].(string)
+			if callPath != "" && a.normalizePreviewPath(callPath) == path {
+				if content, _ := args["content"].(string); content != "" {
+					return content, false, true
+				}
+			}
+		}
+	}
+	for _, src := range sources {
+		if !src.url && filepath.Base(src.name) == filepath.Base(path) {
+			return src.body, false, true
+		}
+	}
+	return "", false, false
+}
+
+func (a *app) fileBody(rawPath string) (string, bool) {
+	body, binary, ok := a.resolveSidePreview(rawPath, 512*1024)
+	if !ok || binary {
+		return "", false
+	}
+	return body, true
+}
+
+func (a *app) openSideFilePreview(path string) {
+	a.init()
+	a.sideFileReqSeq++
+	reqSeq := a.sideFileReqSeq
+	normPath := a.normalizePreviewPath(path)
+	a.openSideTab("files")
+	a.sideSelectedFile = path
+	a.sideURL = ""
+	setView := func(text string) {
+		a.sideView = &editor.State{Buffer: editor.NewBuffer(text), ReadOnly: true}
+	}
+	if body, binary, ok := a.resolveSidePreview(normPath, 1<<20); ok {
+		if binary {
+			setView(a.tr("fileBinaryPreview"))
+		} else {
+			setView(body)
+		}
+		return
+	}
+	if gc, ok := a.c.(client.WorkspaceGitClient); ok {
+		if ws := a.currentWorkspaceName(); ws != "" && normPath != "" && !filepath.IsAbs(normPath) && !strings.HasPrefix(normPath, "/") {
+			setView(a.tr("loadingFilePreview"))
+			a.runAsync(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				wf, err := gc.WorkspaceReadFile(ctx, ws, normPath)
+				a.runOnUI(func() {
+					if reqSeq != a.sideFileReqSeq || a.sideSelectedFile != path {
+						return
+					}
+					if err != nil {
+						setView(a.tr("fileBodyMissing"))
+					} else if wf.Binary {
+						setView(a.tr("fileBinaryPreview"))
+					} else {
+						setView(wf.Content)
+					}
+					a.bump()
+				})
+			})
+			return
+		}
+	}
+	setView(a.tr("fileBodyMissing"))
 }
 
 func (a *app) sideFile() {
@@ -1063,7 +938,7 @@ func (a *app) sideFile() {
 			ui.Dynamic(func() {
 				a.rev.Get()
 				if a.sideView != nil {
-					dcomp.Editor(a.sideView)
+					components.Editor(a.sideView)
 				}
 			})
 		})
@@ -1084,8 +959,11 @@ func (a *app) exportTranscript() {
 	var b strings.Builder
 	b.WriteString("# " + title + "\n\n")
 	for _, e := range a.snap.Entries {
-		if e.Kind != "compaction" && (e.Message.Role == "user" || e.Message.Role == "assistant") {
-			b.WriteString("## " + a.roleName(e.Message.Role) + "\n\n" + e.Message.Content + "\n\n")
+		if e.Kind == "compaction" || e.Message == nil {
+			continue
+		}
+		if role := e.Message.GetRole(); role == "user" || role == "assistant" {
+			b.WriteString("## " + a.roleName(role) + "\n\n" + ai.MessageText(e.Message) + "\n\n")
 		}
 	}
 	dialogTitle := a.tr("exportMD")

@@ -83,7 +83,7 @@ func selectToolGroups(all map[string]agent.Tool, isChild bool, role, query strin
 		}
 		if len(terms) > 0 {
 			for name, tool := range allowed {
-				hay := strings.ToLower(name + " " + tool.Schema.Description)
+				hay := strings.ToLower(name + " " + tool.Description)
 				allHit := true
 				for _, term := range terms {
 					if !strings.Contains(hay, term) {
@@ -103,7 +103,7 @@ func selectToolGroups(all map[string]agent.Tool, isChild bool, role, query strin
 
 func (r *Runtime) loadGroup(ctx context.Context, s step, query string) (string, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
-	names, groups, avail := selectToolGroups(r.cfg.Engine.Tools, s.isChild, s.childRole, query)
+	names, groups, avail := selectToolGroups(r.tools, s.isChild, s.childRole, query)
 	if q == "*" {
 		return "Available on demand: " + strings.Join(names, ", "), nil
 	}
@@ -127,8 +127,8 @@ func (r *Runtime) loadGroup(ctx context.Context, s step, query string) (string, 
 func (r *Runtime) schemas(s step) []ai.Tool {
 	var out []ai.Tool
 	for _, t := range r.toolListForStep(s) {
-		out = append(out, ai.Tool{Type: "function", Function: t.Schema})
+		out = append(out, t.Definition())
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Function.Name < out[j].Function.Name })
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

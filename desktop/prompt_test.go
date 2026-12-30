@@ -37,16 +37,22 @@ func TestPromptUnifiedLayoutAndExistingSessionSwitch(t *testing.T) {
 	if irOld.H != irNew.H || brOld.W != brNew.W {
 		t.Fatalf("composer dimensions differ: fresh=(%v,%v) existing=(%v,%v)", irNew, brNew, irOld, brOld)
 	}
-	// Open model menu and switch to m2 with High effort.
+	// Open model menu and switch to m2 with High effort via the flyout.
 	if err := v.Click(testTr(a, "pickerTriggerLabel")); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()
-	if err := v.Click(testTr(a, "pickerEffortSlider")); err != nil {
+	if err := v.Click(testTr(a, "pickerEffortTitle")); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()
-	v.Key(0, ui.KeyEnd)
+	if err := v.Click("High"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if err := v.Click(testTr(a, "pickerTriggerLabel")); err != nil {
+		t.Fatal(err)
+	}
 	v.Frame()
 	if err := v.Click("m2"); err != nil {
 		t.Fatal(err)

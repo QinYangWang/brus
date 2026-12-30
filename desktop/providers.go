@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
@@ -15,7 +16,6 @@ import (
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/overlay"
 	"github.com/QinYangWang/brus/components/theme"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -110,8 +110,8 @@ type providersUIState struct {
 	providerError     string
 	providerNotice    string
 	helpOpen          bool
-	modelDrop         map[string]*dcomp.ModelDropdownState
-	formDrop          *dcomp.ModelDropdownState
+	modelDrop         map[string]*components.ModelDropdownState
+	formDrop          *components.ModelDropdownState
 	formModels        []string // selected model IDs in the add-provider form
 	formModelsAvail   []string // fetched candidate model IDs for the dropdown
 	formModelInput    string
@@ -294,8 +294,8 @@ func (a *app) presetKeyHint(p apiPreset) string {
 	}
 }
 
-func (a *app) modelDropdownText() *dcomp.ModelDropdownText {
-	return &dcomp.ModelDropdownText{
+func (a *app) modelDropdownText() *components.ModelDropdownText {
+	return &components.ModelDropdownText{
 		SelectModels:      a.tr("ddSelectModels"),
 		SelectedCountFmt:  a.tr("ddSelectedCountFmt"),
 		SearchPlaceholder: a.tr("ddSearchPlaceholder"),
@@ -324,7 +324,7 @@ func (a *app) renderProviderSettings() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 			display.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Semibold), style.Grow(1))
 			ui.Show(func() bool { a.rev.Get(); return a.prov.mode == "" }, func() {
-				dcomp.ProviderPopover(a.tr("addProvider"), a.tr("searchProvider"), a.prov.popoverOpenSig, a.prov.popoverQuerySig, func(next bool) {
+				components.ProviderPopover(a.tr("addProvider"), a.tr("searchProvider"), a.prov.popoverOpenSig, a.prov.popoverQuerySig, func(next bool) {
 					a.prov.popoverOpen = next
 					setSig(a.prov.popoverOpenSig, next)
 				}, func() {
@@ -346,7 +346,7 @@ func (a *app) renderProviderSettings() {
 									}
 									item := overlay.MenuItem(cat.Name, "sub:"+cat.Key)
 									item.Children(func() {
-										dcomp.ProviderBrandIcon(cat.Key, 16, style.Palette.Text)
+										components.ProviderBrandIcon(cat.Key, 16, style.Palette.Text)
 										display.Text(cat.Name).Style(style.FontSize(13.5), style.TextColor(style.Palette.Text))
 									})
 									item.OnClick(func() { a.openSubscriptionForm(cat.Key) })
@@ -363,7 +363,7 @@ func (a *app) renderProviderSettings() {
 									}
 									item := overlay.MenuItem(label, "api:"+preset.Name)
 									item.Children(func() {
-										dcomp.ProviderBrandIcon(preset.Name+" "+preset.BaseURL, 16, style.Palette.Text)
+										components.ProviderBrandIcon(preset.Name+" "+preset.BaseURL, 16, style.Palette.Text)
 										display.Text(label).Style(style.FontSize(13.5), style.TextColor(style.Palette.Text))
 									})
 									item.OnClick(func() {
@@ -462,7 +462,7 @@ func (a *app) renderProviderSettings() {
 							layout.SettingsDivider(false)
 						}
 						ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
-							dcomp.ProviderBadge(providerBrandKey(p), 36, 20)
+							components.ProviderBadge(providerBrandKey(p), 36, 20)
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 								display.Text(p.Name).Tooltip(p.Name).Style(style.FontSize(14), style.FontWeight(style.Medium), style.TextColor(style.Palette.Text), style.MaxLines(1), style.Ellipsis("…"))
 								sub := p.Detail
@@ -481,20 +481,20 @@ func (a *app) renderProviderSettings() {
 								if len(opts) == 0 {
 									opts = p.Models
 								}
-								var st *dcomp.ModelDropdownState
+								var st *components.ModelDropdownState
 								if len(opts) > 0 {
 									if a.prov.modelDrop == nil {
-										a.prov.modelDrop = map[string]*dcomp.ModelDropdownState{}
+										a.prov.modelDrop = map[string]*components.ModelDropdownState{}
 									}
 									st = a.prov.modelDrop[p.ID]
 									if st == nil {
-										st = &dcomp.ModelDropdownState{}
+										st = &components.ModelDropdownState{}
 										a.prov.modelDrop[p.ID] = st
 									}
 									st.Text = a.modelDropdownText()
 									pid := p.ID
 									pname := p.Name
-									dcomp.ModelDropdown(a.tr("modelsListPrefix")+p.Name, opts, p.Models, st, false, a.prov.loading, func(next []string) {
+									components.ModelDropdown(a.tr("modelsListPrefix")+p.Name, opts, p.Models, st, false, a.prov.loading, func(next []string) {
 										if len(next) == 0 {
 											a.prov.providerNotice = a.tr("keepOneModel")
 											a.bump()
@@ -553,7 +553,7 @@ func (a *app) renderProviderForm() {
 					idx := max(0, min(a.prov.selectedPreset, len(apiPresets)-1))
 					brandKey = apiPresets[idx].Name + " " + apiPresets[idx].BaseURL
 				}
-				dcomp.ProviderBadge(brandKey, 32, 18)
+				components.ProviderBadge(brandKey, 32, 18)
 				display.Text(title).Style(style.FontSize(15), style.FontWeight(style.Semibold), style.TextColor(style.Palette.Text), style.Grow(1))
 				action.IconButton(lucide.Close, a.tr("closeForm"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).OnClick(func() {
 					a.prov.mode = ""
@@ -641,7 +641,7 @@ func (a *app) renderProviderForm() {
 				}
 				drop := a.formModelDropState()
 				drop.Text = a.modelDropdownText()
-				dcomp.ModelDropdown(a.tr("selectModelsEnable"), opts, a.prov.formModels, drop, false, a.prov.loading, func(next []string) {
+				components.ModelDropdown(a.tr("selectModelsEnable"), opts, a.prov.formModels, drop, false, a.prov.loading, func(next []string) {
 					a.prov.formModels = next
 					a.bump()
 				}, preset.Name+" "+preset.BaseURL)
@@ -664,7 +664,7 @@ func (a *app) renderProviderForm() {
 			})
 			ui.Dynamic(func() {
 				a.rev.Get()
-				dcomp.ModelChips(a.prov.formModels, a.tr("removePrefix"), func(idx int) {
+				components.ModelChips(a.prov.formModels, a.tr("removePrefix"), func(idx int) {
 					if idx < 0 || idx >= len(a.prov.formModels) {
 						return
 					}
@@ -743,9 +743,9 @@ func (a *app) setProviderCustomValue(kind string, idx int, val string) {
 	a.prov.customVals[fmt.Sprintf("%s:%d", kind, idx)] = val
 }
 
-func (a *app) formModelDropState() *dcomp.ModelDropdownState {
+func (a *app) formModelDropState() *components.ModelDropdownState {
 	if a.prov.formDrop == nil {
-		a.prov.formDrop = &dcomp.ModelDropdownState{}
+		a.prov.formDrop = &components.ModelDropdownState{}
 	}
 	return a.prov.formDrop
 }

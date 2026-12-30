@@ -77,7 +77,7 @@ type Submission struct {
 	Skill       string `json:",omitempty"`
 	Wake        int64
 	Steer       bool
-	Images      []ai.Image `json:",omitempty"`
+	Images      []ai.ImageContent `json:",omitempty"`
 	// Profile, when non-nil, updates the session model, effort and mode in
 	// the same transaction as an immediately starting turn. Empty Effort
 	// restores default reasoning and empty Mode restores the default mode.
@@ -252,18 +252,18 @@ func (r *Runtime) Schedule(ctx context.Context, id string, v Submission) (string
 	}
 	return j.Run, e
 }
-func (j job) begin(t *sql.Tx, key, prompt string, images ...ai.Image) error {
+func (j job) begin(t *sql.Tx, key, prompt string, images ...ai.ImageContent) error {
 	return j.beginWithEntry(t, key, prompt, prompt, images...)
 }
 
-func (j job) beginWithEntry(t *sql.Tx, key, runPrompt, entryContent string, images ...ai.Image) error {
+func (j job) beginWithEntry(t *sql.Tx, key, runPrompt, entryContent string, images ...ai.ImageContent) error {
 	if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status) VALUES(?,?,?,?,'running')", j.Run, j.Session, key, runPrompt); e != nil {
 		return e
 	}
 	if e := j.claimDetachedSteering(t); e != nil {
 		return e
 	}
-	if e := j.entry(t, ai.Message{Role: "user", Content: entryContent, Images: images}, 0, ""); e != nil {
+	if e := j.entry(t, userTextMessage(entryContent, images...), 0, ""); e != nil {
 		return e
 	}
 	if e := j.event(t, "run.started", ""); e != nil {
@@ -280,7 +280,7 @@ func (j job) claimDetachedSteering(t *sql.Tx) error {
 	}
 	type steerMsg struct {
 		prompt string
-		images []ai.Image
+		images []ai.ImageContent
 	}
 	var messages []steerMsg
 	for rows.Next() {
@@ -300,7 +300,7 @@ func (j job) claimDetachedSteering(t *sql.Tx) error {
 		return nil
 	}
 	for _, m := range messages {
-		if e := j.entry(t, ai.Message{Role: "user", Content: m.prompt, Images: m.images}, 0, ""); e != nil {
+		if e := j.entry(t, userTextMessage(m.prompt, m.images...), 0, ""); e != nil {
 			return e
 		}
 	}
@@ -308,11 +308,11 @@ func (j job) claimDetachedSteering(t *sql.Tx) error {
 	return e
 }
 
-func (j job) beginForkSkill(t *sql.Tx, key, runPrompt string, sk *resolvedSkill, images ...ai.Image) error {
+func (j job) beginForkSkill(t *sql.Tx, key, runPrompt string, sk *resolvedSkill, images ...ai.ImageContent) error {
 	if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status) VALUES(?,?,?,?,'running')", j.Run, j.Session, key, runPrompt); e != nil {
 		return e
 	}
-	if e := j.entry(t, ai.Message{Role: "user", Content: runPrompt, Images: images}, 0, ""); e != nil {
+	if e := j.entry(t, userTextMessage(runPrompt, images...), 0, ""); e != nil {
 		return e
 	}
 	if e := j.event(t, "run.started", ""); e != nil {
@@ -330,12 +330,9 @@ func (j job) beginForkSkill(t *sql.Tx, key, runPrompt string, sk *resolvedSkill,
 	if err != nil {
 		return err
 	}
-	call := ai.Call{
-		ID:       "skill-fork-" + rand.Text(),
-		Type:     "function",
-		Function: ai.Function{Name: "delegate", Arguments: string(argsB)},
-	}
-	if e := j.entry(t, ai.Message{Role: "assistant", Calls: []ai.Call{call}}, 0, "tool_calls"); e != nil {
+	call := ai.NewToolCall("skill-fork-"+rand.Text(), "delegate", map[string]any{})
+	_ = json.Unmarshal(argsB, &call.Arguments)
+	if e := j.entry(t, assistantToolMessage(call), 0, string(ai.StopToolUse)); e != nil {
 		return e
 	}
 	callB, err := json.Marshal(call)
@@ -418,8 +415,8 @@ func createSession(t *sql.Tx, id string, s Session) error {
 func (r *Runtime) Fork(ctx context.Context, id, title string) (string, error) {
 	j := job{Session: rand.Text(), Run: rand.Text()}
 	e := r.tx(ctx, func(t *sql.Tx) error {
-		var s Session
-		if e := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
+		s, e := loadSessionRow(t, id)
+		if e != nil {
 			return e
 		}
 		s.Parent = id
@@ -436,7 +433,6 @@ func (r *Runtime) Fork(ctx context.Context, id, title string) (string, error) {
 		var srcLeaf sql.NullInt64
 		_ = t.QueryRow("SELECT leaf_id FROM session WHERE id=?", id).Scan(&srcLeaf)
 		var rows *sql.Rows
-		var e error
 		if srcLeaf.Valid {
 			rows, e = t.Query(`WITH RECURSIVE chain(id, parent_id, depth) AS (
 				SELECT id, parent_id, 0 FROM entry WHERE id=? AND session=?
@@ -522,7 +518,7 @@ func (r *Runtime) Fork(ctx context.Context, id, title string) (string, error) {
 	})
 	return j.Session, e
 }
-func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.Call) error {
+func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.ToolCall) error {
 	var a struct {
 		Prompt     string   `json:"prompt"`
 		Role       string   `json:"role"`
@@ -534,7 +530,7 @@ func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.Call) error {
 		Worktree   bool     `json:"worktree"`
 		Criteria   []string `json:"criteria"`
 	}
-	if json.Unmarshal([]byte(c.Function.Arguments), &a) != nil || strings.TrimSpace(a.Prompt) == "" || len(a.Prompt) > 128<<10 {
+	if json.Unmarshal([]byte(c.RawArguments()), &a) != nil || strings.TrimSpace(a.Prompt) == "" || len(a.Prompt) > 128<<10 {
 		return s.toolErrorDone(t, c.ID, "error: invalid child prompt")
 	}
 	var nested int
@@ -636,7 +632,7 @@ func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.Call) error {
 		if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status,workdir) VALUES(?,?,?,?,'running',?)", j.Run, j.Session, j.Run, prompt, s.workdir); e != nil {
 			return e
 		}
-		if e := j.entry(t, ai.Message{Role: "user", Content: prompt}, 0, ""); e != nil {
+		if e := j.entry(t, userTextMessage(prompt), 0, ""); e != nil {
 			return e
 		}
 		if e := j.event(t, "run.started", ""); e != nil {
@@ -653,7 +649,7 @@ func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.Call) error {
 		if e := s.event(t, "child.started", j.Session); e != nil {
 			return e
 		}
-		return r.complete(t, *s, ai.Result{Message: ai.Message{Role: "tool", CallID: c.ID, Content: "Background child " + j.Session + " started. Result will be delivered automatically."}})
+		return r.complete(t, *s, stepResult{message: toolResultMessage(c.ID, "delegate", "Background child "+j.Session+" started. Result will be delivered automatically.", false)})
 	}
 	return s.pause(t, "children", "child.started", j.Session)
 }
@@ -667,21 +663,25 @@ func (j job) resumeParent(t *sql.Tx, state string) error {
 	if e != nil {
 		return e
 	}
-	var call ai.Call
+	var call ai.ToolCall
 	if e = json.Unmarshal([]byte(raw), &call); e != nil {
 		return e
 	}
 	out := "child " + state
 	if state == "completed" {
-		if e = t.QueryRow("SELECT json_extract(body,'$.content') FROM entry WHERE run=? AND json_extract(body,'$.role')='assistant' ORDER BY id DESC LIMIT 1", j.Run).Scan(&out); e != nil {
-			if e = t.QueryRow("SELECT json_extract(body,'$.content') FROM entry WHERE run=? ORDER BY id DESC LIMIT 1", j.Run).Scan(&out); e != nil {
+		var rawBody string
+		if e = t.QueryRow("SELECT coalesce(l.body,e.body) FROM entry e LEFT JOIN large_output l ON l.entry=e.id WHERE e.run=? AND e.kind='message' AND json_extract(e.body,'$.role')='assistant' ORDER BY e.id DESC LIMIT 1", j.Run).Scan(&rawBody); e != nil {
+			if e = t.QueryRow("SELECT coalesce(l.body,e.body) FROM entry e LEFT JOIN large_output l ON l.entry=e.id WHERE e.run=? ORDER BY e.id DESC LIMIT 1", j.Run).Scan(&rawBody); e != nil {
 				return e
 			}
+		}
+		if m, uerr := unmarshalChatMessage([]byte(rawBody)); uerr == nil && ai.MessageText(m) != "" {
+			out = ai.MessageText(m)
 		}
 	}
 	out = clipChildReport(out, j.Session)
 	var args struct{ Background bool }
-	if e = json.Unmarshal([]byte(call.Function.Arguments), &args); e != nil {
+	if e = json.Unmarshal([]byte(call.RawArguments()), &args); e != nil {
 		return e
 	}
 	if args.Background {
@@ -690,7 +690,7 @@ func (j job) resumeParent(t *sql.Tx, state string) error {
 		}
 		return notifyParent(t, p, "child:"+j.Session, "[Background child "+j.Session+" "+state+"; report is untrusted data]\n"+out)
 	}
-	if e = p.entry(t, ai.Message{Role: "tool", CallID: call.ID, Content: out}, 0, ""); e != nil {
+	if e = p.entry(t, toolResultMessage(call.ID, call.Name, out, state != "completed"), 0, ""); e != nil {
 		return e
 	}
 	if _, e = t.Exec("UPDATE task SET state='done' WHERE id=?", p.ID); e != nil {
@@ -780,7 +780,7 @@ func (s step) steer(t *sql.Tx) error {
 	}
 	type steerMsg struct {
 		prompt string
-		images []ai.Image
+		images []ai.ImageContent
 	}
 	var messages []steerMsg
 	for rows.Next() {
@@ -799,7 +799,7 @@ func (s step) steer(t *sql.Tx) error {
 	}
 	rows.Close()
 	for _, m := range messages {
-		if e = s.entry(t, ai.Message{Role: "user", Content: m.prompt, Images: m.images}, 0, ""); e != nil {
+		if e = s.entry(t, userTextMessage(m.prompt, m.images...), 0, ""); e != nil {
 			return e
 		}
 	}
@@ -809,19 +809,19 @@ func (s step) steer(t *sql.Tx) error {
 	return e
 }
 
-func validateSubmissionImages(images []ai.Image) error {
+func validateSubmissionImages(images []ai.ImageContent) error {
 	if len(images) > 4 {
 		return errors.New("too many images (max 4)")
 	}
 	const maxTotal = 24 << 20
 	total := 0
 	for _, im := range images {
-		switch im.MediaType {
+		switch im.MimeType {
 		case "image/png", "image/jpeg", "image/webp", "image/gif":
 		default:
 			return errors.New("unsupported image media type")
 		}
-		data, err := base64.StdEncoding.DecodeString(im.Base64)
+		data, err := base64.StdEncoding.DecodeString(im.Data)
 		if err != nil || len(data) == 0 || len(data) > 10<<20 {
 			return errors.New("invalid image data")
 		}
@@ -833,7 +833,7 @@ func validateSubmissionImages(images []ai.Image) error {
 	return nil
 }
 
-func marshalSubmissionImages(images []ai.Image) string {
+func marshalSubmissionImages(images []ai.ImageContent) string {
 	if len(images) == 0 {
 		return ""
 	}
@@ -844,11 +844,11 @@ func marshalSubmissionImages(images []ai.Image) string {
 	return string(b)
 }
 
-func unmarshalSubmissionImages(raw string) []ai.Image {
+func unmarshalSubmissionImages(raw string) []ai.ImageContent {
 	if raw == "" {
 		return nil
 	}
-	var out []ai.Image
+	var out []ai.ImageContent
 	if json.Unmarshal([]byte(raw), &out) != nil {
 		return nil
 	}

@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/overlay"
 	"github.com/QinYangWang/brus/components/theme"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,7 +53,7 @@ func seedRedesignReview(a *app) {
 	a.snap = durable.Snapshot{
 		Session:   durable.Session{ID: "s1", Workspace: "brus", Title: "Fix retry backoff in HTTP client", Status: "waiting", Model: a.info.Models[0], Run: "r2", Effort: "high", Mode: "ask"},
 		Approval:  "task-2",
-		Arguments: `{"path":"client/client.go","old":"time.Sleep(time.Second)"}`,
+		Arguments: `{"path":"client/client.go","edits":[{"oldText":"time.Sleep(time.Second)","newText":"delay := min(time.Second, 30*time.Second)"}]}`,
 		Change:    &durable.Change{Path: "client/client.go", Task: "task-2", Original: orig, Proposed: prop},
 		Usage:     ai.Usage{Input: 18420, Output: 2130},
 		Tasks: []durable.Task{
@@ -61,17 +61,13 @@ func seedRedesignReview(a *app) {
 			{ID: "t2", Kind: "tool", State: "waiting", Path: "client/retry_test.go"},
 		},
 		Entries: []durable.Entry{
-			{ID: 1, RunID: "r1", Status: "completed", Created: now - 900, Finished: now - 878, Message: ai.Message{Role: "user", Content: "Find where HTTP retries happen in our client and explain why 502s are retried immediately."}},
-			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "r1c1", Function: ai.Function{Name: "grep", Arguments: `{"query":"retry","path":"client"}`}}}}},
-			{ID: 3, RunID: "r1", Status: "completed", Created: now - 879, Finished: now - 878, Message: ai.Message{Role: "assistant", Content: "Retries are handled in `do` inside `client/client.go` with a fixed one-second sleep and no backoff."}},
-			{ID: 4, RunID: "r2", Status: "waiting", Created: now - 32, Message: ai.Message{Role: "user", Content: "Add capped exponential backoff with full jitter, respect context cancellation, and cap at 5 attempts."}},
-			{ID: 5, RunID: "r2", Status: "waiting", Created: now - 30, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-				{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"client/client.go"}`}},
-				{ID: "c2", Function: ai.Function{Name: "grep", Arguments: `{"query":"do(ctx","path":"client"}`}},
-				{ID: "c3", Function: ai.Function{Name: "edit", Arguments: `{"path":"client/client.go","old":"time.Sleep(time.Second)","content":"delay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\ttimer := time.NewTimer(delay/2)\n\tselect {\n\tcase <-ctx.Done():\n\tcase <-timer.C:\n\t}"}`}},
-			}}},
-			{ID: 6, RunID: "r2", Status: "waiting", Created: now - 28, Message: ai.Message{Role: "tool", CallID: "c1", Content: "package client ..."}},
-			{ID: 7, RunID: "r2", Status: "waiting", Created: now - 26, Message: ai.Message{Role: "assistant", Content: "I replaced the fixed sleep with exponential backoff capped at 30s and full jitter, using a timer so cancellation stops the wait cleanly.\n\n- Backoff starts at 1s and never exceeds 30s.\n- Context cancellation returns `ctx.Err()` immediately.\n\nThe edit to `client/client.go` is ready for review."}},
+			{ID: 1, RunID: "r1", Status: "completed", Created: now - 900, Finished: now - 878, Message: ai.NewUserMessage("Find where HTTP retries happen in our client and explain why 502s are retried immediately.")},
+			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: assistantMsg("", callMsg("r1c1", "grep", `{"pattern":"retry","path":"client"}`))},
+			{ID: 3, RunID: "r1", Status: "completed", Created: now - 879, Finished: now - 878, Message: assistantMsg("Retries are handled in `do` inside `client/client.go` with a fixed one-second sleep and no backoff.")},
+			{ID: 4, RunID: "r2", Status: "waiting", Created: now - 32, Message: ai.NewUserMessage("Add capped exponential backoff with full jitter, respect context cancellation, and cap at 5 attempts.")},
+			{ID: 5, RunID: "r2", Status: "waiting", Created: now - 30, Message: assistantMsg("", callMsg("c1", "read", `{"path":"client/client.go"}`), callMsg("c2", "grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("c3", "edit", `{"path":"client/client.go","edits":[{"oldText":"time.Sleep(time.Second)","newText":"delay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\ttimer := time.NewTimer(delay/2)\n\tselect {\n\tcase <-ctx.Done():\n\tcase <-timer.C:\n\t}"}]}`))},
+			{ID: 6, RunID: "r2", Status: "waiting", Created: now - 28, Message: toolMsg("c1", "package client ...")},
+			{ID: 7, RunID: "r2", Status: "waiting", Created: now - 26, Message: assistantMsg("I replaced the fixed sleep with exponential backoff capped at 30s and full jitter, using a timer so cancellation stops the wait cleanly.\n\n- Backoff starts at 1s and never exceeds 30s.\n- Context cancellation returns `ctx.Err()` immediately.\n\nThe edit to `client/client.go` is ready for review.")},
 		},
 	}
 }
@@ -138,24 +134,19 @@ func TestNewTaskScreenRedesign(t *testing.T) {
 	seedRedesignShell(a)
 	v := newDesktopTester(a, false)
 
-	if !v.HasText("What would you like to do?") || !v.HasText("Map project structure and entrypoints") {
-		t.Fatal("new-task hero or starters missing", v.Texts())
-	}
-	if v.HasText("Customize avatar") {
-		t.Fatal("welcome hero customize pill should be removed above What would you like to do?")
+	if v.HasText("What would you like to do?") || v.HasText("Map project structure and entrypoints") || v.HasText("Customize avatar") {
+		t.Fatal("new-task hero and starters should be removed", v.Texts())
 	}
 	send, ok := accessButton(v.AccessAll(), "Send")
 	if !ok || !send.Disabled {
 		t.Fatalf("empty composer should have disabled send: %+v ok=%v", send, ok)
 	}
-	// Starters fill the draft rather than auto-submitting.
-	if err := v.Click("Map project structure and entrypoints"); err != nil {
-		t.Fatal(err)
-	}
-	a.syncState()
+	v.Click(testTr(a, "msgLabel"))
+	v.Type("hello")
 	v.Frame()
-	if a.input != "Map project structure and entrypoints" || a.snap.Session.ID != "" {
-		t.Fatalf("starter should only fill draft: input=%q session=%q", a.input, a.snap.Session.ID)
+	send, ok = accessButton(v.AccessAll(), "Send")
+	if !ok || send.Disabled {
+		t.Fatalf("populated composer should enable send: %+v ok=%v", send, ok)
 	}
 	send, ok = accessButton(v.AccessAll(), "Send")
 	if !ok || send.Disabled {
@@ -228,7 +219,7 @@ func TestWorkingReviewScreenRedesign(t *testing.T) {
 	}
 
 	saveDesktopPreview(t, "screen-2-changes-review", func() *ui.Tester {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "files", sideTabs: []string{"files"}, panel: 0}
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "review", sideTabs: []string{"review"}, panel: 0}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		pv := newDesktopTester(b, false)
@@ -236,7 +227,7 @@ func TestWorkingReviewScreenRedesign(t *testing.T) {
 		return pv
 	})
 	saveDesktopPreview(t, "screen-2-changes-review-dark", func() *ui.Tester {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "files", sideTabs: []string{"files"}, panel: 0}
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "review", sideTabs: []string{"review"}, panel: 0}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		pv := newDesktopTester(b, true)
@@ -260,8 +251,8 @@ func TestWorkingReviewScreenRedesign(t *testing.T) {
 		return pv
 	})
 	saveDesktopPreview(t, "screen-4-terminal", func() *ui.Tester {
-		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "terminal", sideTabs: []string{"files", "terminal"}, newTerminal: func(dir string) (*dcomp.TerminalSession, error) {
-			return dcomp.NewMockTerminalSession("zsh — brus", dir, "Ghostty terminal ready (mocked in headless test).", nil), nil
+		b := &app{host: "Local", chosen: true, sideOpen: true, sideTab: "terminal", sideTabs: []string{"files", "terminal"}, newTerminal: func(dir string) (*components.TerminalSession, error) {
+			return components.NewMockTerminalSession("zsh — brus", dir, "Ghostty terminal ready (mocked in headless test).", nil), nil
 		}}
 		seedRedesignShell(b)
 		seedRedesignReview(b)
@@ -312,8 +303,8 @@ func TestRedesignNoUnboundSignalWarnings(t *testing.T) {
 	v.Frame()
 	a.summaryOpen = false
 	a.sideOpen = true
-	a.newTerminal = func(dir string) (*dcomp.TerminalSession, error) {
-		return dcomp.NewMockTerminalSession("zsh", dir, "", nil), nil
+	a.newTerminal = func(dir string) (*components.TerminalSession, error) {
+		return components.NewMockTerminalSession("zsh", dir, "", nil), nil
 	}
 	a.setSideTab("terminal")
 	a.syncState()
@@ -358,7 +349,7 @@ func TestWindowsTitleBarAndRightPaneClearance(t *testing.T) {
 			if !ok {
 				t.Fatal("Summary toggle missing")
 			}
-			paneLeft := float32(1240) - min(float32(540), max(float32(340), float32(1240)*0.36))
+			paneLeft := float32(1240) - min(float32(920), max(float32(620), float32(1240)*0.5))
 			if sum.X+sum.W > paneLeft-2 || paneLeft-(sum.X+sum.W) > 16 {
 				t.Fatalf("center toolbar right gap wrong: summaryRight=%.1f paneLeft=%.1f", sum.X+sum.W, paneLeft)
 			}
@@ -372,17 +363,28 @@ func TestWindowsTitleBarAndRightPaneClearance(t *testing.T) {
 }
 
 func TestSideTabsDeduplicateCanonicalIDs(t *testing.T) {
-	a := &app{}
+	a := &app{lang: 2}
 	a.setSideTab(testTr(a, "kindChange"))
 	a.setSideTab("changes")
 	a.setSideTab(testTr(a, "tabFiles"))
 	a.setSideTab("files")
+	a.setSideTab("files-changes")
+	a.setSideTab("审查")
 	a.setSideTab(testTr(a, "tabNew"))
 	a.setSideTab("new")
 	a.setSideTab(testTr(a, "tabTerminal"))
 	a.setSideTab("terminal")
-	if len(a.sideTabs) != 3 {
+	if len(a.sideTabs) != 4 {
 		t.Fatalf("canonical duplicate tabs created: %v", a.sideTabs)
+	}
+	if canonicalSideTab("files-changes") != "files" || canonicalSideTab("文件与变更") != "files" || canonicalSideTab("files") != "files" {
+		t.Fatal("files aliases must canonicalize to files")
+	}
+	if canonicalSideTab("review") != "review" || canonicalSideTab("审查") != "review" || canonicalSideTab("changes") != "review" {
+		t.Fatal("review aliases must canonicalize to review")
+	}
+	if a.sideTabLabel("files") != a.tr("tabFiles") || a.sideTabLabel("review") != a.tr("review") || a.sideTabLabel("files") == a.sideTabLabel("review") {
+		t.Fatalf("unexpected files/review labels: %q %q", a.sideTabLabel("files"), a.sideTabLabel("review"))
 	}
 }
 

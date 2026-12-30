@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QinYangWang/brus/desktop/dogart"
+	"github.com/QinYangWang/brus/components/dogart"
 )
 
 const preferencesFileName = "preferences.json"

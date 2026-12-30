@@ -52,7 +52,7 @@ func local(magpieKey string) (*durable.Runtime, error) {
 		}
 		path = filepath.Join(home, ".brus", "brus.db")
 	}
-	providers := map[string]ai.Provider{}
+	models := map[string]durable.ModelEndpoint{}
 	var providerName string
 	m, api := os.Getenv("BRUS_MODEL"), os.Getenv("BRUS_API")
 	if api == "magpie" || api == "" && m == "" && magpieKey != "" {
@@ -62,7 +62,7 @@ func local(magpieKey string) (*durable.Runtime, error) {
 			base = os.Getenv("BRUS_ENDPOINT")
 		}
 		var err error
-		providers, err = magpieProviders(base, magpieKey, m)
+		models, err = magpieProviders(base, magpieKey, m)
 		if err != nil {
 			return nil, err
 		}
@@ -104,24 +104,23 @@ func local(magpieKey string) (*durable.Runtime, error) {
 				key = k
 			}
 		}
-		var rate ai.Rate
-		if s := os.Getenv("BRUS_RATE"); s != "" {
-			if e := json.Unmarshal([]byte(s), &rate); e != nil {
-				return nil, e
-			}
-		}
-		base := ai.Chat{URL: endpoint, Key: key, Rate: rate}
+		nativeAPI := ai.APIOpenAICompletions
 		switch api {
 		case "responses":
-			providers[m] = ai.Responses{Chat: base}
+			nativeAPI = ai.APIOpenAIResponses
 		case "anthropic":
-			providers[m] = ai.Anthropic{Chat: base}
+			nativeAPI = ai.APIAnthropicMessages
 		case "gemini-native":
-			providers[m] = ai.Gemini{Chat: base}
+			nativeAPI = ai.API("google-generative-ai")
 		case "azure":
-			providers[m] = ai.Azure{Chat: base}
-		default:
-			providers[m] = base
+			nativeAPI = ai.APIAzureOpenAIResponses
+		}
+		models[m] = durable.ModelEndpoint{
+			Model: ai.Model{
+				ID: m, Name: m, API: nativeAPI, Provider: providerName, BaseURL: endpoint,
+				Input: []string{"text", "image"}, ContextWindow: 128000, MaxTokens: 16384,
+			},
+			Options: ai.StreamOptions{APIKey: key, BaseURL: endpoint},
 		}
 	}
 	var skillsDirs []string
@@ -152,7 +151,7 @@ func local(magpieKey string) (*durable.Runtime, error) {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		allSkillDirs = append(allSkillDirs, filepath.Join(home, ".agents", "skills"))
 	}
-	registry := tools.Core(tools.CoreOptions{SkillsDirs: allSkillDirs, PiBuiltins: true})
+	registry := tools.Builtins(tools.Options{SkillsDirs: allSkillDirs})
 	if settings.Delegate {
 		registry["delegate"] = tools.Delegate()
 	}
@@ -212,7 +211,9 @@ func local(magpieKey string) (*durable.Runtime, error) {
 		ApplySettings: func(next durable.RuntimeSettings) (agent.ToolGate, string, string, error) {
 			return buildGateChain(configDir, next)
 		},
-		Engine: agent.Engine{Providers: providers, Tools: registry, BeforeToolCall: gateChain},
+		Tools:          registry,
+		Models:         models,
+		BeforeToolCall: gateChain,
 	})
 }
 

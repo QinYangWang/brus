@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QinYangWang/brus/components"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/QinYangWang/brus/components/overlay"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
-	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -264,7 +264,7 @@ func (a *app) squadDialog() {
 		title = a.tr("editSquadMember")
 		submit = a.tr("save")
 	}
-	dcomp.SquadDialog(dcomp.SquadDialogProps{
+	components.SquadDialog(components.SquadDialogProps{
 		Open:            a.squadDialogOpenSig,
 		Rev:             a.rev,
 		PickerOpen:      a.squadPickerOpenSig,

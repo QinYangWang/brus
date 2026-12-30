@@ -118,40 +118,40 @@ func TestSessionLogicalCwdContinuityAndBoundaryReset(t *testing.T) {
 	}
 	outside := t.TempDir()
 
-	b := Bash()
+	b := Builtins(Options{})["bash"]
 	ctx := WithShellSession(t.Context(), "sess-cwd-test")
 	t.Cleanup(func() { ResetShellSession("sess-cwd-test") })
 
 	// 1. cd persists across calls (including trailing comment).
-	out1, err := b.Stream(ctx, realWS, `{"command":"cd pkg/api # move into subdir"}`, nil)
-	if err != nil || strings.HasPrefix(out1, "error:") {
-		t.Fatalf("cd failed: out=%q err=%v", out1, err)
+	out1, err := b.Execute(ctx, realWS, `{"command":"cd pkg/api # move into subdir"}`, nil)
+	if err != nil || strings.HasPrefix(out1.Content, "error:") {
+		t.Fatalf("cd failed: out=%q err=%v", out1.Content, err)
 	}
-	out2, err := b.Stream(ctx, realWS, `{"command":"pwd -P"}`, nil)
-	if err != nil || strings.TrimSpace(out2) != sub {
-		t.Fatalf("expected persisted cwd %q, got %q (err=%v)", sub, out2, err)
+	out2, err := b.Execute(ctx, realWS, `{"command":"pwd -P"}`, nil)
+	if err != nil || strings.TrimSpace(out2.Content) != sub {
+		t.Fatalf("expected persisted cwd %q, got %q (err=%v)", sub, out2.Content, err)
 	}
 
 	// 2. Non-zero exit after cd preserves both exact exit code and updated cwd.
-	out3, err := b.Stream(ctx, realWS, `{"command":"cd .. && exit 7"}`, nil)
-	if err != nil || !strings.HasPrefix(out3, "error: Command exited with code 7") {
-		t.Fatalf("expected exit code 7, got %q (err=%v)", out3, err)
+	out3, err := b.Execute(ctx, realWS, `{"command":"cd .. && exit 7"}`, nil)
+	if err != nil || !strings.HasPrefix(out3.Content, "error: Command exited with code 7") || !out3.IsError {
+		t.Fatalf("expected exit code 7, got %+v (err=%v)", out3, err)
 	}
-	out4, err := b.Stream(ctx, realWS, `{"command":"pwd -P"}`, nil)
-	if err != nil || strings.TrimSpace(out4) != filepath.Join(realWS, "pkg") {
-		t.Fatalf("expected cwd %q after exit 7, got %q", filepath.Join(realWS, "pkg"), out4)
+	out4, err := b.Execute(ctx, realWS, `{"command":"pwd -P"}`, nil)
+	if err != nil || strings.TrimSpace(out4.Content) != filepath.Join(realWS, "pkg") {
+		t.Fatalf("expected cwd %q after exit 7, got %q", filepath.Join(realWS, "pkg"), out4.Content)
 	}
 
 	// 3. Escaping outside workspace resets cwd back to workspace root and appends notice.
 	cdOutsideJSON, _ := json.Marshal(map[string]any{
 		"command": `cd "` + filepath.ToSlash(outside) + `"`,
 	})
-	out5, err := b.Stream(ctx, realWS, string(cdOutsideJSON), nil)
-	if err != nil || !strings.Contains(out5, "[Shell cwd was reset to ") {
-		t.Fatalf("expected cwd reset notice, got %q (err=%v)", out5, err)
+	out5, err := b.Execute(ctx, realWS, string(cdOutsideJSON), nil)
+	if err != nil || !strings.Contains(out5.Content, "[Shell cwd was reset to ") {
+		t.Fatalf("expected cwd reset notice, got %q (err=%v)", out5.Content, err)
 	}
-	out6, err := b.Stream(ctx, realWS, `{"command":"pwd -P"}`, nil)
-	if err != nil || strings.TrimSpace(out6) != realWS {
-		t.Fatalf("expected cwd reset to %q, got %q", realWS, out6)
+	out6, err := b.Execute(ctx, realWS, `{"command":"pwd -P"}`, nil)
+	if err != nil || strings.TrimSpace(out6.Content) != realWS {
+		t.Fatalf("expected cwd reset to %q, got %q", realWS, out6.Content)
 	}
 }

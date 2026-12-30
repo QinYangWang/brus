@@ -15,14 +15,14 @@ import (
 func TestGroupTurnsAndTraceRows(t *testing.T) {
 	base := time.Date(2026, 12, 18, 17, 28, 0, 0, time.Local).Unix()
 	entries := []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.Message{Role: "user", Content: "Question one"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c1", Function: ai.Function{Name: "edit", Arguments: `{"path":"main.go","old":"a\nb","content":"x\ny\nz"}`}}, {ID: "c2", Function: ai.Function{Name: "shell", Arguments: `{"command":"go test ./..."}`}}}}},
-		{ID: 3, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: ai.Message{Role: "tool", CallID: "c1", Content: "ok"}},
-		{ID: 4, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: ai.Message{Role: "tool", CallID: "c2", Content: "PASS"}},
-		{ID: 5, RunID: "r1", Status: "completed", Created: base - 2, Finished: base, Message: ai.Message{Role: "assistant", Content: "**Answer**"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.NewUserMessage("Question one")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: assistantMsg("", callMsg("c1", "edit", `{"path":"main.go","edits":[{"oldText":"a\nb","newText":"x\ny\nz"}]}`), callMsg("c2", "bash", `{"command":"go test ./..."}`))},
+		{ID: 3, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: toolMsg("c1", "ok")},
+		{ID: 4, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: toolMsg("c2", "PASS")},
+		{ID: 5, RunID: "r1", Status: "completed", Created: base - 2, Finished: base, Message: assistantMsg("**Answer**")},
 	}
 	turns := groupTurns(entries, "", "")
-	if len(turns) != 1 || turns[0].Answer == nil || turns[0].Answer.Message.Content != "**Answer**" || turns[0].User == nil {
+	if len(turns) != 1 || turns[0].Answer == nil || ai.MessageText(turns[0].Answer.Message) != "**Answer**" || turns[0].User == nil {
 		t.Fatalf("bad turn grouping: %+v", turns)
 	}
 	rows := buildTraceRows(turns[0])
@@ -43,8 +43,8 @@ func TestConversationScrollbarAndActionsClearOfContent(t *testing.T) {
 	a := &app{host: "Local", chosen: true}
 	a.snap.Session = durable.Session{ID: "s1", Model: "demo", Status: "completed"}
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.Message{Role: "user", Content: "Who are you"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.Message{Role: "assistant", Content: "Body\n\n```sh\nexport BRUS_URL=http://127.0.0.1:7331\n```\n\nMore body"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.NewUserMessage("Who are you")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: assistantMsg("Body\n\n```sh\nexport BRUS_URL=http://127.0.0.1:7331\n```\n\nMore body")},
 	}
 	v := conversationTester(a, 900, 700)
 	v.Frame()
@@ -101,7 +101,7 @@ func TestConversationDragToEndWithFloatingPrompt(t *testing.T) {
 	a := &app{chosen: true, host: "Local", info: durable.Info{Workspaces: []string{"demo"}, Models: []string{"test"}}}
 	a.snap.Session = durable.Session{ID: "s", Model: "test", Status: "completed"}
 	for i := range 40 {
-		a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: int64(i + 1), RunID: fmt.Sprint(i), Message: ai.Message{Role: "assistant", Content: strings.Repeat("Body\n\n", i%5+1) + fmt.Sprintf("Reply %d", i)}})
+		a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: int64(i + 1), RunID: fmt.Sprint(i), Message: assistantMsg(strings.Repeat("Body\n\n", i%5+1) + fmt.Sprintf("Reply %d", i))})
 	}
 	v := ui.NewTester(a.view, 1200, 670)
 	settle := func() {
@@ -153,7 +153,7 @@ func TestConversationDragToEndWithFloatingPrompt(t *testing.T) {
 	}
 	v.Resize(900, 670)
 	checkEnd()
-	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 41, RunID: "next", Message: ai.Message{Role: "assistant", Content: "New reply"}})
+	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 41, RunID: "next", Message: assistantMsg("New reply")})
 	a.syncState()
 	settle()
 	last, ok := v.Find(testTr(a, "copyReply") + ":40")
@@ -174,13 +174,10 @@ func TestDuplicateTraceRowKeysAndPersistedFailureReason(t *testing.T) {
 		Session: durable.Session{ID: "s1", Model: "demo", Status: "failed", Run: "r1"},
 		Error:   "turn limit",
 		Entries: []durable.Entry{
-			{ID: 1, RunID: "r1", Status: "failed", Message: ai.Message{Role: "user", Content: "check"}},
-			{ID: 2, RunID: "r1", Status: "failed", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-				{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"durable/store.go"}`}},
-				{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"durable/store.go"}`}},
-			}}},
-			{ID: 3, RunID: "r1", Status: "failed", Message: ai.Message{Role: "tool", CallID: "c1", Content: "part 1"}},
-			{ID: 4, RunID: "r1", Status: "failed", Message: ai.Message{Role: "tool", CallID: "c2", Content: "part 2"}},
+			{ID: 1, RunID: "r1", Status: "failed", Message: ai.NewUserMessage("check")},
+			{ID: 2, RunID: "r1", Status: "failed", Message: assistantMsg("", callMsg("c1", "read", `{"path":"durable/store.go"}`), callMsg("c2", "read", `{"path":"durable/store.go"}`))},
+			{ID: 3, RunID: "r1", Status: "failed", Message: toolMsg("c1", "part 1")},
+			{ID: 4, RunID: "r1", Status: "failed", Message: toolMsg("c2", "part 2")},
 		},
 	}
 	v := conversationTester(a, 900, 700)
@@ -195,9 +192,9 @@ func TestDuplicateTraceRowKeysAndPersistedFailureReason(t *testing.T) {
 
 func TestCompactionIsNotAUserPrompt(t *testing.T) {
 	entries := []durable.Entry{
-		{ID: 1, RunID: "r", Message: ai.Message{Role: "user", Content: "Real question"}},
-		{ID: 2, RunID: "r", Kind: "compaction", Message: ai.Message{Role: "user", Content: "<session_state> https://example.org </session_state>"}},
-		{ID: 3, RunID: "r", Message: ai.Message{Role: "assistant", Content: "Answer"}},
+		{ID: 1, RunID: "r", Message: ai.NewUserMessage("Real question")},
+		{ID: 2, RunID: "r", Kind: "compaction", Message: ai.NewUserMessage("<session_state> https://example.org </session_state>")},
+		{ID: 3, RunID: "r", Message: assistantMsg("Answer")},
 	}
 	turns := groupTurns(entries, "", "")
 	if len(turns) != 1 || turns[0].User != &entries[0] || turns[0].Answer != &entries[2] || len(promptSources(entries)) != 0 {
@@ -218,7 +215,7 @@ func TestCompactionIsNotAUserPrompt(t *testing.T) {
 }
 
 func TestTraceIncludesBatchReadTargets(t *testing.T) {
-	call := ai.Call{Function: ai.Function{Name: "read", Arguments: `{"sections":[{"path":"main.go","symbol":"Run"},{"path":"cfg","offset":3}]}`}}
+	call := callMsg("", "read", `{"sections":[{"path":"main.go","symbol":"Run"},{"path":"cfg","offset":3}]}`)
 	if row := buildTraceRowForCall(call, turnTrace{}, "en"); row.detail != "main.go#Run, cfg:3" {
 		t.Fatal(row.detail)
 	}

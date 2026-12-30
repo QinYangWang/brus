@@ -16,16 +16,19 @@ import (
 )
 
 type SessionActionRequest struct {
-	Action  string `json:"action"`
-	Title   string `json:"title,omitempty"`
-	Text    string `json:"text,omitempty"`
-	EntryID int64  `json:"entryId,omitempty"`
+	Action    string `json:"action"`
+	Title     string `json:"title,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	EntryID   int64  `json:"entryId,omitempty"`
 }
 
 type SessionActionResult struct {
 	ID      string               `json:"id"`
 	Text    string               `json:"text,omitempty"`
 	Entries []SessionActionEntry `json:"entries,omitempty"`
+	Context *ContextUsage        `json:"context,omitempty"`
 }
 
 type SessionActionEntry struct {
@@ -38,10 +41,15 @@ type SessionActionEntry struct {
 const maxSessionImportBytes = 32 << 20
 
 func (r *Runtime) SessionAction(ctx context.Context, id string, req SessionActionRequest) (SessionActionResult, error) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "context" {
+		u, err := r.contextUsage(ctx, id, req.Model, req.Workspace)
+		return SessionActionResult{ID: id, Context: &u}, err
+	}
 	if strings.TrimSpace(id) == "" {
 		return SessionActionResult{}, errors.New("session id required")
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "tree":
 		entries, err := r.sessionActionTree(ctx, id)
 		return SessionActionResult{ID: id, Entries: entries}, err
@@ -69,15 +77,6 @@ func (r *Runtime) SessionAction(ctx context.Context, id string, req SessionActio
 	default:
 		return SessionActionResult{}, fmt.Errorf("unknown session action %q", req.Action)
 	}
-}
-
-func loadSessionRow(t *sql.Tx, id string) (Session, error) {
-	var s Session
-	err := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(
-		&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status,
-		&s.Parent, &s.Effort, &s.Mode,
-	)
-	return s, err
 }
 
 func safeSessionActionMode(mode string) string {
@@ -109,18 +108,18 @@ func (r *Runtime) sessionActionTree(ctx context.Context, id string) ([]SessionAc
 			if err := rows.Scan(&item.ID, &item.ParentID, &kind, &raw); err != nil {
 				return err
 			}
-			var msg ai.Message
-			if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			msg, err := unmarshalChatMessage([]byte(raw))
+			if err != nil {
 				return err
 			}
-			item.Role = msg.Role
+			item.Role = messageRole(msg)
 			if kind != "" && kind != "message" {
 				item.Role = kind
 			}
 			if item.Role == "" {
 				item.Role = kind
 			}
-			item.Text = msg.Content
+			item.Text = ai.MessageText(msg)
 			out = append(out, item)
 		}
 		return rows.Err()
@@ -153,7 +152,7 @@ func loadBranchChainTx(t *sql.Tx, sessionID string, leaf sql.NullInt64) ([]Entry
 		if err := rows.Scan(&v.ID, &raw, &v.Tokens, &v.Stop, &v.RunID, &v.Status, &v.Created, &v.Finished, &v.ParentID, &v.Kind); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &v.Message); err != nil {
+		if v.Message, err = unmarshalChatMessage([]byte(raw)); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -196,7 +195,7 @@ func copyChainToSessionTx(t *sql.Tx, sourceID, newID, runID, title string, src S
 	var prevID sql.NullInt64
 	prevHash := ""
 	for _, entry := range chain {
-		rawBody, err := json.Marshal(entry.Message)
+		rawBody, err := marshalChatMessage(entry.Message)
 		if err != nil {
 			return err
 		}
@@ -290,15 +289,15 @@ func (r *Runtime) forkOrCloneSession(ctx context.Context, id, title string, entr
 			if err != nil {
 				return err
 			}
-			var msg ai.Message
-			if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			msg, err := unmarshalChatMessage([]byte(raw))
+			if err != nil {
 				return err
 			}
-			if kind != "message" || msg.Role != "user" {
+			if kind != "message" || messageRole(msg) != "user" {
 				return errors.New("fork entry must be a user message")
 			}
 			targetLeaf = parent
-			selectedText = msg.Content
+			selectedText = ai.MessageText(msg)
 		}
 		chain, err := loadBranchChainTx(t, id, targetLeaf)
 		if err != nil {
@@ -327,27 +326,60 @@ type piExportBase struct {
 	Timestamp string `json:"timestamp"`
 }
 
-func piMessageFromBrus(msg ai.Message, model, stop string, toolNames map[string]string) (map[string]any, map[string]string) {
-	timestamp := time.Now().UnixMilli()
-	switch msg.Role {
-	case "assistant":
-		content := make([]map[string]any, 0, len(msg.Calls)+2)
-		if msg.Reasoning != "" {
-			content = append(content, map[string]any{"type": "thinking", "thinking": msg.Reasoning})
+func piContentMaps(blocks []ai.ContentBlock) []map[string]any {
+	out := make([]map[string]any, 0, len(blocks))
+	for _, b := range blocks {
+		raw, err := json.Marshal(b)
+		if err != nil {
+			continue
 		}
-		if msg.Content != "" {
-			content = append(content, map[string]any{"type": "text", "text": msg.Content})
-		}
-		for _, call := range msg.Calls {
-			var args any
-			if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil || args == nil {
-				args = map[string]any{"raw": call.Function.Arguments}
+		var m map[string]any
+		if json.Unmarshal(raw, &m) == nil && m != nil {
+			if m["type"] == nil || m["type"] == "" {
+				m["type"] = "text"
 			}
-			content = append(content, map[string]any{
-				"type": "toolCall", "id": call.ID, "name": call.Function.Name, "arguments": args,
-			})
-			if toolNames != nil {
-				toolNames[call.ID] = call.Function.Name
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func piMessageFromBrus(msg ai.ChatMessage, model, stop string, toolNames map[string]string) (map[string]any, map[string]string) {
+	timestamp := time.Now().UnixMilli()
+	switch messageRole(msg) {
+	case "assistant":
+		am, _ := ai.AsAssistant(msg)
+		content := []map[string]any{}
+		calls := 0
+		if am != nil {
+			for _, b := range am.Content {
+				switch v := b.(type) {
+				case ai.ThinkingContent:
+					if v.Thinking != "" {
+						content = append(content, map[string]any{"type": "thinking", "thinking": v.Thinking})
+					}
+				case *ai.ThinkingContent:
+					if v != nil && v.Thinking != "" {
+						content = append(content, map[string]any{"type": "thinking", "thinking": v.Thinking})
+					}
+				default:
+					if tc, ok := toolCallBlock(b); ok {
+						args := any(tc.Arguments)
+						if tc.Arguments == nil {
+							args = map[string]any{}
+						}
+						content = append(content, map[string]any{"type": "toolCall", "id": tc.ID, "name": tc.Name, "arguments": args})
+						calls++
+						if toolNames != nil {
+							toolNames[tc.ID] = tc.Name
+						}
+					} else if cm := piContentMaps([]ai.ContentBlock{b}); len(cm) > 0 {
+						if tcv, ok := cm[0]["text"].(string); ok && tcv == "" {
+							continue
+						}
+						content = append(content, cm[0])
+					}
+				}
 			}
 		}
 		stopReason := msgStopReason(msg, stop)
@@ -364,34 +396,33 @@ func piMessageFromBrus(msg ai.Message, model, stop string, toolNames map[string]
 				"cost": map[string]any{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
 			},
 		}, toolNames
-	case "tool":
-		toolName := ""
-		if toolNames != nil {
-			toolName = toolNames[msg.CallID]
+	case "toolResult":
+		tr, _ := ai.AsToolResult(msg)
+		callID, toolName := "", ""
+		isErr := false
+		if tr != nil {
+			callID, toolName, isErr = tr.ToolCallID, tr.ToolName, tr.IsError
 		}
-		isError := strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg.Content)), "error")
+		if toolName == "" && toolNames != nil {
+			toolName = toolNames[callID]
+		}
+		text := ai.MessageText(msg)
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "error") {
+			isErr = true
+		}
 		return map[string]any{
 			"role":       "toolResult",
-			"toolCallId": msg.CallID,
+			"toolCallId": callID,
 			"toolName":   toolName,
-			"content":    []map[string]any{{"type": "text", "text": msg.Content}},
-			"isError":    isError,
+			"content":    piContentMaps(messageBlocks(msg)),
+			"isError":    isErr,
 			"timestamp":  timestamp,
 		}, toolNames
 	default:
-		var content any = msg.Content
-		if len(msg.Images) > 0 {
-			blocks := make([]map[string]any, 0, len(msg.Images)+1)
-			if msg.Content != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": msg.Content})
-			}
-			for _, img := range msg.Images {
-				mimeType := img.MediaType
-				if mimeType == "" {
-					mimeType = "image/png"
-				}
-				blocks = append(blocks, map[string]any{"type": "image", "data": img.Base64, "mimeType": mimeType})
-			}
+		text := ai.MessageText(msg)
+		var content any = text
+		blocks := piContentMaps(messageBlocks(msg))
+		if len(blocks) > 1 || (len(blocks) == 1 && blocks[0]["type"] != "text") {
 			content = blocks
 		}
 		return map[string]any{
@@ -402,12 +433,45 @@ func piMessageFromBrus(msg ai.Message, model, stop string, toolNames map[string]
 	}
 }
 
-func msgStopReason(msg ai.Message, stop string) string {
-	if len(msg.Calls) > 0 {
+func messageBlocks(m ai.ChatMessage) []ai.ContentBlock {
+	switch v := m.(type) {
+	case ai.SystemMessage:
+		return textBlocks(v.Content)
+	case *ai.SystemMessage:
+		if v != nil {
+			return textBlocks(v.Content)
+		}
+	case ai.UserMessage:
+		return v.Content
+	case *ai.UserMessage:
+		if v != nil {
+			return v.Content
+		}
+	case ai.AssistantMessage:
+		return v.Content
+	case *ai.AssistantMessage:
+		if v != nil {
+			return v.Content
+		}
+	case ai.ToolResultMessage:
+		return v.Content
+	case *ai.ToolResultMessage:
+		if v != nil {
+			return v.Content
+		}
+	}
+	return nil
+}
+
+func msgStopReason(msg ai.ChatMessage, stop string) string {
+	if len(assistantToolCalls(msg)) > 0 {
 		return "toolUse"
 	}
-	if stop == "length" {
+	if stop == "length" || stop == string(ai.StopLength) {
 		return "length"
+	}
+	if am, ok := ai.AsAssistant(msg); ok && am != nil && am.StopReason != "" {
+		return string(am.StopReason)
 	}
 	return "stop"
 }
@@ -462,12 +526,12 @@ func (r *Runtime) exportSessionJSONL(ctx context.Context, id string) (string, er
 			var line any
 			switch entry.Kind {
 			case "compaction":
-				summary := unwrapCompactionSummary(entry.Message.Content)
+				summary := unwrapCompactionSummary(ai.MessageText(entry.Message))
 				var firstKept int64
 				var tokensBefore int
 				if qerr := t.QueryRow(`SELECT coalesce(summary_md,''), coalesce(first_kept_entry_id,0), coalesce(tokens_before,0)
 					FROM branch_state WHERE entry_id=?`, entry.ID).Scan(&summary, &firstKept, &tokensBefore); qerr == nil && summary == "" {
-					summary = unwrapCompactionSummary(entry.Message.Content)
+					summary = unwrapCompactionSummary(ai.MessageText(entry.Message))
 				}
 				firstKeptID := base.ID
 				if mapped := piIDs[firstKept]; mapped != "" {
@@ -486,7 +550,7 @@ func (r *Runtime) exportSessionJSONL(ctx context.Context, id string) (string, er
 					piExportBase
 					FromID  string `json:"fromId"`
 					Summary string `json:"summary"`
-				}{base, "", entry.Message.Content}
+				}{base, "", ai.MessageText(entry.Message)}
 			default:
 				base.Type = "message"
 				msgMap, nextNames := piMessageFromBrus(entry.Message, src.Model, entry.Stop, toolNames)
@@ -551,15 +615,15 @@ func (r *Runtime) exportSessionHTML(ctx context.Context, id string) (string, err
 			return err
 		}
 		for _, entry := range chain {
-			role := entry.Message.Role
+			role := messageRole(entry.Message)
 			if entry.Kind != "" && entry.Kind != "message" {
 				role = entry.Kind
 			}
-			text := entry.Message.Content
-			if text == "" && len(entry.Message.Calls) > 0 {
-				parts := make([]string, 0, len(entry.Message.Calls))
-				for _, call := range entry.Message.Calls {
-					parts = append(parts, call.Function.Name+"("+call.Function.Arguments+")")
+			text := ai.MessageText(entry.Message)
+			if calls := assistantToolCalls(entry.Message); text == "" && len(calls) > 0 {
+				parts := make([]string, 0, len(calls))
+				for _, call := range calls {
+					parts = append(parts, call.Name+"("+call.RawArguments()+")")
 				}
 				text = strings.Join(parts, "\n")
 			}
@@ -620,26 +684,34 @@ type piImportMessage struct {
 	Summary    string          `json:"summary"`
 	ToolCallID string          `json:"toolCallId"`
 	CallID     string          `json:"tool_call_id"`
-	ToolCalls  []ai.Call       `json:"tool_calls"`
-	Reasoning  string          `json:"reasoning"`
-	Command    string          `json:"command"`
-	Output     string          `json:"output"`
+	ToolName   string          `json:"toolName"`
+	IsError    bool            `json:"isError"`
+	ToolCalls  []struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
+	Reasoning string `json:"reasoning"`
+	Command   string `json:"command"`
+	Output    string `json:"output"`
 }
 
-func parsePiContent(raw json.RawMessage) (text, reasoning string, images []ai.Image, calls []ai.Call, err error) {
+func parsePiBlocks(raw json.RawMessage) ([]ai.ContentBlock, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return "", "", nil, nil, nil
+		return []ai.ContentBlock{}, nil
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s, "", nil, nil, nil
+		return textBlocks(s), nil
 	}
 	var blocks []json.RawMessage
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", "", nil, nil, errors.New("message content must be a string or array")
+		return nil, errors.New("message content must be a string or array")
 	}
-	var textParts, thinkingParts []string
+	out := make([]ai.ContentBlock, 0, len(blocks))
 	for _, blockRaw := range blocks {
 		var block struct {
 			Type      string          `json:"type"`
@@ -652,13 +724,13 @@ func parsePiContent(raw json.RawMessage) (text, reasoning string, images []ai.Im
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(blockRaw, &block); err != nil {
-			return "", "", nil, nil, err
+			return nil, err
 		}
 		switch block.Type {
 		case "text", "":
-			textParts = append(textParts, block.Text)
+			out = append(out, ai.TextBlock(block.Text))
 		case "thinking":
-			thinkingParts = append(thinkingParts, block.Thinking)
+			out = append(out, ai.ThinkingBlock(block.Thinking))
 		case "image":
 			mimeType := block.MimeType
 			if mimeType == "" {
@@ -668,70 +740,94 @@ func parsePiContent(raw json.RawMessage) (text, reasoning string, images []ai.Im
 			if idx := strings.Index(data, ","); strings.HasPrefix(data, "data:") && idx >= 0 {
 				data = data[idx+1:]
 			}
-			images = append(images, ai.Image{MediaType: mimeType, Base64: data})
+			out = append(out, ai.ImageContent{Type: "image", Data: data, MimeType: mimeType})
 		case "toolCall", "tool_call":
-			args := strings.TrimSpace(string(block.Arguments))
-			if args == "" || args == "null" {
-				args = "{}"
-			} else {
-				var argStr string
-				if json.Unmarshal(block.Arguments, &argStr) == nil {
-					args = argStr
+			args := map[string]any{}
+			rawArgs := strings.TrimSpace(string(block.Arguments))
+			if rawArgs != "" && rawArgs != "null" {
+				if json.Unmarshal(block.Arguments, &args) != nil {
+					var argStr string
+					if json.Unmarshal(block.Arguments, &argStr) == nil {
+						parsed := ai.ParseToolCallArguments(argStr)
+						if parsed.ArgumentsError == "" {
+							args = parsed.Arguments
+						}
+					} else {
+						parsed := ai.ParseToolCallArguments(rawArgs)
+						if parsed.ArgumentsError == "" {
+							args = parsed.Arguments
+						}
+					}
 				}
 			}
-			calls = append(calls, ai.Call{
-				ID: block.ID, Type: "function",
-				Function: ai.Function{Name: block.Name, Arguments: args},
-			})
+			if args == nil {
+				args = map[string]any{}
+			}
+			out = append(out, ai.NewToolCall(block.ID, block.Name, args))
 		}
 	}
-	return strings.Join(textParts, "\n"), strings.Join(thinkingParts, "\n"), images, calls, nil
+	return out, nil
 }
 
-func convertPiMessage(raw json.RawMessage) (ai.Message, string, error) {
+func convertPiMessage(raw json.RawMessage) (ai.ChatMessage, string, error) {
 	var m piImportMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
-		return ai.Message{}, "", errors.New("invalid Pi message entry")
+		return nil, "", errors.New("invalid Pi message entry")
 	}
-	text, reasoning, images, calls, err := parsePiContent(m.Content)
+	blocks, err := parsePiBlocks(m.Content)
 	if err != nil {
-		return ai.Message{}, "", err
+		return nil, "", err
 	}
-	if reasoning == "" {
-		reasoning = m.Reasoning
+	for _, tc := range m.ToolCalls {
+		parsed := ai.ParseToolCallArguments(tc.Function.Arguments)
+		args := parsed.Arguments
+		if args == nil {
+			args = map[string]any{}
+		}
+		blocks = append(blocks, ai.NewToolCall(tc.ID, tc.Function.Name, args))
 	}
-	calls = append(calls, m.ToolCalls...)
+	text := ai.MessageText(ai.UserMessage{Content: blocks})
 	switch m.Role {
 	case "user":
-		return ai.Message{Role: "user", Content: text, Images: images}, "message", nil
+		return ai.UserMessage{Role: "user", Content: blocks}, "message", nil
 	case "assistant":
-		return ai.Message{Role: "assistant", Content: text, Reasoning: reasoning, Images: images, Calls: calls}, "message", nil
+		stop := ai.StopStop
+		for _, b := range blocks {
+			if _, ok := toolCallBlock(b); ok {
+				stop = ai.StopToolUse
+				break
+			}
+		}
+		return ai.AssistantMessage{Role: "assistant", Content: blocks, StopReason: stop}, "message", nil
 	case "toolResult", "tool":
 		callID := m.ToolCallID
 		if callID == "" {
 			callID = m.CallID
 		}
-		return ai.Message{Role: "tool", Content: text, CallID: callID}, "message", nil
+		return ai.ToolResultMessage{
+			Role: "toolResult", ToolCallID: callID, ToolName: m.ToolName,
+			Content: blocks, IsError: m.IsError,
+		}, "message", nil
 	case "compactionSummary":
 		summary := m.Summary
 		if summary == "" {
 			summary = text
 		}
-		return ai.Message{Role: "user", Content: wrapCompactionSummary(summary)}, "compaction", nil
+		return userTextMessage(wrapCompactionSummary(summary)), "compaction", nil
 	case "branchSummary":
 		summary := m.Summary
 		if summary == "" {
 			summary = text
 		}
-		return ai.Message{Role: "user", Content: summary}, "branch_summary", nil
+		return userTextMessage(summary), "branch_summary", nil
 	case "custom", "hookMessage":
-		return ai.Message{Role: "user", Content: text}, "message", nil
+		return userTextMessage(text), "message", nil
 	case "system":
-		return ai.Message{Role: "user", Content: text}, "message", nil
+		return ai.SystemMessage{Role: "system", Content: text}, "message", nil
 	case "bashExecution":
-		return ai.Message{Role: "user", Content: "Ran `" + m.Command + "`\n\n" + m.Output}, "message", nil
+		return userTextMessage("Ran `" + m.Command + "`\n\n" + m.Output), "message", nil
 	default:
-		return ai.Message{}, "", fmt.Errorf("unsupported Pi message role %q", m.Role)
+		return nil, "", fmt.Errorf("unsupported Pi message role %q", m.Role)
 	}
 }
 
@@ -843,7 +939,7 @@ func (r *Runtime) importSessionJSONL(ctx context.Context, targetID, text, title 
 	}
 
 	retained := make(map[string]bool)
-	converted := make(map[string]ai.Message)
+	converted := make(map[string]ai.ChatMessage)
 	kinds := make(map[string]string)
 	for _, node := range nodes {
 		rawID := string(node.ID)
@@ -857,22 +953,22 @@ func (r *Runtime) importSessionJSONL(ctx context.Context, targetID, text, title 
 			converted[rawID] = msg
 			kinds[rawID] = kind
 		case "compaction":
-			msg := ai.Message{Role: "user", Content: wrapCompactionSummary(node.Summary)}
+			msg := userTextMessage(wrapCompactionSummary(node.Summary))
 			retained[rawID] = true
 			converted[rawID] = msg
 			kinds[rawID] = "compaction"
 		case "branch_summary":
-			msg := ai.Message{Role: "user", Content: node.Summary}
+			msg := userTextMessage(node.Summary)
 			retained[rawID] = true
 			converted[rawID] = msg
 			kinds[rawID] = "branch_summary"
 		case "custom_message":
-			text, _, _, _, err := parsePiContent(node.Content)
+			blocks, err := parsePiBlocks(node.Content)
 			if err != nil {
 				return "", "", err
 			}
 			retained[rawID] = true
-			converted[rawID] = ai.Message{Role: "user", Content: text}
+			converted[rawID] = ai.UserMessage{Role: "user", Content: blocks}
 			kinds[rawID] = "message"
 		}
 	}
@@ -987,7 +1083,7 @@ func (r *Runtime) importSessionJSONL(ctx context.Context, targetID, text, title 
 			}
 			msg := converted[rawID]
 			kind := kinds[rawID]
-			rawBody, err := json.Marshal(msg)
+			rawBody, err := marshalChatMessage(msg)
 			if err != nil {
 				return err
 			}
@@ -1013,7 +1109,7 @@ func (r *Runtime) importSessionJSONL(ctx context.Context, targetID, text, title 
 				node := nodes[idx]
 				summary := node.Summary
 				if summary == "" {
-					summary = unwrapCompactionSummary(msg.Content)
+					summary = unwrapCompactionSummary(ai.MessageText(msg))
 				}
 				compactionRows = append(compactionRows, importedCompactionMeta{
 					rawID: rawID, newEntryID: newEntryID, summary: summary,

@@ -199,19 +199,15 @@ func parseChildOverrides(rawCall string) (readOnly *bool, maxTurns int) {
 	if strings.TrimSpace(rawCall) == "" {
 		return nil, 0
 	}
-	var c struct {
-		Function struct {
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	}
-	if json.Unmarshal([]byte(rawCall), &c) != nil {
+	c, err := parseToolCall(rawCall)
+	if err != nil {
 		return nil, 0
 	}
 	var a struct {
 		ReadOnly *bool `json:"readonly"`
 		MaxTurns int   `json:"max_turns"`
 	}
-	if json.Unmarshal([]byte(c.Function.Arguments), &a) != nil {
+	if json.Unmarshal([]byte(c.RawArguments()), &a) != nil {
 		return nil, 0
 	}
 	mt := 0

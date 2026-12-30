@@ -21,7 +21,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
@@ -40,7 +39,7 @@ const (
 	piFindDefaultLimit    = 1000
 	piLsDefaultLimit      = 500
 	piMaxImageDim         = 2000
-	piMaxImageBase64      = 3 * 1024 * 1024 // below agent maxToolImageBase64 (4 MiB)
+	piMaxImageBase64      = 3 * 1024 * 1024
 	piMaxImageFileBytes   = 32 << 20
 	piImageHeaderSniffLen = 4100
 	maxImagePixels        = 32_000_000
@@ -295,25 +294,25 @@ func piScaleImage(src image.Image, maxW, maxH int) image.Image {
 	return dst
 }
 
-func piProcessImage(ctx context.Context, data []byte, mimeType string) (ai.Image, []string, bool) {
+func piProcessImage(ctx context.Context, data []byte, mimeType string) (ai.ImageContent, []string, bool) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return ai.Image{}, []string{"[Image omitted: could not decode image.]"}, false
+		return ai.ImageContent{}, []string{"[Image omitted: could not decode image.]"}, false
 	}
 	if cfg.Width > maxImagePixels/cfg.Height {
-		return ai.Image{}, []string{"[Image omitted: image dimensions exceed safe limit]"}, false
+		return ai.ImageContent{}, []string{"[Image omitted: image dimensions exceed safe limit]"}, false
 	}
 	base64Fits := func(b []byte) bool { return base64.StdEncoding.EncodedLen(len(b)) <= piMaxImageBase64 }
 	supportedDirect := mimeType == "image/png" || mimeType == "image/jpeg" || mimeType == "image/gif" || mimeType == "image/webp"
 	if supportedDirect && cfg.Width <= piMaxImageDim && cfg.Height <= piMaxImageDim && base64Fits(data) {
-		return ai.Image{MediaType: mimeType, Base64: base64.StdEncoding.EncodeToString(data)}, nil, true
+		return ai.NewImageContent(base64.StdEncoding.EncodeToString(data), mimeType), nil, true
 	}
 	if err := ctx.Err(); err != nil {
-		return ai.Image{}, nil, false
+		return ai.ImageContent{}, nil, false
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return ai.Image{}, []string{"[Image omitted: could not convert to a supported inline image format.]"}, false
+		return ai.ImageContent{}, []string{"[Image omitted: could not convert to a supported inline image format.]"}, false
 	}
 	scaled := piScaleImage(src, piMaxImageDim, piMaxImageDim)
 	pickSmallest := func(img image.Image, qualities []int) []byte {
@@ -343,7 +342,7 @@ func piProcessImage(ctx context.Context, data []byte, mimeType string) (ai.Image
 		encoded = pickSmallest(scaled, []int{70, 50, 35})
 	}
 	if len(encoded) == 0 {
-		return ai.Image{}, []string{"[Image omitted: could not be resized below the inline image size limit.]"}, false
+		return ai.ImageContent{}, []string{"[Image omitted: could not be resized below the inline image size limit.]"}, false
 	}
 	outMime := "image/png"
 	if len(encoded) > 2 && encoded[0] == 0xff && encoded[1] == 0xd8 {
@@ -358,7 +357,7 @@ func piProcessImage(ctx context.Context, data []byte, mimeType string) (ai.Image
 		scale := float64(cfg.Width) / float64(outW)
 		hints = append(hints, fmt.Sprintf("[Image: original %dx%d, displayed at %dx%d. Multiply coordinates by %.2f to map to original image.]", cfg.Width, cfg.Height, outW, outH, scale))
 	}
-	return ai.Image{MediaType: outMime, Base64: base64.StdEncoding.EncodeToString(encoded)}, hints, true
+	return ai.NewImageContent(base64.StdEncoding.EncodeToString(encoded), outMime), hints, true
 }
 
 func piReadTextStream(ctx context.Context, r io.Reader, pathSpelling string, offset, limit *int) (string, *piTruncation, error) {
@@ -499,133 +498,166 @@ func piReadImageOutput(ctx context.Context, r io.Reader, shown string, mimeType 
 		return agent.ToolResult{}, err
 	}
 	if len(data) > piMaxImageFileBytes {
-		return agent.ToolResult{Text: fmt.Sprintf("Read image file %s [%s]\n[Image omitted: exceeds 32 MiB limit.]", shown, mimeType)}, nil
+		return agent.ToolResult{Content: fmt.Sprintf("Read image file %s [%s]\n[Image omitted: exceeds 32 MiB limit.]", shown, mimeType)}, nil
 	}
 	img, hints, ok := piProcessImage(ctx, data, mimeType)
 	if !ok {
-		return agent.ToolResult{Text: fmt.Sprintf("Read image file %s [%s]\n%s", shown, mimeType, strings.Join(hints, "\n"))}, nil
+		return agent.ToolResult{Content: fmt.Sprintf("Read image file %s [%s]\n%s", shown, mimeType, strings.Join(hints, "\n"))}, nil
 	}
-	note := fmt.Sprintf("Read image file %s [%s]", shown, img.MediaType)
+	note := fmt.Sprintf("Read image file %s [%s]", shown, img.MimeType)
 	if len(hints) > 0 {
 		note += "\n" + strings.Join(hints, "\n")
 	}
-	return agent.ToolResult{
-		Text:   note,
-		Images: []ai.Image{img},
-		StructuredContent: map[string]any{
-			"type":     "image",
-			"data":     img.Base64,
-			"mimeType": img.MediaType,
-			"note":     note,
-		},
-	}, nil
+	return agent.ToolResult{Content: note, Images: []ai.ImageContent{img}}, nil
 }
 
-func piReadTool(allowDir bool, skillsDirs []string) agent.Tool {
+func readTool(opts Options) agent.Tool {
 	desc := fmt.Sprintf("Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to %d lines or %dKB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
 		piDefaultMaxLines, piDefaultMaxBytes/1024)
-	props := map[string]any{
-		"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute inside workspace)"},
-		"offset": map[string]any{"type": "integer", "description": "Line number to start reading from (1-indexed)"},
-		"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to read"},
-	}
-	t := agent.Tool{
-		Schema: ai.Schema{
-			Name:        "read",
-			Description: desc,
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": props,
-				"required":   []string{"path"},
+	return agent.Tool{
+		Name:        "read",
+		Description: desc,
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute inside workspace)"},
+				"offset": map[string]any{"type": "integer", "description": "Line number to start reading from (1-indexed)"},
+				"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to read"},
 			},
+			"required": []string{"path"},
 		},
 		Replay:     agent.Safe,
 		Guidelines: []string{"Use read to examine files instead of cat or sed."},
-	}
-	run := func(ctx context.Context, root, raw string, rich bool) (agent.ToolResult, error) {
-		if err := ctx.Err(); err != nil {
-			return agent.ToolResult{}, err
-		}
-		var a struct {
-			Path   string `json:"path"`
-			Offset *int   `json:"offset"`
-			Limit  *int   `json:"limit"`
-		}
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return agent.ToolResult{}, err
-		}
-		if a.Path == "" {
-			return agent.ToolResult{}, errors.New("missing path")
-		}
-		if strings.HasPrefix(a.Path, "@skills/") {
-			s, err := openSkillFile(root, skillsDirs, a.Path)
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			if err := ctx.Err(); err != nil {
+				return agent.ToolResult{}, err
+			}
+			var a struct {
+				Path   string `json:"path"`
+				Offset *int   `json:"offset"`
+				Limit  *int   `json:"limit"`
+			}
+			if err := json.Unmarshal([]byte(raw), &a); err != nil {
+				return agent.ToolResult{}, err
+			}
+			if a.Path == "" {
+				return agent.ToolResult{}, errors.New("missing path")
+			}
+			if strings.HasPrefix(a.Path, "@skills/") {
+				s, err := openSkillFile(root, opts.SkillsDirs, a.Path)
+				if err != nil {
+					return agent.ToolResult{}, err
+				}
+				text, tr, err := piReadTextStream(ctx, strings.NewReader(s), a.Path, a.Offset, a.Limit)
+				var details any
+				if tr != nil {
+					details = map[string]any{"truncation": tr}
+				}
+				return agent.ToolResult{Content: text, Details: details}, err
+			}
+			relPath, err := normalizeWorkspacePath(root, a.Path)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			text, tr, err := piReadTextStream(ctx, strings.NewReader(s), a.Path, a.Offset, a.Limit)
+			relPath = filepath.Clean(relPath)
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			defer r.Close()
+			info, err := r.Stat(relPath)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			if !info.Mode().IsRegular() {
+				return agent.ToolResult{}, errors.New("regular file required")
+			}
+			f, err := r.Open(relPath)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			defer f.Close()
+			head := make([]byte, piImageHeaderSniffLen)
+			n, rerr := io.ReadFull(f, head)
+			if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
+				return agent.ToolResult{}, rerr
+			}
+			head = head[:n]
+			reader := io.MultiReader(bytes.NewReader(head), f)
+			if mimeType := piDetectImageMIME(head); mimeType != "" {
+				return piReadImageOutput(ctx, reader, a.Path, mimeType)
+			}
+			if isBinaryData(head) {
+				return agent.ToolResult{}, errors.New("binary file cannot be read as UTF-8 text")
+			}
+			text, tr, err := piReadTextStream(ctx, reader, a.Path, a.Offset, a.Limit)
 			var details any
 			if tr != nil {
 				details = map[string]any{"truncation": tr}
 			}
-			return agent.ToolResult{Text: text, Details: details}, err
-		}
-		relPath, err := normalizeWorkspacePath(root, a.Path)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		relPath = filepath.Clean(relPath)
-		r, err := os.OpenRoot(root)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		defer r.Close()
-		info, err := r.Stat(relPath)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		if info.IsDir() {
-			if !allowDir {
-				return agent.ToolResult{}, errors.New("regular file required")
+			return agent.ToolResult{Content: text, Details: details}, err
+		},
+	}
+}
+
+func writeTool() agent.Tool {
+	return agent.Tool{
+		Name:        "write",
+		Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
+				"content": map[string]any{"type": "string", "description": "Content to write to the file"},
+			},
+			"required": []string{"path", "content"},
+		},
+		Replay:     agent.Verify,
+		Guidelines: []string{"Use write only for new files or complete rewrites."},
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			var a struct {
+				Path    string  `json:"path"`
+				Content *string `json:"content"`
 			}
-			listed, err := listRootDir(r, relPath)
-			return agent.ToolResult{Text: listed}, err
-		}
-		if !info.Mode().IsRegular() {
-			return agent.ToolResult{}, errors.New("regular file required")
-		}
-		f, err := r.Open(relPath)
-		if err != nil {
-			return agent.ToolResult{}, err
-		}
-		defer f.Close()
-		head := make([]byte, piImageHeaderSniffLen)
-		n, rerr := io.ReadFull(f, head)
-		if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
-			return agent.ToolResult{}, rerr
-		}
-		head = head[:n]
-		reader := io.MultiReader(bytes.NewReader(head), f)
-		if mimeType := piDetectImageMIME(head); mimeType != "" {
-			return piReadImageOutput(ctx, reader, a.Path, mimeType)
-		}
-		if isBinaryData(head) {
-			return agent.ToolResult{}, errors.New("binary file cannot be read as UTF-8 text")
-		}
-		text, tr, err := piReadTextStream(ctx, reader, a.Path, a.Offset, a.Limit)
-		var details any
-		if tr != nil {
-			details = map[string]any{"truncation": tr}
-		}
-		return agent.ToolResult{Text: text, Details: details, StructuredContent: text}, err
+			if err := json.Unmarshal([]byte(raw), &a); err != nil {
+				return agent.ToolResult{}, err
+			}
+			if a.Path == "" {
+				return agent.ToolResult{}, errors.New("missing path")
+			}
+			if a.Content == nil {
+				return agent.ToolResult{}, errors.New("missing content")
+			}
+			if len(*a.Content) > maxWriteBytes {
+				return agent.ToolResult{}, errors.New("content exceeds 1 MiB")
+			}
+			relPath, err := normalizeWorkspacePath(root, a.Path)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			defer r.Close()
+			mu := fileMutationMutex(root, relPath)
+			mu.Lock()
+			defer mu.Unlock()
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := r.MkdirAll(dir, 0o755); err != nil {
+					return agent.ToolResult{}, err
+				}
+			}
+			if _, err := replace(ctx, r, relPath, *a.Content); err != nil {
+				return agent.ToolResult{}, err
+			}
+			text := fmt.Sprintf("saved %s (%d bytes)", relPath, len(*a.Content)) + diagnosticsWithRoot(r, relPath, *a.Content)
+			return agent.ToolResult{
+				Content: text,
+				Details: map[string]any{"path": relPath, "bytes": len(*a.Content)},
+			}, nil
+		},
 	}
-	t.Execute = func(ctx context.Context, root, raw string) (string, error) {
-		res, err := run(ctx, root, raw, false)
-		return res.Text, err
-	}
-	t.ExecuteRich = func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-		return run(ctx, root, raw, true)
-	}
-	return t
 }
 
 func piStripLeadingDotSlash(p string) string {
@@ -657,15 +689,6 @@ func piGlobMatch(pattern, relSlash, name string) (bool, error) {
 		ok = !ok
 	}
 	return ok, nil
-}
-
-func piFindPatternMatch(pattern, relSlash, name string) (bool, error) {
-	p := filepath.ToSlash(pattern)
-	p = piStripLeadingDotSlash(p)
-	if strings.Contains(p, "/") {
-		return doublestar.Match(p, relSlash)
-	}
-	return doublestar.Match(p, name)
 }
 
 func resolveWorkspaceSearchTarget(root, p string, wantDir bool) (string, string, string, *os.Root, os.FileInfo, error) {
@@ -710,8 +733,8 @@ func resolveWorkspaceSearchTarget(root, p string, wantDir bool) (string, string,
 	return rel, realRoot, searchAbs, r, info, nil
 }
 
-func piLsTool() agent.Tool {
-	schema := ai.Schema{
+func lsTool() agent.Tool {
+	return agent.Tool{
 		Name:        "ls",
 		Description: "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
 		Parameters: map[string]any{
@@ -721,109 +744,103 @@ func piLsTool() agent.Tool {
 				"limit": map[string]any{"type": "integer", "description": "Maximum number of entries to return (default: 500)"},
 			},
 		},
-	}
-	run := func(ctx context.Context, root, raw string) (string, map[string]any, error) {
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
-		}
-		var a struct {
-			Path  string `json:"path"`
-			Limit *int   `json:"limit"`
-		}
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", nil, err
-		}
-		rel, _, _, r, info, err := resolveWorkspaceSearchTarget(root, a.Path, true)
-		if err != nil {
-			return "", nil, err
-		}
-		defer r.Close()
-		if !info.IsDir() {
-			return "", nil, fmt.Errorf("Not a directory: %s", a.Path)
-		}
-		d, err := r.Open(rel)
-		if err != nil {
-			return "", nil, err
-		}
-		entries, err := d.ReadDir(-1)
-		d.Close()
-		if err != nil {
-			return "", nil, err
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			li, lj := strings.ToLower(entries[i].Name()), strings.ToLower(entries[j].Name())
-			if li != lj {
-				return li < lj
-			}
-			return entries[i].Name() < entries[j].Name()
-		})
-		limit := piLsDefaultLimit
-		if a.Limit != nil {
-			limit = max(1, *a.Limit)
-		}
-		results := make([]string, 0, min(len(entries), limit))
-		entryLimitReached := false
-		for _, ent := range entries {
-			if err := ctx.Err(); err != nil {
-				return "", nil, err
-			}
-			if len(results) >= limit {
-				entryLimitReached = true
-				break
-			}
-			fullRel := filepath.Join(rel, ent.Name())
-			st, serr := r.Stat(fullRel)
-			if serr != nil {
-				continue
-			}
-			suffix := ""
-			if st.IsDir() {
-				suffix = "/"
-			}
-			results = append(results, ent.Name()+suffix)
-		}
-		if len(results) == 0 {
-			return "(empty directory)", nil, nil
-		}
-		tr := piTruncateHead(strings.Join(results, "\n"), math.MaxInt, piDefaultMaxBytes)
-		out := tr.Content
-		var notices []string
-		details := map[string]any{}
-		if entryLimitReached {
-			notices = append(notices, fmt.Sprintf("%d entries limit reached. Use limit=%d for more", limit, limit*2))
-			details["entryLimitReached"] = limit
-		}
-		if tr.Truncated {
-			notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
-			details["truncation"] = tr
-		}
-		if len(notices) > 0 {
-			out += "\n\n[" + strings.Join(notices, ". ") + "]"
-		}
-		if len(details) == 0 {
-			details = nil
-		}
-		return out, details, nil
-	}
-	return agent.Tool{
-		Schema: schema,
 		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			out, _, err := run(ctx, root, raw)
-			return out, err
-		},
-		ExecuteRich: func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-			out, details, err := run(ctx, root, raw)
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			out, details, err := runLs(ctx, root, raw)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			return agent.ToolResult{Text: out, Content: out, Details: details}, nil
+			return agent.ToolResult{Content: out, Details: details}, nil
 		},
 	}
 }
 
-func piFindTool() agent.Tool {
-	schema := ai.Schema{
+func runLs(ctx context.Context, root, raw string) (string, map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	var a struct {
+		Path  string `json:"path"`
+		Limit *int   `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return "", nil, err
+	}
+	rel, _, _, r, info, err := resolveWorkspaceSearchTarget(root, a.Path, true)
+	if err != nil {
+		return "", nil, err
+	}
+	defer r.Close()
+	if !info.IsDir() {
+		return "", nil, fmt.Errorf("Not a directory: %s", a.Path)
+	}
+	d, err := r.Open(rel)
+	if err != nil {
+		return "", nil, err
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return "", nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		li, lj := strings.ToLower(entries[i].Name()), strings.ToLower(entries[j].Name())
+		if li != lj {
+			return li < lj
+		}
+		return entries[i].Name() < entries[j].Name()
+	})
+	limit := piLsDefaultLimit
+	if a.Limit != nil {
+		limit = max(1, *a.Limit)
+	}
+	results := make([]string, 0, min(len(entries), limit))
+	entryLimitReached := false
+	for _, ent := range entries {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if len(results) >= limit {
+			entryLimitReached = true
+			break
+		}
+		fullRel := filepath.Join(rel, ent.Name())
+		st, serr := r.Stat(fullRel)
+		if serr != nil {
+			continue
+		}
+		suffix := ""
+		if st.IsDir() {
+			suffix = "/"
+		}
+		results = append(results, ent.Name()+suffix)
+	}
+	if len(results) == 0 {
+		return "(empty directory)", nil, nil
+	}
+	tr := piTruncateHead(strings.Join(results, "\n"), math.MaxInt, piDefaultMaxBytes)
+	out := tr.Content
+	var notices []string
+	details := map[string]any{}
+	if entryLimitReached {
+		notices = append(notices, fmt.Sprintf("%d entries limit reached. Use limit=%d for more", limit, limit*2))
+		details["entryLimitReached"] = limit
+	}
+	if tr.Truncated {
+		notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
+		details["truncation"] = tr
+	}
+	if len(notices) > 0 {
+		out += "\n\n[" + strings.Join(notices, ". ") + "]"
+	}
+	if len(details) == 0 {
+		details = nil
+	}
+	return out, details, nil
+}
+
+func findTool() agent.Tool {
+	return agent.Tool{
 		Name:        "find",
 		Description: "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
 		Parameters: map[string]any{
@@ -835,32 +852,290 @@ func piFindTool() agent.Tool {
 			},
 			"required": []string{"pattern"},
 		},
+		Replay: agent.Safe,
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			out, details, err := runFind(ctx, root, raw)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			return agent.ToolResult{Content: out, Details: details}, nil
+		},
 	}
-	run := func(ctx context.Context, root, raw string) (string, map[string]any, error) {
+}
+
+func runFind(ctx context.Context, root, raw string) (string, map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	var a struct {
+		Pattern string `json:"pattern"`
+		Path    string `json:"path"`
+		Limit   *int   `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return "", nil, err
+	}
+	if a.Pattern == "" {
+		return "", nil, errors.New("missing pattern")
+	}
+	limit := piFindDefaultLimit
+	if a.Limit != nil {
+		limit = max(1, *a.Limit)
+	}
+	rel, realRoot, searchAbs, r, _, err := resolveWorkspaceSearchTarget(root, a.Path, true)
+	if err != nil {
+		return "", nil, err
+	}
+	defer r.Close()
+	gi := newGitIgnoreStack(realRoot)
+	if rel != "." {
+		d := filepath.ToSlash(rel)
+		for d != "." && d != "" {
+			gi.loadDir(realRoot, d)
+			parent := filepath.ToSlash(filepath.Dir(d))
+			if parent == d {
+				break
+			}
+			d = parent
+		}
+	}
+
+	pattern := a.Pattern
+	if filepath.Separator != '/' {
+		pattern = strings.ReplaceAll(pattern, "\\", "/")
+	}
+	pattern = piStripLeadingDotSlash(pattern)
+	ignoreCase := pattern == strings.ToLower(pattern)
+	isPathPattern := strings.Contains(pattern, "/")
+	matchPattern := pattern
+
+	errStopFind := errors.New("stop find walk")
+	var results []string
+	resultLimitReached := false
+	var mu sync.Mutex
+	conf := fastwalk.Config{Follow: false}
+	walkErr := fastwalk.Walk(&conf, searchAbs, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
-			return "", nil, err
+			return err
 		}
-		var a struct {
-			Pattern string `json:"pattern"`
-			Path    string `json:"path"`
-			Limit   *int   `json:"limit"`
+		mu.Lock()
+		stopped := resultLimitReached
+		mu.Unlock()
+		if stopped {
+			return errStopFind
 		}
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", nil, err
+		if walkErr != nil {
+			return nil
 		}
-		if a.Pattern == "" {
-			return "", nil, errors.New("missing pattern")
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
 		}
-		limit := piFindDefaultLimit
-		if a.Limit != nil {
-			limit = max(1, *a.Limit)
+		relFull, rerr := filepath.Rel(realRoot, p)
+		if rerr != nil {
+			return nil
 		}
-		rel, realRoot, searchAbs, r, _, err := resolveWorkspaceSearchTarget(root, a.Path, true)
+		relFullSlash := filepath.ToSlash(relFull)
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return fs.SkipDir
+			}
+			if relFullSlash != "." && gi.isIgnored(relFullSlash, true) {
+				return fs.SkipDir
+			}
+			if relFullSlash != "." {
+				gi.loadDir(realRoot, relFullSlash)
+			}
+		} else if gi.isIgnored(relFullSlash, false) {
+			return nil
+		}
+		relToSearch, rerr := filepath.Rel(searchAbs, p)
+		if rerr != nil || relToSearch == "." {
+			return nil
+		}
+		relSlash := filepath.ToSlash(relToSearch)
+		target := filepath.Base(relSlash)
+		if isPathPattern {
+			target = relSlash
+		}
+		ok, merr := piDoublestarSmartMatch(matchPattern, target, ignoreCase)
+		if merr != nil {
+			return merr
+		}
+		if !ok {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if resultLimitReached {
+			return errStopFind
+		}
+		if len(results) >= limit {
+			resultLimitReached = true
+			return errStopFind
+		}
+		outPath := relSlash
+		if d.IsDir() {
+			outPath += "/"
+		}
+		results = append(results, outPath)
+		return nil
+	})
+	if walkErr != nil && !errors.Is(walkErr, errStopFind) {
+		return "", nil, walkErr
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	sort.Strings(results)
+	if len(results) == 0 {
+		return "No files found matching pattern", nil, nil
+	}
+	tr := piTruncateHead(strings.Join(results, "\n"), math.MaxInt, piDefaultMaxBytes)
+	out := tr.Content
+	var notices []string
+	details := map[string]any{}
+	if resultLimitReached {
+		notices = append(notices, fmt.Sprintf("%d results limit reached. Use limit=%d for more, or refine pattern", limit, limit*2))
+		details["resultLimitReached"] = limit
+	}
+	if tr.Truncated {
+		notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
+		details["truncation"] = tr
+	}
+	if len(notices) > 0 {
+		out += "\n\n[" + strings.Join(notices, ". ") + "]"
+	}
+	if len(details) == 0 {
+		details = nil
+	}
+	return out, details, nil
+}
+
+func piDoublestarSmartMatch(pattern, target string, ignoreCase bool) (bool, error) {
+	ok, err := doublestar.Match(pattern, target)
+	if err != nil || ok || !ignoreCase {
+		return ok, err
+	}
+	return doublestar.Match(strings.ToLower(pattern), strings.ToLower(target))
+}
+
+func piTruncateLine(s string, maxChars int) (string, bool) {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s, false
+	}
+	return string(runes[:maxChars]) + "... [truncated]", true
+}
+
+type lineWindow struct{ lo, hi int }
+
+func grepTool() agent.Tool {
+	return agent.Tool{
+		Name: "grep",
+		Description: fmt.Sprintf("Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to %d matches or %dKB (whichever is hit first). Long lines are truncated to %d chars.",
+			piGrepDefaultLimit, piDefaultMaxBytes/1024, piGrepMaxLineLength),
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"pattern":    map[string]any{"type": "string", "description": "Search pattern (regex or literal string)"},
+				"path":       map[string]any{"type": "string", "description": "Directory or file to search (default: current directory)"},
+				"glob":       map[string]any{"type": "string", "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+				"ignoreCase": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
+				"literal":    map[string]any{"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
+				"context":    map[string]any{"type": "integer", "description": "Number of lines to show before and after each match (default: 0)"},
+				"limit":      map[string]any{"type": "integer", "description": "Maximum number of matches to return (default: 100)"},
+			},
+			"required": []string{"pattern"},
+		},
+		Replay: agent.Safe,
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			out, details, err := runGrep(ctx, root, raw)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			return agent.ToolResult{Content: out, Details: details}, nil
+		},
+	}
+}
+
+func runGrep(ctx context.Context, root, raw string) (string, map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	var a struct {
+		Pattern    string `json:"pattern"`
+		Path       string `json:"path"`
+		Glob       string `json:"glob"`
+		IgnoreCase bool   `json:"ignoreCase"`
+		Literal    bool   `json:"literal"`
+		Context    int    `json:"context"`
+		Limit      *int   `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return "", nil, err
+	}
+	if a.Pattern == "" {
+		return "", nil, errors.New("missing pattern")
+	}
+	contextValue := max(0, a.Context)
+	effectiveLimit := piGrepDefaultLimit
+	if a.Limit != nil {
+		effectiveLimit = max(1, *a.Limit)
+	}
+	globFilter := a.Glob
+	if globFilter != "" {
+		trimmed := globFilter
+		if strings.HasPrefix(trimmed, "!") {
+			trimmed = strings.TrimPrefix(trimmed, "!")
+		}
+		if !doublestar.ValidatePattern(piStripLeadingDotSlash(filepath.ToSlash(trimmed))) {
+			return "", nil, errors.New("invalid glob filter")
+		}
+	}
+
+	var re *regexp.Regexp
+	literalNeedle := a.Pattern
+	if !a.Literal {
+		expr := a.Pattern
+		if a.IgnoreCase {
+			expr = "(?i)" + expr
+		}
+		compiled, err := regexp.Compile(expr)
 		if err != nil {
-			return "", nil, err
+			return "", nil, fmt.Errorf("invalid regex: %w", err)
 		}
-		defer r.Close()
+		re = compiled
+	} else if a.IgnoreCase {
+		literalNeedle = strings.ToLower(a.Pattern)
+	}
+	matchLine := func(line string) bool {
+		if re != nil {
+			return re.MatchString(line)
+		}
+		if a.IgnoreCase {
+			return strings.Contains(strings.ToLower(line), literalNeedle)
+		}
+		return strings.Contains(line, literalNeedle)
+	}
+
+	rel, realRoot, searchAbs, r, info, err := resolveWorkspaceSearchTarget(root, a.Path, false)
+	if err != nil {
+		return "", nil, err
+	}
+	defer r.Close()
+	isDirectory := info.IsDir()
+
+	type fileEntry struct {
+		openRel    string
+		displayRel string
+	}
+	var files []fileEntry
+	if info.Mode().IsRegular() {
+		disp := filepath.Base(rel)
+		files = append(files, fileEntry{openRel: rel, displayRel: disp})
+	} else if isDirectory {
 		gi := newGitIgnoreStack(realRoot)
+		var filesMu sync.Mutex
 		if rel != "." {
 			d := filepath.ToSlash(rel)
 			for d != "." && d != "" {
@@ -872,30 +1147,10 @@ func piFindTool() agent.Tool {
 				d = parent
 			}
 		}
-
-		pattern := a.Pattern
-		if filepath.Separator != '/' {
-			pattern = strings.ReplaceAll(pattern, "\\", "/")
-		}
-		pattern = piStripLeadingDotSlash(pattern)
-		ignoreCase := pattern == strings.ToLower(pattern)
-		isPathPattern := strings.Contains(pattern, "/")
-		matchPattern := pattern
-
-		errStopFind := errors.New("stop find walk")
-		var results []string
-		resultLimitReached := false
-		var mu sync.Mutex
 		conf := fastwalk.Config{Follow: false}
 		walkErr := fastwalk.Walk(&conf, searchAbs, func(p string, d fs.DirEntry, walkErr error) error {
 			if err := ctx.Err(); err != nil {
 				return err
-			}
-			mu.Lock()
-			stopped := resultLimitReached
-			mu.Unlock()
-			if stopped {
-				return errStopFind
 			}
 			if walkErr != nil {
 				return nil
@@ -918,603 +1173,198 @@ func piFindTool() agent.Tool {
 				if relFullSlash != "." {
 					gi.loadDir(realRoot, relFullSlash)
 				}
-			} else if gi.isIgnored(relFullSlash, false) {
+				return nil
+			}
+			if !d.Type().IsRegular() || gi.isIgnored(relFullSlash, false) {
 				return nil
 			}
 			relToSearch, rerr := filepath.Rel(searchAbs, p)
-			if rerr != nil || relToSearch == "." {
+			if rerr != nil {
 				return nil
 			}
 			relSlash := filepath.ToSlash(relToSearch)
-			target := filepath.Base(relSlash)
-			if isPathPattern {
-				target = relSlash
+			if globFilter != "" {
+				ok, merr := piGlobMatch(globFilter, relSlash, d.Name())
+				if merr != nil {
+					return merr
+				}
+				if !ok {
+					return nil
+				}
 			}
-			ok, merr := piDoublestarSmartMatch(matchPattern, target, ignoreCase)
-			if merr != nil {
-				return merr
-			}
-			if !ok {
-				return nil
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if resultLimitReached {
-				return errStopFind
-			}
-			if len(results) >= limit {
-				resultLimitReached = true
-				return errStopFind
-			}
-			outPath := relSlash
-			if d.IsDir() {
-				outPath += "/"
-			}
-			results = append(results, outPath)
+			filesMu.Lock()
+			files = append(files, fileEntry{openRel: relFull, displayRel: relSlash})
+			filesMu.Unlock()
 			return nil
 		})
-		if walkErr != nil && !errors.Is(walkErr, errStopFind) {
+		if walkErr != nil {
 			return "", nil, walkErr
 		}
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
-		}
-		sort.Strings(results)
-		if len(results) == 0 {
-			return "No files found matching pattern", nil, nil
-		}
-		tr := piTruncateHead(strings.Join(results, "\n"), math.MaxInt, piDefaultMaxBytes)
-		out := tr.Content
-		var notices []string
-		details := map[string]any{}
-		if resultLimitReached {
-			notices = append(notices, fmt.Sprintf("%d results limit reached. Use limit=%d for more, or refine pattern", limit, limit*2))
-			details["resultLimitReached"] = limit
-		}
-		if tr.Truncated {
-			notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
-			details["truncation"] = tr
-		}
-		if len(notices) > 0 {
-			out += "\n\n[" + strings.Join(notices, ". ") + "]"
-		}
-		if len(details) == 0 {
-			details = nil
-		}
-		return out, details, nil
+		sort.Slice(files, func(i, j int) bool { return files[i].displayRel < files[j].displayRel })
+	} else {
+		return "", nil, errors.New("regular file or directory required")
 	}
-	return agent.Tool{
-		Schema: schema,
-		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			out, _, err := run(ctx, root, raw)
-			return out, err
-		},
-		ExecuteRich: func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-			out, details, err := run(ctx, root, raw)
-			if err != nil {
-				return agent.ToolResult{}, err
-			}
-			return agent.ToolResult{Text: out, Content: out, Details: details}, nil
-		},
-	}
-}
 
-func piDoublestarSmartMatch(pattern, target string, ignoreCase bool) (bool, error) {
-	ok, err := doublestar.Match(pattern, target)
-	if err != nil || ok || !ignoreCase {
-		return ok, err
+	type grepEvent struct {
+		key     string
+		disp    string
+		lineNo  int
+		text    string
+		isMatch bool
 	}
-	return doublestar.Match(strings.ToLower(pattern), strings.ToLower(target))
-}
-
-func piTruncateLine(s string, maxChars int) (string, bool) {
-	runes := []rune(s)
-	if len(runes) <= maxChars {
-		return s, false
-	}
-	return string(runes[:maxChars]) + "... [truncated]", true
-}
-
-func piGrepTool() agent.Tool {
-	schema := ai.Schema{
-		Name: "grep",
-		Description: fmt.Sprintf("Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to %d matches or %dKB (whichever is hit first). Long lines are truncated to %d chars.",
-			piGrepDefaultLimit, piDefaultMaxBytes/1024, piGrepMaxLineLength),
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern":    map[string]any{"type": "string", "description": "Search pattern (regex or literal string)"},
-				"path":       map[string]any{"type": "string", "description": "Directory or file to search (default: current directory)"},
-				"glob":       map[string]any{"type": "string", "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
-				"ignoreCase": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
-				"literal":    map[string]any{"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
-				"context":    map[string]any{"type": "integer", "description": "Number of lines to show before and after each match (default: 0)"},
-				"limit":      map[string]any{"type": "integer", "description": "Maximum number of matches to return (default: 100)"},
-			},
-			"required": []string{"pattern"},
-		},
-	}
-	run := func(ctx context.Context, root, raw string) (string, map[string]any, error) {
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
+	var (
+		outputLines     []string
+		outputBytes     int
+		matchCount      int
+		limitHit        bool
+		trailingCtxEnd  int
+		lastKey         string
+		matchLimitReach bool
+		linesTruncated  bool
+		done            bool
+	)
+	pushLine := func(ev grepEvent, isMatch bool) {
+		lastKey = ev.key
+		text, clipped := piTruncateLine(ev.text, piGrepMaxLineLength)
+		if clipped {
+			linesTruncated = true
 		}
-		var a struct {
-			Pattern    *string `json:"pattern"`
-			Query      *string `json:"query"`
-			Path       string  `json:"path"`
-			Glob       string  `json:"glob"`
-			Include    string  `json:"include"`
-			IgnoreCase bool    `json:"ignoreCase"`
-			Literal    *bool   `json:"literal"`
-			Regex      *bool   `json:"regex"`
-			Context    int     `json:"context"`
-			Limit      *int    `json:"limit"`
-		}
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", nil, err
-		}
-		pattern := ""
-		usedBrusQuery := false
-		if a.Pattern != nil {
-			pattern = *a.Pattern
-		} else if a.Query != nil {
-			pattern = *a.Query
-			usedBrusQuery = true
+		var line string
+		if isMatch {
+			line = fmt.Sprintf("%s:%d: %s", ev.disp, ev.lineNo, text)
 		} else {
-			return "", nil, errors.New("missing pattern")
+			line = fmt.Sprintf("%s-%d- %s", ev.disp, ev.lineNo, text)
 		}
-		literal := false
-		if a.Literal != nil {
-			literal = *a.Literal
-		} else if a.Regex != nil {
-			literal = !*a.Regex
-		} else if usedBrusQuery {
-			literal = true
+		if outputBytes-1 <= piDefaultMaxBytes {
+			outputLines = append(outputLines, line)
 		}
-		contextValue := max(0, a.Context)
-		effectiveLimit := piGrepDefaultLimit
-		if a.Limit != nil {
-			effectiveLimit = max(1, *a.Limit)
+		outputBytes += len(line) + 1
+	}
+	handleEvent := func(ev grepEvent) {
+		if done {
+			return
 		}
-		globFilter := a.Glob
-		if globFilter == "" {
-			globFilter = a.Include
-		}
-		if globFilter != "" {
-			trimmed := globFilter
-			if strings.HasPrefix(trimmed, "!") {
-				trimmed = strings.TrimPrefix(trimmed, "!")
-			}
-			if !doublestar.ValidatePattern(piStripLeadingDotSlash(filepath.ToSlash(trimmed))) {
-				return "", nil, errors.New("invalid glob filter")
-			}
-		}
-
-		var re *regexp.Regexp
-		literalNeedle := pattern
-		if !literal {
-			expr := pattern
-			if a.IgnoreCase {
-				expr = "(?i)" + expr
-			}
-			compiled, err := regexp.Compile(expr)
-			if err != nil {
-				return "", nil, fmt.Errorf("invalid regex: %w", err)
-			}
-			re = compiled
-		} else if a.IgnoreCase {
-			literalNeedle = strings.ToLower(pattern)
-		}
-		matchLine := func(line string) bool {
-			if re != nil {
-				return re.MatchString(line)
-			}
-			if a.IgnoreCase {
-				return strings.Contains(strings.ToLower(line), literalNeedle)
-			}
-			return strings.Contains(line, literalNeedle)
-		}
-
-		rel, realRoot, searchAbs, r, info, err := resolveWorkspaceSearchTarget(root, a.Path, false)
-		if err != nil {
-			return "", nil, err
-		}
-		defer r.Close()
-		isDirectory := info.IsDir()
-
-		type fileEntry struct {
-			openRel    string
-			displayRel string
-		}
-		var files []fileEntry
-		if info.Mode().IsRegular() {
-			disp := filepath.Base(rel)
-			files = append(files, fileEntry{openRel: rel, displayRel: disp})
-		} else if isDirectory {
-			gi := newGitIgnoreStack(realRoot)
-			var filesMu sync.Mutex
-			if rel != "." {
-				d := filepath.ToSlash(rel)
-				for d != "." && d != "" {
-					gi.loadDir(realRoot, d)
-					parent := filepath.ToSlash(filepath.Dir(d))
-					if parent == d {
-						break
-					}
-					d = parent
-				}
-			}
-			conf := fastwalk.Config{Follow: false}
-			walkErr := fastwalk.Walk(&conf, searchAbs, func(p string, d fs.DirEntry, walkErr error) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if walkErr != nil {
-					return nil
-				}
-				if d.Type()&fs.ModeSymlink != 0 {
-					return nil
-				}
-				relFull, rerr := filepath.Rel(realRoot, p)
-				if rerr != nil {
-					return nil
-				}
-				relFullSlash := filepath.ToSlash(relFull)
-				if d.IsDir() {
-					if d.Name() == ".git" {
-						return fs.SkipDir
-					}
-					if relFullSlash != "." && gi.isIgnored(relFullSlash, true) {
-						return fs.SkipDir
-					}
-					if relFullSlash != "." {
-						gi.loadDir(realRoot, relFullSlash)
-					}
-					return nil
-				}
-				if !d.Type().IsRegular() || gi.isIgnored(relFullSlash, false) {
-					return nil
-				}
-				relToSearch, rerr := filepath.Rel(searchAbs, p)
-				if rerr != nil {
-					return nil
-				}
-				relSlash := filepath.ToSlash(relToSearch)
-				if globFilter != "" {
-					ok, merr := piGlobMatch(globFilter, relSlash, d.Name())
-					if merr != nil {
-						return merr
-					}
-					if !ok {
-						return nil
-					}
-				}
-				filesMu.Lock()
-				files = append(files, fileEntry{openRel: relFull, displayRel: relSlash})
-				filesMu.Unlock()
-				return nil
-			})
-			if walkErr != nil {
-				return "", nil, walkErr
-			}
-			sort.Slice(files, func(i, j int) bool { return files[i].displayRel < files[j].displayRel })
-		} else {
-			return "", nil, errors.New("regular file or directory required")
-		}
-
-		type grepEvent struct {
-			key     string
-			disp    string
-			lineNo  int
-			text    string
-			isMatch bool
-		}
-		var (
-			outputLines     []string
-			outputBytes     int
-			outputLineCount int
-			matchCount      int
-			limitHit        bool
-			trailingCtxEnd  int
-			lastKey         string
-			matchLimitReach bool
-			linesTruncated  bool
-			done            bool
-		)
-		pushLine := func(ev grepEvent, isMatch bool) {
-			lastKey = ev.key
-			text, clipped := piTruncateLine(ev.text, piGrepMaxLineLength)
-			if clipped {
-				linesTruncated = true
-			}
-			var line string
-			if isMatch {
-				line = fmt.Sprintf("%s:%d: %s", ev.disp, ev.lineNo, text)
-			} else {
-				line = fmt.Sprintf("%s-%d- %s", ev.disp, ev.lineNo, text)
-			}
-			if outputBytes-1 <= piDefaultMaxBytes {
-				outputLines = append(outputLines, line)
-			}
-			outputBytes += len(line) + 1
-			outputLineCount++
-		}
-		handleEvent := func(ev grepEvent) {
-			if done {
-				return
-			}
-			if !limitHit {
-				pushLine(ev, ev.isMatch)
-				if ev.isMatch {
-					matchCount++
-					if matchCount >= effectiveLimit {
-						limitHit = true
-						trailingCtxEnd = ev.lineNo + contextValue
-					}
-				}
-				return
-			}
-			inWindow := ev.key == lastKey && ev.lineNo <= trailingCtxEnd
-			if inWindow {
-				pushLine(ev, false)
-			}
+		if !limitHit {
+			pushLine(ev, ev.isMatch)
 			if ev.isMatch {
-				matchLimitReach = true
+				matchCount++
+				if matchCount >= effectiveLimit {
+					limitHit = true
+					trailingCtxEnd = ev.lineNo + contextValue
+				}
 			}
-			if matchLimitReach && !(inWindow && ev.lineNo < trailingCtxEnd) {
-				done = true
+			return
+		}
+		inWindow := ev.key == lastKey && ev.lineNo <= trailingCtxEnd
+		if inWindow {
+			pushLine(ev, false)
+		}
+		if ev.isMatch {
+			matchLimitReach = true
+		}
+		if matchLimitReach && !(inWindow && ev.lineNo < trailingCtxEnd) {
+			done = true
+		}
+	}
+
+	for _, fe := range files {
+		if done {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		f, oerr := r.Open(fe.openRel)
+		if oerr != nil {
+			continue
+		}
+		b, rerr := io.ReadAll(io.LimitReader(f, piMaxGrepFileBytes+1))
+		f.Close()
+		if rerr != nil || bytes.IndexByte(b, 0) >= 0 {
+			continue
+		}
+		if len(b) > piMaxGrepFileBytes {
+			cut := bytes.LastIndexByte(b[:piMaxGrepFileBytes], '\n')
+			if cut < 0 {
+				continue
+			}
+			b = b[:cut]
+		}
+		rawLines := strings.Split(string(b), "\n")
+		if len(b) == 0 {
+			rawLines = nil
+		} else if b[len(b)-1] == '\n' {
+			rawLines = rawLines[:len(rawLines)-1]
+		}
+		lines := make([]string, len(rawLines))
+		matchedIdx := make([]int, 0)
+		isMatchArr := make([]bool, len(rawLines))
+		for i, ln := range rawLines {
+			ln = strings.TrimSuffix(ln, "\r")
+			lines[i] = ln
+			if matchLine(ln) {
+				isMatchArr[i] = true
+				matchedIdx = append(matchedIdx, i)
 			}
 		}
-
-		for _, fe := range files {
-			if done {
-				break
-			}
-			if err := ctx.Err(); err != nil {
-				return "", nil, err
-			}
-			f, oerr := r.Open(fe.openRel)
-			if oerr != nil {
-				continue
-			}
-			b, rerr := io.ReadAll(io.LimitReader(f, piMaxGrepFileBytes+1))
-			f.Close()
-			if rerr != nil || bytes.IndexByte(b, 0) >= 0 {
-				continue
-			}
-			if len(b) > piMaxGrepFileBytes {
-				cut := bytes.LastIndexByte(b[:piMaxGrepFileBytes], '\n')
-				if cut < 0 {
-					continue
-				}
-				b = b[:cut]
-			}
-			rawLines := strings.Split(string(b), "\n")
-			if len(b) == 0 {
-				rawLines = nil
-			} else if b[len(b)-1] == '\n' {
-				rawLines = rawLines[:len(rawLines)-1]
-			}
-			lines := make([]string, len(rawLines))
-			matchedIdx := make([]int, 0)
-			isMatchArr := make([]bool, len(rawLines))
-			for i, ln := range rawLines {
-				ln = strings.TrimSuffix(ln, "\r")
-				lines[i] = ln
-				if matchLine(ln) {
-					isMatchArr[i] = true
-					matchedIdx = append(matchedIdx, i)
-				}
-			}
-			if len(matchedIdx) == 0 {
-				continue
-			}
-			if contextValue == 0 {
-				for _, idx := range matchedIdx {
-					handleEvent(grepEvent{key: fe.openRel, disp: fe.displayRel, lineNo: idx + 1, text: lines[idx], isMatch: true})
-					if done {
-						break
-					}
-				}
-				continue
-			}
-			windows := make([]lineWindow, 0, len(matchedIdx))
-			for _, m := range matchedIdx {
-				lo, hi := max(0, m-contextValue), min(len(lines)-1, m+contextValue)
-				if len(windows) > 0 && lo <= windows[len(windows)-1].hi+1 {
-					windows[len(windows)-1].hi = max(windows[len(windows)-1].hi, hi)
-				} else {
-					windows = append(windows, lineWindow{lo: lo, hi: hi})
-				}
-			}
-			for _, w := range windows {
-				for n := w.lo; n <= w.hi && !done; n++ {
-					handleEvent(grepEvent{key: fe.openRel, disp: fe.displayRel, lineNo: n + 1, text: lines[n], isMatch: isMatchArr[n]})
-				}
+		if len(matchedIdx) == 0 {
+			continue
+		}
+		if contextValue == 0 {
+			for _, idx := range matchedIdx {
+				handleEvent(grepEvent{key: fe.openRel, disp: fe.displayRel, lineNo: idx + 1, text: lines[idx], isMatch: true})
 				if done {
 					break
 				}
 			}
+			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return "", nil, err
-		}
-		if matchCount == 0 {
-			return "No matches found", nil, nil
-		}
-		rawOutput := strings.Join(outputLines, "\n")
-		tr := piTruncateHead(rawOutput, math.MaxInt, piDefaultMaxBytes)
-		out := tr.Content
-		var notices []string
-		details := map[string]any{}
-		if matchLimitReach {
-			notices = append(notices, fmt.Sprintf("%d matches limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, effectiveLimit*2))
-			details["matchLimitReached"] = effectiveLimit
-		}
-		if tr.Truncated {
-			notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
-			details["truncation"] = tr
-		}
-		if linesTruncated {
-			notices = append(notices, fmt.Sprintf("Some lines truncated to %d chars. Use read tool to see full lines", piGrepMaxLineLength))
-			details["linesTruncated"] = true
-		}
-		if len(notices) > 0 {
-			out += "\n\n[" + strings.Join(notices, ". ") + "]"
-		}
-		if len(details) == 0 {
-			details = nil
-		}
-		return out, details, nil
-	}
-	return agent.Tool{
-		Schema: schema,
-		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			out, _, err := run(ctx, root, raw)
-			return out, err
-		},
-		ExecuteRich: func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-			out, details, err := run(ctx, root, raw)
-			if err != nil {
-				return agent.ToolResult{}, err
-			}
-			return agent.ToolResult{Text: out, Content: out, Details: details}, nil
-		},
-	}
-}
-
-func piWriteTool() agent.Tool {
-	t := writeToolWithSchema(
-		"Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
-		[]string{"Use write only for new files or complete rewrites."},
-		true,
-	)
-	delete(t.Schema.Parameters, "additionalProperties")
-	return t
-}
-
-func piEditTool() agent.Tool {
-	t := agent.Tool{
-		Schema: ai.Schema{
-			Name:        "edit",
-			Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
-					"edits": map[string]any{
-						"type":        "array",
-						"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
-						"items": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"oldText": map[string]any{
-									"type":        "string",
-									"description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
-								},
-								"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
-							},
-							"required": []string{"oldText", "newText"},
-						},
-					},
-				},
-				"required": []string{"path", "edits"},
-			},
-		},
-		Replay: agent.Verify,
-		Guidelines: []string{
-			"Use edit for targeted changes. Batch changes to one file in a single call.",
-			"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
-		},
-		PrepareArguments: func(_ string, parsed map[string]any) (map[string]any, error) {
-			out := make(map[string]any, len(parsed)+1)
-			for k, v := range parsed {
-				out[k] = v
-			}
-			var list []any
-			switch e := out["edits"].(type) {
-			case []any:
-				list = append(list, e...)
-			case map[string]any:
-				list = append(list, e)
-			case string:
-				trimmed := strings.TrimSpace(e)
-				if trimmed != "" {
-					var v any
-					if err := json.Unmarshal([]byte(trimmed), &v); err == nil {
-						switch x := v.(type) {
-						case []any:
-							list = append(list, x...)
-						case map[string]any:
-							list = append(list, x)
-						}
-					}
-				}
-			}
-			oldText, hasOld := out["oldText"].(string)
-			newText, hasNew := out["newText"].(string)
-			if hasOld && hasNew {
-				list = append(list, map[string]any{"oldText": oldText, "newText": newText})
-				delete(out, "oldText")
-				delete(out, "newText")
-			}
-			if len(list) > 0 {
-				out["edits"] = list
+		windows := make([]lineWindow, 0, len(matchedIdx))
+		for _, m := range matchedIdx {
+			lo, hi := max(0, m-contextValue), min(len(lines)-1, m+contextValue)
+			if len(windows) > 0 && lo <= windows[len(windows)-1].hi+1 {
+				windows[len(windows)-1].hi = max(windows[len(windows)-1].hi, hi)
 			} else {
-				delete(out, "edits")
+				windows = append(windows, lineWindow{lo: lo, hi: hi})
 			}
-			return out, nil
-		},
-		Execute: func(ctx context.Context, root, raw string) (string, error) {
-			text, _, err := runEditFile(ctx, root, raw)
-			return text, err
-		},
-		ExecuteRich: func(ctx context.Context, root, raw string, _ ai.Emit) (agent.ToolResult, error) {
-			text, details, err := runEditFile(ctx, root, raw)
-			if err != nil {
-				return agent.ToolResult{}, err
+		}
+		for _, w := range windows {
+			for n := w.lo; n <= w.hi && !done; n++ {
+				handleEvent(grepEvent{key: fe.openRel, disp: fe.displayRel, lineNo: n + 1, text: lines[n], isMatch: isMatchArr[n]})
 			}
-			return agent.ToolResult{Text: text, Content: text, Details: details}, nil
-		},
+			if done {
+				break
+			}
+		}
 	}
-	return t
-}
-
-func piBashTool(opts CoreOptions) agent.Tool {
-	var bashOpts BashOptions
-	if opts.Bash != nil {
-		bashOpts = *opts.Bash
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
 	}
-	b := shellToolOptsMode("bash", piBashDescription(), true, bashOpts, true)
-	delete(b.Schema.Parameters, "additionalProperties")
-	b.Guidelines = []string{"Use bash to run shell commands for builds, tests, and git; output is tail-truncated to 2000 lines or 50KB."}
-	b.Timeout = time.Duration(maxPiBashTimeoutSeconds*float64(time.Second)) + time.Minute
-	return b
-}
-
-// PiBuiltins returns Pi Coding Agent's seven cross-platform built-in tools
-// (read, write, edit, grep, find, ls, bash) with Brus workspace boundaries,
-// size limits, and shell policies applied.
-func PiBuiltins(opts CoreOptions) map[string]agent.Tool {
-	return map[string]agent.Tool{
-		"read":  piReadTool(false, opts.SkillsDirs),
-		"write": piWriteTool(),
-		"edit":  piEditTool(),
-		"grep":  piGrepTool(),
-		"find":  piFindTool(),
-		"ls":    piLsTool(),
-		"bash":  piBashTool(opts),
+	if matchCount == 0 {
+		return "No matches found", nil, nil
 	}
-}
-
-// SafeAliases returns Brus tool-name aliases that preserve Brus policies and schemas:
-// list (directory listing), glob (pattern search), and shell (Brus-gated shell execution).
-func SafeAliases() map[string]agent.Tool {
-	return map[string]agent.Tool{
-		"list":  listTool(),
-		"glob":  globTool(),
-		"shell": Shell(),
+	rawOutput := strings.Join(outputLines, "\n")
+	tr := piTruncateHead(rawOutput, math.MaxInt, piDefaultMaxBytes)
+	out := tr.Content
+	var notices []string
+	details := map[string]any{}
+	if matchLimitReach {
+		notices = append(notices, fmt.Sprintf("%d matches limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, effectiveLimit*2))
+		details["matchLimitReached"] = effectiveLimit
 	}
+	if tr.Truncated {
+		notices = append(notices, fmt.Sprintf("%s limit reached", piFormatSize(piDefaultMaxBytes)))
+		details["truncation"] = tr
+	}
+	if linesTruncated {
+		notices = append(notices, fmt.Sprintf("Some lines truncated to %d chars. Use read tool to see full lines", piGrepMaxLineLength))
+		details["linesTruncated"] = true
+	}
+	if len(notices) > 0 {
+		out += "\n\n[" + strings.Join(notices, ". ") + "]"
+	}
+	if len(details) == 0 {
+		details = nil
+	}
+	return out, details, nil
 }

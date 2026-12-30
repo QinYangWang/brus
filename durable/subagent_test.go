@@ -2,13 +2,13 @@ package durable
 
 import (
 	"context"
+	"github.com/QinYangWang/brus/ai"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/tools"
 )
 
@@ -47,27 +47,34 @@ func TestSubagentPresetWorkspaceOverrideAndRoleModels(t *testing.T) {
 
 func TestSubagentReportTruncatedAndRoleModelsRouting(t *testing.T) {
 	c := config(t)
-	c.Engine.Tools["delegate"] = tools.Delegate()
+	c.Tools["delegate"] = tools.Delegate()
 	longReport := strings.Repeat("verbose child line ", 400) // ~7600 bytes > 4 KiB
 	var mu sync.Mutex
 	var childModel string
 	var parentSawReport string
-	c.Engine.Providers["main-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["main-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		for _, m := range q.Messages {
-			if m.Role == "tool" {
+			if m.GetRole() == "toolResult" {
 				mu.Lock()
-				parentSawReport = m.Content
+				parentSawReport = ai.MessageText(m)
 				mu.Unlock()
 				return workflowDone("parent finished"), nil
 			}
 		}
 		return workflowCall("delegate", `{"prompt":"scan repo","role":"researcher"}`), nil
 	})
-	c.Engine.Providers["cheap-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-		mu.Lock()
-		childModel = q.Model
-		mu.Unlock()
-		return workflowDone(longReport), nil
+	c.Models["cheap-model"] = namedStreamEndpoint("cheap-model", func(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+		streamOut := ai.NewAssistantEventStream()
+		go func() {
+			__msg, __err := func() (ai.AssistantMessage, error) {
+				mu.Lock()
+				childModel = model.ID
+				mu.Unlock()
+				return workflowDone(longReport), nil
+			}()
+			finishAssistantStream(streamOut, __msg, __err)
+		}()
+		return streamOut
 	})
 	settings := DefaultRuntimeSettings()
 	settings.RoleModels = map[string]RoleModelConfig{
@@ -97,7 +104,7 @@ func TestSubagentReportTruncatedAndRoleModelsRouting(t *testing.T) {
 
 func TestExplicitSlashSkillAndContextFork(t *testing.T) {
 	c := config(t)
-	c.Engine.Tools["delegate"] = tools.Delegate()
+	c.Tools["delegate"] = tools.Delegate()
 	ws := c.Roots["w"]
 	mkSkill := func(name, content string) {
 		t.Helper()
@@ -114,18 +121,18 @@ func TestExplicitSlashSkillAndContextFork(t *testing.T) {
 
 	var mu sync.Mutex
 	var sawInlineInMain, sawForkInChild bool
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		var isChild bool
 		for _, m := range q.Messages {
-			if m.Role == "system" && strings.Contains(m.Content, "Role: focused read-only researcher") {
+			if m.GetRole() == "system" && strings.Contains(ai.MessageText(m), "Role: focused read-only researcher") {
 				isChild = true
 			}
-			if strings.Contains(m.Content, "INLINE-BODY-MARKER") {
+			if strings.Contains(ai.MessageText(m), "INLINE-BODY-MARKER") {
 				mu.Lock()
 				sawInlineInMain = true
 				mu.Unlock()
 			}
-			if strings.Contains(m.Content, "FORK-BODY-MARKER") && isChild {
+			if strings.Contains(ai.MessageText(m), "FORK-BODY-MARKER") && isChild {
 				mu.Lock()
 				sawForkInChild = true
 				mu.Unlock()
@@ -169,7 +176,7 @@ func TestExplicitSlashSkillAndContextFork(t *testing.T) {
 	}
 	foundForkReport := false
 	for _, e := range snap.Entries {
-		if e.Message.Role == "tool" && strings.Contains(e.Message.Content, "forked summary ok") {
+		if e.Message.GetRole() == "toolResult" && strings.Contains(ai.MessageText(e.Message), "forked summary ok") {
 			foundForkReport = true
 			break
 		}

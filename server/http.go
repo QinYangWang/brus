@@ -92,6 +92,18 @@ func Handler(c client.Client, token, observer string) http.Handler {
 			reply(w)(gc.WorkspaceGitStatus(r.Context(), in.Workspace))
 		}
 	})
+	mux.HandleFunc("POST /v1/workspaces/git/diff", func(w W, r R) {
+		var in struct{ Workspace, Path string }
+		if allowGit(w) && read(w, r, &in) {
+			reply(w)(gc.WorkspaceGitDiff(r.Context(), in.Workspace, in.Path))
+		}
+	})
+	mux.HandleFunc("POST /v1/workspaces/git/file", func(w W, r R) {
+		var in struct{ Workspace, Path string }
+		if allowGit(w) && read(w, r, &in) {
+			reply(w)(gc.WorkspaceReadFile(r.Context(), in.Workspace, in.Path))
+		}
+	})
 	mux.HandleFunc("POST /v1/workspaces/git/commit", func(w W, r R) {
 		var in struct {
 			Workspace string
@@ -141,6 +153,14 @@ func Handler(c client.Client, token, observer string) http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/snapshot", func(w W, r R) {
 		b, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		reply(w)(c.Snapshot(r.Context(), r.PathValue("id"), b))
+	})
+	mux.HandleFunc("POST /v1/sessions/{id}/processes/{task}/stop", func(w W, r R) {
+		processes, ok := c.(client.ProcessClient)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		reply(w)(true, processes.StopProcess(r.Context(), r.PathValue("id"), r.PathValue("task")))
 	})
 	mux.HandleFunc("POST /v1/sessions/{id}/submissions", func(w W, r R) {
 		var v client.Submission

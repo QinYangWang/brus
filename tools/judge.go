@@ -367,12 +367,12 @@ func NewJudgeGate(j ToolJudge, opts JudgeGateOptions) agent.ToolGate {
 	return func(ctx context.Context, in agent.ToolGateInput) agent.ToolGateResult {
 		// Fast path: pure read-only safe calls never pay judge latency.
 		switch in.ToolName {
-		case "read", "list", "glob", "grep", "web_fetch", "ask_user", "delegate":
+		case "read", "ls", "find", "grep", "web_fetch", "ask_user", "delegate":
 			return agent.ToolGateResult{Decision: agent.GateAllow, Source: "rule"}
 		}
 		isDangerousShell := false
 		dangerReason := ""
-		if in.ToolName == "shell" || in.ToolName == "bash" {
+		if in.ToolName == "bash" {
 			var sa struct {
 				Command string `json:"command"`
 			}

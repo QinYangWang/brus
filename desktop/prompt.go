@@ -9,12 +9,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/QinYangWang/brus/agent"
-
+	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/lucide"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -64,7 +63,7 @@ func modeIndexFromName(m string) int {
 
 func (a *app) submissionProfile() durable.SubmissionProfile {
 	model := a.info.Models[a.model]
-	effort := dcomp.EffortLevels[a.effort]
+	effort := components.EffortLevels[a.effort]
 	if slices.Contains(a.info.ModelsWithoutEffort, model) {
 		effort = ""
 	}
@@ -80,18 +79,16 @@ func (a *app) isActiveSession() bool {
 	return s.Status == "children" || s.Status == "running" || a.snap.Approval != ""
 }
 
-// prompt renders the exact same composer for new and existing sessions. It
-// stays mounted outside coarse ui.Dynamic blocks so typing never loses focus.
 func (a *app) prompt() {
 	a.init()
 	opts := a.promptOptions()
-	dcomp.PromptInput(a.inputSig, opts)
+	components.PromptInput(a.inputSig, opts)
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
 		opts.Submit(a.inputSig.Peek())
 	})
 }
 
-func (a *app) promptOptions() dcomp.PromptOptions {
+func (a *app) promptOptions() components.PromptOptions {
 	ready := func() bool {
 		a.rev.Get()
 		return len(a.info.Models) > 0 && len(a.info.Workspaces) > 0
@@ -140,15 +137,15 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 	followUp := func() { send(a.inputSig.Peek(), true) }
 	focus := a.promptFocus
 	a.promptFocus = false
-	opts := dcomp.PromptOptions{
-		ActionsFunc: func() []dcomp.ComposerAction {
+	opts := components.PromptOptions{
+		ActionsFunc: func() []components.ComposerAction {
 			a.rev.Get()
 			return a.composerSlashActions()
 		},
-		ActionLabels: dcomp.PromptPickerLabels{
-			Trigger:           a.localText("Actions", "快捷操作"),
-			SearchLabel:       a.localText("Search actions", "搜索操作"),
-			SearchPlaceholder: a.localText("Search actions…", "搜索操作…"),
+		ActionLabels: components.PromptPickerLabels{
+			Trigger:           a.localText("Slash commands", "斜杠命令"),
+			SearchLabel:       a.localText("Search slash commands", "搜索斜杠命令"),
+			SearchPlaceholder: a.localText("Search slash commands…", "搜索斜杠命令…"),
 			Empty:             a.tr("noMatches"),
 		},
 		OnAction: func(id string) {
@@ -173,18 +170,25 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 		Label:      a.tr("msgLabel"), Placeholder: a.tr("msgPlaceholder"),
 		SendLabel: a.tr("send"), StopLabel: a.tr("stop"), AttachLabel: a.tr("attach"),
 		RemovePrefix: a.tr("removePrefix"),
-		PickerText: &dcomp.ModelPickerText{
-			OtherGroup:        a.tr("pickerOtherGroup"),
-			DefaultEffort:     a.tr("effortDefault"),
-			ModelFallback:     a.tr("pickerModelFallback"),
-			TriggerLabel:      a.tr("pickerTriggerLabel"),
-			SearchPlaceholder: a.tr("pickerSearchPh"),
-			SearchLabel:       a.tr("pickerSearchLabel"),
-			ListLabel:         a.tr("pickerListLabel"),
-			EmptyText:         a.tr("pickerEmpty"),
-			EffortTitle:       a.tr("pickerEffortTitle"),
-			EffortSliderLabel: a.tr("pickerEffortSlider"),
+		PickerText: &components.ModelPickerText{
+			OtherGroup:            a.tr("pickerOtherGroup"),
+			DefaultEffort:         a.tr("effortDefault"),
+			ModelFallback:         a.tr("pickerModelFallback"),
+			TriggerLabel:          a.tr("pickerTriggerLabel"),
+			SearchPlaceholder:     a.tr("pickerSearchPh"),
+			SearchLabel:           a.tr("pickerSearchLabel"),
+			ListLabel:             a.tr("pickerListLabel"),
+			EmptyText:             a.tr("pickerEmpty"),
+			EffortTitle:           a.tr("pickerEffortTitle"),
+			RecentGroup:           a.tr("pickerRecent"),
+			SwitchProviderLabel:   a.tr("pickerSwitchProvider"),
+			EffortMenuDescription: a.tr("pickerEffortHint"),
 		},
+		RecentModelsFunc: func() []string {
+			a.rev.Get()
+			return slices.Clone(a.recentModels)
+		},
+		Context: a.contextMeterProps(),
 		BusyFunc: func() bool {
 			a.rev.Get()
 			return a.busy || a.picking
@@ -225,11 +229,11 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 			}
 			return names
 		},
-		ModelsFunc: func() []dcomp.PromptModel {
+		ModelsFunc: func() []components.PromptModel {
 			a.rev.Get()
-			out := make([]dcomp.PromptModel, len(a.info.Models))
+			out := make([]components.PromptModel, len(a.info.Models))
 			for i, m := range a.info.Models {
-				out[i] = dcomp.PromptModel{Value: m, Label: shortModelName(m), Provider: a.info.ModelProviders[m], NoEffort: slices.Contains(a.info.ModelsWithoutEffort, m)}
+				out[i] = components.PromptModel{Value: m, Label: shortModelName(m), Provider: a.info.ModelProviders[m], NoEffort: slices.Contains(a.info.ModelsWithoutEffort, m)}
 			}
 			return out
 		},
@@ -247,16 +251,17 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 		OnModel: func(v string) {
 			if mi := slices.Index(a.info.Models, v); mi >= 0 {
 				a.model = mi
+				a.rememberRecentModel(v)
 				a.bump()
 			}
 		},
 		EffortFunc: func() string {
 			a.rev.Get()
 			idx := a.effort
-			if idx < 0 || idx >= len(dcomp.EffortLevels) {
+			if idx < 0 || idx >= len(components.EffortLevels) {
 				idx = 0
 			}
-			return dcomp.EffortLevels[idx]
+			return components.EffortLevels[idx]
 		},
 		OnEffort: func(e string) {
 			a.effort = effortIndexFromName(e)
@@ -275,7 +280,7 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 		Stop:        a.stopAndRecall,
 		State:       &a.promptState,
 		FocusSignal: a.composerFocusSig,
-		RichText: dcomp.PromptRichText{
+		RichText: components.PromptRichText{
 			Toggle:  a.tr("richToggle"),
 			Toolbar: a.tr("richToolbar"),
 			Bold:    a.tr("fmtBold"),
@@ -284,66 +289,11 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 			Link:    a.tr("fmtLink"),
 			List:    a.tr("fmtList"),
 		},
-		Mention: dcomp.PromptPickerLabels{
-			Trigger:           a.tr("mentionTrigger"),
-			SearchPlaceholder: a.tr("mentionSearchPh"),
-			SearchLabel:       a.tr("mentionSearchLbl"),
-			Empty:             a.tr("mentionEmpty"),
-		},
-		FileRef: dcomp.PromptPickerLabels{
+		Mention: components.PromptPickerLabels{
 			Trigger:           a.tr("fileRefTrigger"),
 			SearchPlaceholder: a.tr("fileRefSearchPh"),
 			SearchLabel:       a.tr("fileRefSearchLbl"),
 			Empty:             a.tr("fileRefEmpty"),
-		},
-		OnMentionOpen: func() {
-			a.loadRuntimeSettings(false)
-			a.workspaceFileCandidates()
-		},
-		MentionItemsFunc: func() []dcomp.PromptMention {
-			a.rev.Get()
-			var out []dcomp.PromptMention
-			seen := map[string]bool{}
-			add := func(name, desc, kind string) {
-				if name == "" || seen[kind+":"+name] {
-					return
-				}
-				seen[kind+":"+name] = true
-				it := dcomp.PromptMention{Name: name, Description: desc, Kind: kind}
-				if kind == "skill" {
-					it.Insert = "@skill:" + name + " "
-				}
-				out = append(out, it)
-			}
-			for _, sk := range a.rt.view.Skills {
-				if sk.Workspace != "" && sk.Workspace != a.currentWorkspaceName() {
-					continue
-				}
-				add(sk.Name, sk.Description, "skill")
-			}
-			for _, mcp := range a.rt.view.MCPTools {
-				add(mcp.Name, mcp.Description, "plugin")
-			}
-			for _, rel := range a.workspaceFileCandidates() {
-				if rel == "" || seen["file:"+rel] {
-					continue
-				}
-				seen["file:"+rel] = true
-				out = append(out, dcomp.PromptMention{Name: rel, Kind: "file"})
-			}
-			// Fallback to local discovery so offline/local sessions have skills
-			// immediately before (or without) an async Settings round-trip.
-			if len(a.rt.view.Skills) == 0 {
-				for _, root := range a.workspaceRoots() {
-					for _, sk := range agent.DiscoverSkills(
-						filepath.Join(root, ".brus", "skills"),
-						filepath.Join(root, ".agents", "skills"),
-					) {
-						add(sk.Name, sk.Description, "skill")
-					}
-				}
-			}
-			return out
 		},
 		FileItemsFunc: func() []string {
 			a.rev.Get()
@@ -434,24 +384,30 @@ func (a *app) promptOptions() dcomp.PromptOptions {
 }
 
 func (a *app) workspaceRoots() []string {
-	a.rev.Get()
-	if len(a.info.Workspaces) == 0 {
-		return nil
+	if a.rev != nil {
+		a.rev.Get()
 	}
-	idx := a.workspace
-	if idx < 0 || idx >= len(a.info.Workspaces) {
-		idx = 0
-	}
-	wsID := a.info.Workspaces[idx]
-	if rootsSrc, ok := a.c.(interface{ WorkspaceRoots() map[string]string }); ok {
+	wsID := a.currentWorkspaceName()
+	if rootsSrc, ok := a.c.(interface{ WorkspaceRoots() map[string]string }); ok && wsID != "" {
 		if root := strings.TrimSpace(rootsSrc.WorkspaceRoots()[wsID]); root != "" {
 			return []string{root}
 		}
 	}
-	if st, err := os.Stat(wsID); err == nil && st.IsDir() {
-		return []string{wsID}
+	if wsID != "" {
+		if st, err := os.Stat(wsID); err == nil && st.IsDir() {
+			return []string{wsID}
+		}
 	}
-	return []string{a.terminalDir()}
+	if len(a.info.Workspaces) > 0 || wsID != "" {
+		_, isRemote := a.c.(client.Remote)
+		_, isRemotePtr := a.c.(*client.Remote)
+		if !isRemote && !isRemotePtr {
+			if dir := a.terminalDir(); dir != "" {
+				return []string{dir}
+			}
+		}
+	}
+	return nil
 }
 
 func (a *app) workspaceFileCandidates() []string {

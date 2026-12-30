@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -40,156 +39,6 @@ func computePrefixHash(parentHash, kind, body string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func tableHasColumn(t *sql.Tx, table, col string) (bool, error) {
-	rows, err := t.Query("PRAGMA table_info(" + table + ")")
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			return false, err
-		}
-		if name == col {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-func ensureV3Columns(t *sql.Tx) error {
-	var hasSession int
-	if err := t.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session'").Scan(&hasSession); err != nil || hasSession == 0 {
-		return err
-	}
-	adds := []struct{ table, col, ddl string }{
-		{"session", "leaf_id", "ALTER TABLE session ADD COLUMN leaf_id INTEGER REFERENCES entry(id)"},
-		{"entry", "parent_id", "ALTER TABLE entry ADD COLUMN parent_id INTEGER REFERENCES entry(id)"},
-		{"entry", "kind", "ALTER TABLE entry ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'"},
-		{"entry", "prefix_hash", "ALTER TABLE entry ADD COLUMN prefix_hash TEXT NOT NULL DEFAULT ''"},
-		{"accounting", "cached_input", "ALTER TABLE accounting ADD COLUMN cached_input INTEGER NOT NULL DEFAULT 0"},
-	}
-	for _, a := range adds {
-		var exists int
-		if err := t.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", a.table).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		ok, err := tableHasColumn(t, a.table, a.col)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			if _, err := t.Exec(a.ddl); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func ensureV4Columns(t *sql.Tx) error {
-	adds := []struct{ table, col, ddl string }{
-		{"run", "workdir", "ALTER TABLE run ADD COLUMN workdir TEXT NOT NULL DEFAULT ''"},
-		{"run", "branch", "ALTER TABLE run ADD COLUMN branch TEXT NOT NULL DEFAULT ''"},
-		{"child", "role", "ALTER TABLE child ADD COLUMN role TEXT NOT NULL DEFAULT 'researcher'"},
-		{"child", "workdir", "ALTER TABLE child ADD COLUMN workdir TEXT NOT NULL DEFAULT ''"},
-		{"child", "branch", "ALTER TABLE child ADD COLUMN branch TEXT NOT NULL DEFAULT ''"},
-		{"child", "verdict", "ALTER TABLE child ADD COLUMN verdict TEXT NOT NULL DEFAULT ''"},
-		{"child", "verdict_json", "ALTER TABLE child ADD COLUMN verdict_json TEXT NOT NULL DEFAULT ''"},
-		{"child", "fingerprint", "ALTER TABLE child ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''"},
-	}
-	for _, a := range adds {
-		var exists int
-		if err := t.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", a.table).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		ok, err := tableHasColumn(t, a.table, a.col)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			if _, err := t.Exec(a.ddl); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// backfillTreeLinks connects legacy linear entries into a parent_id chain,
-// computes deterministic prefix hashes, and sets session.leaf_id.
-func backfillTreeLinks(t *sql.Tx) error {
-	sRows, err := t.Query("SELECT id FROM session WHERE leaf_id IS NULL")
-	if err != nil {
-		return err
-	}
-	var sessionIDs []string
-	for sRows.Next() {
-		var id string
-		if err := sRows.Scan(&id); err != nil {
-			sRows.Close()
-			return err
-		}
-		sessionIDs = append(sessionIDs, id)
-	}
-	sRows.Close()
-	if err := sRows.Err(); err != nil {
-		return err
-	}
-	for _, sid := range sessionIDs {
-		rows, err := t.Query(`SELECT e.id, coalesce(l.body, e.body), coalesce(e.kind,'message')
-			FROM entry e LEFT JOIN large_output l ON l.entry=e.id
-			WHERE e.session=? ORDER BY e.id`, sid)
-		if err != nil {
-			return err
-		}
-		type item struct {
-			id         int64
-			body, kind string
-		}
-		var items []item
-		for rows.Next() {
-			var it item
-			if err := rows.Scan(&it.id, &it.body, &it.kind); err != nil {
-				rows.Close()
-				return err
-			}
-			items = append(items, it)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		var prevID sql.NullInt64
-		prevHash := ""
-		for _, it := range items {
-			h := computePrefixHash(prevHash, it.kind, it.body)
-			if _, err := t.Exec("UPDATE entry SET parent_id=?, prefix_hash=? WHERE id=?", prevID, h, it.id); err != nil {
-				return err
-			}
-			prevID = sql.NullInt64{Int64: it.id, Valid: true}
-			prevHash = h
-		}
-		if prevID.Valid {
-			if _, err := t.Exec("UPDATE session SET leaf_id=? WHERE id=?", prevID.Int64, sid); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // branchHistory reads entries along the active tree branch ending at session.leaf_id.
 // For model calls it stops ascending at the nearest kind='compaction' node and
 // returns cache-optimal breakpoint indices (BP2: fork/compaction anchor, BP3: leaf)
@@ -200,13 +49,9 @@ func branchHistory(t *sql.Tx, sessionID string, before int64, limit int, forMode
 
 const maxCompactionTailEntries = 24
 
-func messageEstTokens(m ai.Message) int {
-	chars := len(m.Content) + len(m.Reasoning) + len(m.ReasoningSignature) + len(m.CallID)
-	for _, c := range m.Calls {
-		chars += len(c.ID) + len(c.Function.Name) + len(c.Function.Arguments)
-	}
-	// Match Pi's ESTIMATED_IMAGE_CHARS = 4800 (~1200 tokens per image).
-	chars += len(m.Images) * 4800
+func messageEstTokens(m ai.ChatMessage) int {
+	chars, images := messageEstChars(m)
+	chars += images * 4800
 	return 4 + (chars+3)/4
 }
 
@@ -248,7 +93,8 @@ func loadPreCompactionTail(t *sql.Tx, sessionID string, parentID int64, tokenBud
 		if err := rows.Scan(&v.ID, &raw, &v.Tokens, &v.Stop, &v.RunID, &v.Status, &v.Created, &v.Finished, &v.ParentID, &v.Kind); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &v.Message); err != nil {
+		v.Message, err = unmarshalChatMessage([]byte(raw))
+		if err != nil {
 			return nil, err
 		}
 		anc = append(anc, v)
@@ -269,22 +115,16 @@ func loadPreCompactionTail(t *sql.Tx, sessionID string, parentID int64, tokenBud
 	type atomicTurn []Entry
 	var turns []atomicTurn
 	for i := 0; i < len(anc); {
-		m := &anc[i].Message
-		m.Reasoning = ""
-		m.ReasoningField = ""
-		m.ReasoningSignature = ""
-		if m.Role == "tool" {
+		anc[i].Message = stripUnsignedThinking(anc[i].Message)
+		if messageRole(anc[i].Message) == "toolResult" {
 			// Skip stray leading tool result without a preceding assistant call.
 			i++
 			continue
 		}
-		if m.Role == "assistant" && len(m.Calls) > 0 {
+		if messageRole(anc[i].Message) == "assistant" && len(assistantToolCalls(anc[i].Message)) > 0 {
 			end := i + 1
-			for end < len(anc) && anc[end].Message.Role == "tool" {
-				tm := &anc[end].Message
-				tm.Reasoning = ""
-				tm.ReasoningField = ""
-				tm.ReasoningSignature = ""
+			for end < len(anc) && messageRole(anc[end].Message) == "toolResult" {
+				anc[end].Message = stripUnsignedThinking(anc[end].Message)
 				end++
 			}
 			turns = append(turns, anc[i:end])
@@ -299,23 +139,25 @@ func loadPreCompactionTail(t *sql.Tx, sessionID string, parentID int64, tokenBud
 	}
 
 	clipTool := func(e *Entry, window int) {
-		if e.Message.Role == "tool" && len(e.Message.Content) > window*2+64 {
-			e.Message.Content = clipText(e.Message.Content, window) + " [context recall #" + itoa64(e.ID) + "] …" + trimTailUTF8(e.Message.Content, window)
+		text := ai.MessageText(e.Message)
+		if messageRole(e.Message) == "toolResult" && len(text) > window*2+64 {
+			e.Message = replaceMessageText(e.Message, clipText(text, window)+" [context recall #"+itoa64(e.ID)+"] …"+trimTailUTF8(text, window))
 		}
 	}
 	clipAssistant := func(e *Entry, limit int) {
-		if e.Message.Role == "assistant" && len(e.Message.Content) > limit {
-			e.Message.Content = clipText(e.Message.Content, limit) + " [context recall #" + itoa64(e.ID) + "]"
+		text := ai.MessageText(e.Message)
+		if messageRole(e.Message) == "assistant" && len(text) > limit {
+			e.Message = replaceMessageText(e.Message, clipText(text, limit)+" [context recall #"+itoa64(e.ID)+"]")
 		}
 	}
-	turnStats := func(tr atomicTurn) (tokens int, hasImages bool) {
+	turnStats := func(tr atomicTurn) (tokens int, hasImg bool) {
 		for i := range tr {
-			if len(tr[i].Message.Images) > 0 {
-				hasImages = true
+			if hasImages(tr[i].Message) {
+				hasImg = true
 			}
 			tokens += entryEstTokens(tr[i])
 		}
-		return tokens, hasImages
+		return tokens, hasImg
 	}
 
 	// Apply per-turn clipping before accumulating from newest to oldest.
@@ -358,12 +200,12 @@ func loadPreCompactionTail(t *sql.Tx, sessionID string, parentID int64, tokenBud
 			baseChars := 0
 			toolCount := 0
 			for i := range newest {
-				if newest[i].Message.Role == "tool" {
+				if messageRole(newest[i].Message) == "toolResult" {
 					toolCount++
 				} else {
-					baseChars += len(newest[i].Message.Content)
-					for _, c := range newest[i].Message.Calls {
-						baseChars += len(c.ID) + len(c.Function.Name) + len(c.Function.Arguments)
+					baseChars += len(ai.MessageText(newest[i].Message))
+					for _, c := range assistantToolCalls(newest[i].Message) {
+						baseChars += len(c.ID) + len(c.Name) + len(c.RawArguments())
 					}
 				}
 			}
@@ -393,21 +235,21 @@ func loadPreCompactionTail(t *sql.Tx, sessionID string, parentID int64, tokenBud
 		return selected, nil
 	}
 	// Older turns need a user anchor within the same budget.
-	if selected[0].Message.Role != "user" {
+	if messageRole(selected[0].Message) != "user" {
 		userIdx := -1
 		for idx := startTurn - 1; idx >= 0; idx-- {
-			if len(turns[idx]) == 1 && turns[idx][0].Message.Role == "user" {
+			if len(turns[idx]) == 1 && messageRole(turns[idx][0].Message) == "user" {
 				userIdx = idx
 				break
 			}
 		}
-		if userIdx >= 0 && len(selected)+1 <= maxCompactionTailEntries && len(turns[userIdx][0].Message.Images) == 0 && used+entryEstTokens(turns[userIdx][0]) <= tokenBudget {
+		if userIdx >= 0 && len(selected)+1 <= maxCompactionTailEntries && !hasImages(turns[userIdx][0].Message) && used+entryEstTokens(turns[userIdx][0]) <= tokenBudget {
 			out := make([]Entry, 0, 1+len(selected))
 			out = append(out, turns[userIdx][0])
 			out = append(out, selected...)
 			return out, nil
 		}
-		for len(selected) > 0 && selected[0].Message.Role != "user" {
+		for len(selected) > 0 && messageRole(selected[0].Message) != "user" {
 			selected = selected[1:]
 		}
 		if len(selected) == 0 {
@@ -444,7 +286,8 @@ func activeInputs(t *sql.Tx, anchor Entry, tail []Entry) ([]Entry, error) {
 		if err := rows.Scan(&e.ID, &raw); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &e.Message); err != nil {
+		e.Message, err = unmarshalChatMessage([]byte(raw))
+		if err != nil {
 			return nil, err
 		}
 		inputs = append(inputs, e)
@@ -491,14 +334,12 @@ func loadKeptEntriesFromCutPoint(t *sql.Tx, sessionID string, parentID, firstKep
 		if v.Kind == "compaction" || v.Kind == "branch_summary" {
 			continue
 		}
-		if err := json.Unmarshal([]byte(raw), &v.Message); err != nil {
+		v.Message, err = unmarshalChatMessage([]byte(raw))
+		if err != nil {
 			return nil, err
 		}
 		// Strip unsigned ephemeral reasoning on entries older than the compaction checkpoint.
-		if v.Message.Role == "assistant" && v.Message.Reasoning != "" && v.Message.ReasoningSignature == "" {
-			v.Message.Reasoning = ""
-			v.Message.ReasoningField = ""
-		}
+		v.Message = stripUnsignedThinking(v.Message)
 		rev = append(rev, v)
 	}
 	if err := rows.Err(); err != nil {
@@ -516,13 +357,14 @@ func loadKeptEntriesFromCutPoint(t *sql.Tx, sessionID string, parentID, firstKep
 	// tool output exceeds keepBudget do we bound that entry in memory.
 	if keepBudget > 0 {
 		for i := range rev {
-			if rev[i].Message.Role == "tool" && entryEstTokens(rev[i]) > keepBudget {
+			if messageRole(rev[i].Message) == "toolResult" && entryEstTokens(rev[i]) > keepBudget {
 				window := min(2048, max(160, (keepBudget*4)/9))
 				if keepBudget <= 1024 {
 					window = min(240, max(120, keepBudget/4))
 				}
-				if len(rev[i].Message.Content) > window*2+64 {
-					rev[i].Message.Content = clipText(rev[i].Message.Content, window) + " [context recall #" + itoa64(rev[i].ID) + "] …" + trimTailUTF8(rev[i].Message.Content, window)
+				text := ai.MessageText(rev[i].Message)
+				if len(text) > window*2+64 {
+					rev[i].Message = replaceMessageText(rev[i].Message, clipText(text, window)+" [context recall #"+itoa64(rev[i].ID)+"] …"+trimTailUTF8(text, window))
 				}
 			}
 		}
@@ -554,10 +396,12 @@ func activeImageInputs(t *sql.Tx, anchor Entry, beforeID int64) ([]Entry, error)
 		if err := rows.Scan(&e.ID, &raw); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &e.Message); err != nil {
+		msg, err := unmarshalChatMessage([]byte(raw))
+		if err != nil {
 			return nil, err
 		}
-		if len(e.Message.Images) > 0 {
+		e.Message = msg
+		if hasImages(e.Message) {
 			inputs = append(inputs, e)
 		}
 	}
@@ -585,7 +429,7 @@ func branchHistoryWithTail(t *sql.Tx, sessionID string, before int64, limit int,
 				rows.Close()
 				return nil, nil, 0, err
 			}
-			if err = json.Unmarshal([]byte(raw), &v.Message); err != nil {
+			if v.Message, err = unmarshalChatMessage([]byte(raw)); err != nil {
 				rows.Close()
 				return nil, nil, 0, err
 			}
@@ -634,7 +478,7 @@ func branchHistoryWithTail(t *sql.Tx, sessionID string, before int64, limit int,
 			rows.Close()
 			return nil, nil, 0, err
 		}
-		if err = json.Unmarshal([]byte(raw), &v.Message); err != nil {
+		if v.Message, err = unmarshalChatMessage([]byte(raw)); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -652,11 +496,11 @@ func branchHistoryWithTail(t *sql.Tx, sessionID string, before int64, limit int,
 	if forModel && len(out) > 0 && out[0].Kind == "compaction" {
 		anchor := out[0]
 		// Bound oversized summaries on replay without rewriting history.
-		if len(anchor.Message.Content) > maxCompactionBytes {
+		if len(ai.MessageText(anchor.Message)) > maxCompactionBytes {
 			if st, e := persistedState(t, anchor.ID); e == nil {
-				anchor.Message.Content = formatCompactionState(st, 0, anchor.ParentID)
+				anchor.Message = replaceMessageText(anchor.Message, formatCompactionState(st, 0, anchor.ParentID))
 			} else {
-				anchor.Message.Content = clipText(anchor.Message.Content, maxCompactionBytes-len("…"))
+				anchor.Message = replaceMessageText(anchor.Message, clipText(ai.MessageText(anchor.Message), maxCompactionBytes-len("…")))
 			}
 			out[0] = anchor
 		}
@@ -700,7 +544,7 @@ func branchHistoryWithTail(t *sql.Tx, sessionID string, before int64, limit int,
 			if err != nil {
 				return nil, nil, 0, err
 			}
-			for len(tail) > 0 && tail[0].Message.Role != "user" {
+			for len(tail) > 0 && messageRole(tail[0].Message) != "user" {
 				tail = tail[1:]
 			}
 			compactionIdx = len(tail)
@@ -752,7 +596,7 @@ func (r *Runtime) Branches(ctx context.Context, sessionID string) ([]BranchInfo,
 		if err := t.QueryRow("SELECT leaf_id FROM session WHERE id=?", sessionID).Scan(&leaf); err != nil {
 			return err
 		}
-		rows, err := t.Query(`SELECT e.id, coalesce(e.parent_id,0), coalesce(e.kind,'message'), e.run, r.created, substr(coalesce(l.body,e.body),1,160)
+		rows, err := t.Query(`SELECT e.id, coalesce(e.parent_id,0), coalesce(e.kind,'message'), e.run, r.created, coalesce(l.body,e.body)
 			FROM entry e
 			JOIN run r ON r.id = e.run
 			LEFT JOIN large_output l ON l.entry = e.id
@@ -771,12 +615,9 @@ func (r *Runtime) Branches(ctx context.Context, sessionID string) ([]BranchInfo,
 			if err := rows.Scan(&b.EntryID, &b.ParentID, &b.Kind, &b.RunID, &b.Created, &raw); err != nil {
 				return err
 			}
-			var msg struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			}
-			if json.Unmarshal([]byte(raw), &msg) == nil && msg.Content != "" {
-				b.Preview = msg.Role + ": " + clipPreview(msg.Content, 80)
+			msg, err := unmarshalChatMessage([]byte(raw))
+			if err == nil && ai.MessageText(msg) != "" {
+				b.Preview = messageRole(msg) + ": " + clipPreview(ai.MessageText(msg), 80)
 			} else {
 				b.Preview = b.Kind
 			}
@@ -860,60 +701,4 @@ func itoa64(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
-}
-
-func ensureV5Columns(t *sql.Tx) error {
-	adds := []struct{ table, col, ddl string }{
-		{"inbox", "images", "ALTER TABLE inbox ADD COLUMN images TEXT NOT NULL DEFAULT ''"},
-		{"steering", "images", "ALTER TABLE steering ADD COLUMN images TEXT NOT NULL DEFAULT ''"},
-		{"branch_state", "facts_json", "ALTER TABLE branch_state ADD COLUMN facts_json TEXT NOT NULL DEFAULT '[]'"},
-	}
-	for _, a := range adds {
-		var exists int
-		if err := t.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", a.table).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		ok, err := tableHasColumn(t, a.table, a.col)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			if _, err := t.Exec(a.ddl); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func ensureV6Columns(t *sql.Tx) error {
-	adds := []struct{ table, col, ddl string }{
-		{"branch_state", "first_kept_entry_id", "ALTER TABLE branch_state ADD COLUMN first_kept_entry_id INTEGER NOT NULL DEFAULT 0"},
-		{"branch_state", "tokens_before", "ALTER TABLE branch_state ADD COLUMN tokens_before INTEGER NOT NULL DEFAULT 0"},
-		{"branch_state", "summary_md", "ALTER TABLE branch_state ADD COLUMN summary_md TEXT NOT NULL DEFAULT ''"},
-		{"branch_state", "read_files_json", "ALTER TABLE branch_state ADD COLUMN read_files_json TEXT NOT NULL DEFAULT '[]'"},
-		{"branch_state", "modified_files_json", "ALTER TABLE branch_state ADD COLUMN modified_files_json TEXT NOT NULL DEFAULT '[]'"},
-	}
-	for _, a := range adds {
-		var exists int
-		if err := t.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", a.table).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		ok, err := tableHasColumn(t, a.table, a.col)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			if _, err := t.Exec(a.ddl); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }

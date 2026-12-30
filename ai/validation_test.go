@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -8,27 +9,24 @@ import (
 
 func TestValidateToolArgumentsFeatures(t *testing.T) {
 	tool := Tool{
-		Type: "function",
-		Function: Schema{
-			Name: "configure",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":     map[string]any{"type": "string", "minLength": 2, "pattern": "^[a-z]+$"},
-					"mode":     map[string]any{"enum": []string{"fast", "safe"}},
-					"size":     map[string]any{"type": []string{"integer", "null"}},
-					"ratio":    map[string]any{"type": "number", "minimum": 0.0, "maximum": 1.0},
-					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
-					"retries":  map[string]any{"type": "integer", "default": 3},
-					"optional": map[string]any{"type": "string"},
-					"choice": map[string]any{"anyOf": []any{
-						map[string]any{"type": "object", "required": []any{"a"}, "properties": map[string]any{"a": map[string]any{"type": "integer"}}},
-						map[string]any{"type": "object", "required": []any{"b"}, "properties": map[string]any{"b": map[string]any{"type": "string"}}},
-					}},
-				},
-				"required":             []any{"name", "mode", "tags", "choice"},
-				"additionalProperties": false,
+		Name: "configure",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":     map[string]any{"type": "string", "minLength": 2, "pattern": "^[a-z]+$"},
+				"mode":     map[string]any{"enum": []string{"fast", "safe"}},
+				"size":     map[string]any{"type": []string{"integer", "null"}},
+				"ratio":    map[string]any{"type": "number", "minimum": 0.0, "maximum": 1.0},
+				"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+				"retries":  map[string]any{"type": "integer", "default": 3},
+				"optional": map[string]any{"type": "string"},
+				"choice": map[string]any{"anyOf": []any{
+					map[string]any{"type": "object", "required": []any{"a"}, "properties": map[string]any{"a": map[string]any{"type": "integer"}}},
+					map[string]any{"type": "object", "required": []any{"b"}, "properties": map[string]any{"b": map[string]any{"type": "string"}}},
+				}},
 			},
+			"required":             []any{"name", "mode", "tags", "choice"},
+			"additionalProperties": false,
 		},
 	}
 	got, err := ValidateToolArguments(tool, map[string]any{
@@ -79,11 +77,9 @@ func TestValidateToolArgumentsEnvelopesAndRefs(t *testing.T) {
 			},
 		},
 	}
-	args, err := ValidateToolArguments(tool, map[string]any{
-		"id": "tc_1", "name": "refTool", "type": "toolCall", "arguments": `{"val":"4"}`,
-	})
+	args, err := ValidateToolArguments(tool, map[string]any{"val": "4"})
 	if err != nil {
-		t.Fatalf("envelope string args: %v", err)
+		t.Fatalf("coerced string args: %v", err)
 	}
 	if args["val"] != 4 && args["val"] != int64(4) && args["val"] != float64(4) {
 		t.Fatalf("unexpected val %#v", args["val"])
@@ -92,12 +88,19 @@ func TestValidateToolArgumentsEnvelopesAndRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("direct args: %v", err)
 	}
-	if _, err := ValidateToolArguments(tool, ToolCall{ID: "1", Name: "refTool", Arguments: map[string]any{"val": -1}}); err == nil {
+	if _, err := ValidateToolArguments(tool, map[string]any{"val": -1}); err == nil {
 		t.Fatal("expected exclusiveMinimum failure")
 	}
-	got, err := ValidateToolCall([]Tool{tool}, Call{ID: "c1", Type: "function", Function: Function{Name: "refTool", Arguments: `{"val":10}`}})
+	got, err := ValidateToolCall([]Tool{tool}, ToolCall{ID: "c1", Type: "toolCall", Name: "refTool", Arguments: map[string]any{"val": 10}})
 	if err != nil || len(got) == 0 {
-		t.Fatalf("ValidateToolCall Call struct: %v %v", got, err)
+		t.Fatalf("ValidateToolCall ToolCall: %v %v", got, err)
+	}
+	numberTool := Tool{Name: "setCount", Parameters: map[string]any{
+		"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer"}}, "required": []any{"n"},
+	}}
+	numberArgs, err := ValidateToolArguments(numberTool, map[string]any{"n": json.Number("-2.75")})
+	if err != nil || numberArgs["n"] != float64(-2) {
+		t.Fatalf("json.Number integer truncation: %#v %v", numberArgs, err)
 	}
 	apTool := Tool{Name: "kv", Parameters: map[string]any{
 		"type": "object", "additionalProperties": map[string]any{"type": "integer", "minimum": 1},

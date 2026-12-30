@@ -11,61 +11,24 @@ import (
 func TestBoundary(t *testing.T) {
 	d := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret")
-	os.WriteFile(outside, []byte("private"), 0600)
-	if e := os.Symlink(outside, d+"/link"); e != nil {
+	_ = os.WriteFile(outside, []byte("private"), 0o600)
+	if e := os.Symlink(outside, filepath.Join(d, "link")); e != nil {
 		t.Skip(e)
 	}
+	b := Builtins(Options{})
+	cases := map[string]string{
+		"read":  `{"path":%q}`,
+		"write": `{"path":%q,"content":"changed"}`,
+		"edit":  `{"path":%q,"edits":[{"oldText":"private","newText":"changed"}]}`,
+	}
 	for _, name := range []string{"read", "write", "edit"} {
-		for _, path := range []string{"link", "../secret"} {
-			if _, e := Files()[name].Execute(t.Context(), d, `{"path":"`+path+`","old":"private","content":"changed"}`); e == nil {
-				t.Fatal(name, path)
+		for _, p := range []string{"link", "../secret"} {
+			raw := fmt.Sprintf(cases[name], p)
+			res := b[name].ExecuteCall(t.Context(), d, raw, nil)
+			if !res.IsError {
+				t.Fatalf("%s should reject escaping path %q: %+v", name, p, res)
 			}
 		}
-	}
-}
-
-func TestReadPaginationAndBinary(t *testing.T) {
-	d := t.TempDir()
-	fs := Files()
-
-	// Small file returns raw content without line numbers when no pagination requested.
-	small := filepath.Join(d, "small.txt")
-	os.WriteFile(small, []byte("hello\nworld"), 0o600)
-	got, err := fs["read"].Execute(t.Context(), d, `{"path":"small.txt"}`)
-	if err != nil || got != "hello\nworld" {
-		t.Fatalf("small read = %q, err=%v", got, err)
-	}
-
-	// Large file (>24 KiB, >200 lines) supports pagination via offset/limit.
-	var sb strings.Builder
-	for i := 1; i <= 900; i++ {
-		fmt.Fprintf(&sb, "line-%04d %s\n", i, strings.Repeat("x", 90))
-	}
-	os.WriteFile(filepath.Join(d, "big.txt"), []byte(sb.String()), 0o600)
-	page1, err := fs["read"].Execute(t.Context(), d, `{"path":"big.txt"}`)
-	if err != nil || !strings.Contains(page1, "1: line-0001") || !strings.Contains(page1, "use offset/limit") {
-		t.Fatalf("big read page1 unexpected: err=%v len=%d", err, len(page1))
-	}
-	page2, err := fs["read"].Execute(t.Context(), d, `{"path":"big.txt","offset":500,"limit":10}`)
-	if err != nil || !strings.Contains(page2, "500: line-0500") || !strings.Contains(page2, "509: line-0509") || strings.Contains(page2, "510: line-0510") {
-		t.Fatalf("big read page2 unexpected: %q (err=%v)", page2, err)
-	}
-
-	// File with 250 short lines paginates at default 200 lines.
-	var medium strings.Builder
-	for i := 1; i <= 250; i++ {
-		fmt.Fprintf(&medium, "m-%03d\n", i)
-	}
-	os.WriteFile(filepath.Join(d, "medium.txt"), []byte(medium.String()), 0o600)
-	mPage, err := fs["read"].Execute(t.Context(), d, `{"path":"medium.txt"}`)
-	if err != nil || !strings.Contains(mPage, "200: m-200") || strings.Contains(mPage, "201: m-201") || !strings.Contains(mPage, "lines 1-200 of 251") {
-		t.Fatalf("medium read default pagination unexpected: err=%v got tail=%q", err, mPage[max(0, len(mPage)-120):])
-	}
-
-	// Binary file rejected cleanly.
-	os.WriteFile(filepath.Join(d, "bin.dat"), []byte{'a', 'b', 0, 'c'}, 0o600)
-	if _, err := fs["read"].Execute(t.Context(), d, `{"path":"bin.dat"}`); err == nil {
-		t.Fatal("expected binary file rejection")
 	}
 }
 
@@ -81,90 +44,39 @@ func TestWorkspaceAbsolutePathsAndSymlinkEscape(t *testing.T) {
 		t.Skip(err)
 	}
 
-	fs := Files()
+	b := Builtins(Options{})
 	absTarget := filepath.Join(ws, "sub", "note.txt")
-	if _, err := fs["write"].Execute(t.Context(), ws, fmt.Sprintf(`{"path":%q,"content":"alpha"}`, absTarget)); err != nil {
-		t.Fatalf("write abs in workspace failed: %v", err)
+	if res := b["write"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"content":"alpha"}`, absTarget), nil); res.IsError {
+		t.Fatalf("write abs in workspace failed: %+v", res)
 	}
-	if _, err := fs["edit"].Execute(t.Context(), ws, fmt.Sprintf(`{"path":%q,"old":"alpha","content":"beta"}`, absTarget)); err != nil {
-		t.Fatalf("edit abs in workspace failed: %v", err)
+	if res := b["edit"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"edits":[{"oldText":"alpha","newText":"beta"}]}`, absTarget), nil); res.IsError {
+		t.Fatalf("edit abs in workspace failed: %+v", res)
 	}
-	got, err := fs["read"].Execute(t.Context(), ws, fmt.Sprintf(`{"path":%q}`, absTarget))
-	if err != nil || got != "beta" {
-		t.Fatalf("read abs in workspace = %q, err=%v", got, err)
+	got := b["read"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q}`, absTarget), nil)
+	if got.IsError || got.Content != "beta" {
+		t.Fatalf("read abs in workspace = %q, isError=%v", got.Content, got.IsError)
 	}
 
 	for _, name := range []string{"read", "write", "edit"} {
-		if _, err := fs[name].Execute(t.Context(), ws, fmt.Sprintf(`{"path":%q,"old":"secret","content":"x"}`, outsideFile)); err == nil {
-			t.Fatalf("%s allowed outside absolute path", name)
+		var rawTmpl string
+		switch name {
+		case "read":
+			rawTmpl = `{"path":%q}`
+		case "write":
+			rawTmpl = `{"path":%q,"content":"x"}`
+		case "edit":
+			rawTmpl = `{"path":%q,"edits":[{"oldText":"secret","newText":"x"}]}`
 		}
-		if _, err := fs[name].Execute(t.Context(), ws, fmt.Sprintf(`{"path":%q,"old":"secret","content":"x"}`, linkPath)); err == nil {
-			t.Fatalf("%s allowed escaping symlink via absolute path", name)
+		for _, bad := range []string{outsideFile, linkPath} {
+			res := b[name].ExecuteCall(t.Context(), ws, fmt.Sprintf(rawTmpl, bad), nil)
+			if !res.IsError {
+				t.Fatalf("%s allowed outside absolute/escaping path %q", name, bad)
+			}
 		}
 	}
 }
 
-func TestListGlobGrepWriteEditUpgrades(t *testing.T) {
-	d := t.TempDir()
-	fs := Files()
-
-	// write creates parent directories inside workspace.
-	if _, err := fs["write"].Execute(t.Context(), d, `{"path":"pkg/sub/hello.go","content":"package sub\n// needle alpha\n// needle beta\n"}`); err != nil {
-		t.Fatalf("write nested failed: %v", err)
-	}
-	os.WriteFile(filepath.Join(d, ".gitignore"), []byte("ignored/\n*.log\n"), 0o600)
-	os.MkdirAll(filepath.Join(d, "ignored"), 0o700)
-	os.WriteFile(filepath.Join(d, "ignored", "skip.go"), []byte("package ignored\n// needle skip\n"), 0o600)
-	os.WriteFile(filepath.Join(d, "app.log"), []byte("needle log\n"), 0o600)
-	os.WriteFile(filepath.Join(d, "binary.bin"), []byte("needle\x00bin"), 0o600)
-
-	// list returns sorted entries with trailing / for directories.
-	listed, err := fs["list"].Execute(t.Context(), d, `{"path":"."}`)
-	if err != nil {
-		t.Fatalf("list failed: %v", err)
-	}
-	if !strings.Contains(listed, "ignored/\n") || !strings.Contains(listed, "pkg/") {
-		t.Fatalf("list missing dir slash markers: %q", listed)
-	}
-
-	// glob supports ** and respects .gitignore.
-	globOut, err := fs["glob"].Execute(t.Context(), d, `{"path":"**/*.go"}`)
-	if err != nil {
-		t.Fatalf("glob failed: %v", err)
-	}
-	if globOut != "pkg/sub/hello.go" {
-		t.Fatalf("glob = %q, want pkg/sub/hello.go", globOut)
-	}
-
-	// grep single-file mode keeps `line: text`.
-	single, err := fs["grep"].Execute(t.Context(), d, `{"path":"pkg/sub/hello.go","query":"needle"}`)
-	if err != nil || !strings.Contains(single, "2: // needle alpha") || !strings.Contains(single, "3: // needle beta") {
-		t.Fatalf("single grep = %q, err=%v", single, err)
-	}
-
-	// grep recursive directory mode respects .gitignore, skips binary, supports regex and include.
-	dirGrep, err := fs["grep"].Execute(t.Context(), d, `{"query":"needle (alpha|skip|log)","regex":true,"include":"*.go"}`)
-	if err != nil {
-		t.Fatalf("dir grep failed: %v", err)
-	}
-	if !strings.Contains(dirGrep, "pkg/sub/hello.go:2: // needle alpha") || strings.Contains(dirGrep, "ignored/") || strings.Contains(dirGrep, "app.log") || strings.Contains(dirGrep, "binary.bin") {
-		t.Fatalf("dir grep unexpected: %q", dirGrep)
-	}
-
-	// edit reports match count and supports replace_all.
-	if _, err := fs["edit"].Execute(t.Context(), d, `{"path":"pkg/sub/hello.go","old":"needle","content":"target"}`); err == nil || !strings.Contains(err.Error(), "found 2") {
-		t.Fatalf("expected match count error, got %v", err)
-	}
-	if _, err := fs["edit"].Execute(t.Context(), d, `{"path":"pkg/sub/hello.go","old":"needle","content":"target","replace_all":true}`); err != nil {
-		t.Fatalf("edit replace_all failed: %v", err)
-	}
-	updated, _ := os.ReadFile(filepath.Join(d, "pkg/sub/hello.go"))
-	if strings.Contains(string(updated), "needle") || strings.Count(string(updated), "target") != 2 {
-		t.Fatalf("edit replace_all content unexpected: %q", updated)
-	}
-}
-
-func TestCoreToolsDirectorySkillReadAndMultiEdit(t *testing.T) {
+func TestSkillsReadAndMultiEdit(t *testing.T) {
 	d := t.TempDir()
 	skills := t.TempDir()
 	os.MkdirAll(filepath.Join(skills, "demo"), 0o700)
@@ -176,38 +88,24 @@ func TestCoreToolsDirectorySkillReadAndMultiEdit(t *testing.T) {
 	os.MkdirAll(filepath.Join(d, "sub"), 0o700)
 	os.WriteFile(filepath.Join(d, "a.txt"), []byte("alpha\nbeta\ngamma\n"), 0o600)
 
-	t.Setenv("BRUS_SHELL", "1")
-	core := Core(CoreOptions{SkillsDirs: []string{skills}})
-	if len(core) != 5 {
-		t.Fatalf("expected 5 core tools, got %d: %v", len(core), core)
+	b := Builtins(Options{SkillsDirs: []string{skills}})
+	lsRes := b["ls"].ExecuteCall(t.Context(), d, `{"path":"."}`, nil)
+	if lsRes.IsError || !strings.Contains(lsRes.Content, "sub/") || !strings.Contains(lsRes.Content, "a.txt") {
+		t.Fatalf("ls dir = %+v", lsRes)
 	}
-	for _, want := range []string{"read", "write", "edit", "bash", "web_fetch"} {
-		if _, ok := core[want]; !ok {
-			t.Fatalf("missing core tool %q", want)
+	skOut := b["read"].ExecuteCall(t.Context(), d, `{"path":"@skills/demo/SKILL.md"}`, nil)
+	if skOut.IsError || !strings.Contains(skOut.Content, "Demo Skill") {
+		t.Fatalf("skill read = %+v", skOut)
+	}
+	for _, bad := range []string{"@skills/demo/escape.md", "@skills/../secret.txt"} {
+		if res := b["read"].ExecuteCall(t.Context(), d, fmt.Sprintf(`{"path":%q}`, bad), nil); !res.IsError {
+			t.Fatalf("expected rejection for %s", bad)
 		}
 	}
 
-	// Directory read returns sorted entries with trailing /.
-	dirOut, err := core["read"].Execute(t.Context(), d, `{"path":"."}`)
-	if err != nil || !strings.Contains(dirOut, "sub/") || !strings.Contains(dirOut, "a.txt") {
-		t.Fatalf("core read dir = %q, err=%v", dirOut, err)
-	}
-
-	// @skills/ read loads valid skill and rejects symlink escapes / traversal.
-	skOut, err := core["read"].Execute(t.Context(), d, `{"path":"@skills/demo/SKILL.md"}`)
-	if err != nil || !strings.Contains(skOut, "Demo Skill") {
-		t.Fatalf("skill read = %q, err=%v", skOut, err)
-	}
-	if _, err := core["read"].Execute(t.Context(), d, `{"path":"@skills/demo/escape.md"}`); err == nil {
-		t.Fatal("expected symlink escape rejection for @skills/")
-	}
-	if _, err := core["read"].Execute(t.Context(), d, `{"path":"@skills/../secret.txt"}`); err == nil {
-		t.Fatal("expected traversal rejection for @skills/")
-	}
-
-	// Multi-hunk edit applies sequentially and atomically.
-	if _, err := core["edit"].Execute(t.Context(), d, `{"path":"a.txt","edits":[{"old":"alpha","content":"ALPHA"},{"old":"gamma","content":"GAMMA"}]}`); err != nil {
-		t.Fatalf("multi edit failed: %v", err)
+	ed := b["edit"].ExecuteCall(t.Context(), d, `{"path":"a.txt","edits":[{"oldText":"alpha","newText":"ALPHA"},{"oldText":"gamma","newText":"GAMMA"}]}`, nil)
+	if ed.IsError {
+		t.Fatalf("multi edit failed: %+v", ed)
 	}
 	got, _ := os.ReadFile(filepath.Join(d, "a.txt"))
 	if string(got) != "ALPHA\nbeta\nGAMMA\n" {
@@ -215,20 +113,19 @@ func TestCoreToolsDirectorySkillReadAndMultiEdit(t *testing.T) {
 	}
 }
 
-func TestPiStyleEditToleranceBOMCRLFAndFuzzy(t *testing.T) {
+func TestPiStyleEditToleranceBOMCRLFFuzzyAndOverlap(t *testing.T) {
 	d := t.TempDir()
-	fs := Files()
+	b := Builtins(Options{})
+	edit := b["edit"]
 
-	// 1. BOM + CRLF preservation + oldText/newText aliases + JSON-string edits + disjoint snapshot matching.
 	p := filepath.Join(d, "win.txt")
 	orig := "\ufefffirst line\r\nsecond \"quoted\" line   \r\nthird line\r\n"
 	if err := os.WriteFile(p, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	raw := `{"path":"win.txt","edits":"[{\"oldText\":\"first line\",\"newText\":\"FIRST\"},{\"oldText\":\"third line\",\"newText\":\"THIRD\"}]"}`
-	res, err := fs["edit"].Execute(t.Context(), d, raw)
-	if err != nil || !strings.Contains(res, "edited win.txt") || !strings.Contains(res, "2 replacement(s)") {
-		t.Fatalf("pi edit failed: res=%q err=%v", res, err)
+	res := edit.ExecuteCall(t.Context(), d, `{"path":"win.txt","edits":[{"oldText":"first line","newText":"FIRST"},{"oldText":"third line","newText":"THIRD"}]}`, nil)
+	if res.IsError || !strings.Contains(res.Content, "edited win.txt") || !strings.Contains(res.Content, "2 replacement(s)") {
+		t.Fatalf("pi edit failed: %+v", res)
 	}
 	got, _ := os.ReadFile(p)
 	want := "\ufeffFIRST\r\nsecond \"quoted\" line   \r\nTHIRD\r\n"
@@ -236,38 +133,54 @@ func TestPiStyleEditToleranceBOMCRLFAndFuzzy(t *testing.T) {
 		t.Fatalf("BOM/CRLF not preserved:\ngot:  %q\nwant: %q", string(got), want)
 	}
 
-	// 2. Fuzzy match fallback (smart quotes + omitted trailing whitespace).
-	rawFuzzy := `{"path":"win.txt","oldText":"second \u201cquoted\u201d line","content":"SECOND"}`
-	if _, err := fs["edit"].Execute(t.Context(), d, rawFuzzy); err != nil {
-		t.Fatalf("fuzzy edit failed: %v", err)
+	rawFuzzy := `{"path":"win.txt","edits":[{"oldText":"second \u201cquoted\u201d line","newText":"SECOND"}]}`
+	if out, err := edit.Execute(t.Context(), d, rawFuzzy, nil); err != nil || out.IsError {
+		t.Fatalf("fuzzy edit failed: %+v %v", out, err)
 	}
 	got, _ = os.ReadFile(p)
 	if !strings.Contains(string(got), "SECOND\r\n") {
 		t.Fatalf("fuzzy replacement missing: %q", string(got))
 	}
 
-	// 3. Overlapping edits in the same edits[] batch are rejected cleanly.
-	overlap := `{"path":"win.txt","edits":[{"old":"FIRST\r\nSECOND","content":"X"},{"old":"SECOND\r\nTHIRD","content":"Y"}]}`
-	if _, err := fs["edit"].Execute(t.Context(), d, overlap); err == nil || !strings.Contains(err.Error(), "overlap") {
+	overlap := `{"path":"win.txt","edits":[{"oldText":"FIRST\r\nSECOND","newText":"X"},{"oldText":"SECOND\r\nTHIRD","newText":"Y"}]}`
+	if _, err := edit.Execute(t.Context(), d, overlap, nil); err == nil || !strings.Contains(err.Error(), "overlap") {
 		t.Fatalf("expected overlap rejection, got %v", err)
 	}
 }
 
-func TestCoreToolSchemasAreMinimal(t *testing.T) {
-	t.Setenv("BRUS_SHELL", "1")
-	core := Core(CoreOptions{})
-	bashDesc := core["bash"].Schema.Description
-	if strings.Contains(strings.ToLower(bashDesc), "grep") {
-		t.Fatalf("core bash description references removed grep tool: %q", bashDesc)
+func TestBuiltinsEditLimitCaps(t *testing.T) {
+	d := t.TempDir()
+	b := Builtins(Options{})
+	big := strings.Repeat("a", maxWriteBytes+1)
+	if _, err := b["write"].Execute(t.Context(), d, fmt.Sprintf(`{"path":"big.txt","content":%q}`, big), nil); err == nil {
+		t.Fatal("write over 1 MiB should fail")
 	}
-	bashProps := core["bash"].Schema.Parameters["properties"].(map[string]any)
-	if _, ok := bashProps["background"]; ok {
-		t.Fatal("core bash schema should omit background field")
+	os.WriteFile(filepath.Join(d, "big.txt"), []byte(big), 0o600)
+	if _, err := b["edit"].Execute(t.Context(), d, `{"path":"big.txt","edits":[{"oldText":"a","newText":"b"}]}`, nil); err == nil {
+		t.Fatal("edit on >1 MiB file should fail")
 	}
-	editProps := core["edit"].Schema.Parameters["properties"].(map[string]any)
-	for _, hidden := range []string{"start_line", "format"} {
-		if _, ok := editProps[hidden]; ok {
-			t.Fatalf("core edit schema should omit low-frequency field %q", hidden)
-		}
+}
+
+func TestPreviewEditMatchesExecute(t *testing.T) {
+	d := t.TempDir()
+	original := "one\r\nnext\r\nnext\r\n"
+	if e := os.WriteFile(filepath.Join(d, "f"), []byte(original), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	raw := `{"path":"f","edits":[{"oldText":"one","newText":"first"}]}`
+	planned, e := PreviewEdit(original, raw)
+	if e != nil || planned != "first\r\nnext\r\nnext\r\n" {
+		t.Fatal(planned, e)
+	}
+	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), d, raw, nil)
+	if res.IsError {
+		t.Fatalf("edit failed: %+v", res)
+	}
+	disk, _ := os.ReadFile(filepath.Join(d, "f"))
+	if string(disk) != planned {
+		t.Fatalf("disk=%q planned=%q", disk, planned)
+	}
+	if _, err := PreviewEdit(planned, `{"path":"f","edits":[{"oldText":"next","newText":"x"}]}`); err == nil || !strings.Contains(err.Error(), "[2 3]") {
+		t.Fatalf("expected ambiguous error listing lines [2 3], got %v", err)
 	}
 }

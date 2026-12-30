@@ -19,7 +19,6 @@ import (
 	"golang.org/x/image/bmp"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestReadImageDecompressionBombOmitted(t *testing.T) {
@@ -56,25 +55,25 @@ func TestReadImageDecompressionBombOmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := piReadTool(false, nil)
+	read := Builtins(Options{})["read"]
 	for _, name := range []string{"bomb.png", "bomb.bmp"} {
 		start := time.Now()
-		res, err := read.ExecuteRich(t.Context(), ws, `{"path":"`+name+`"}`, nil)
-		if err != nil {
-			t.Fatalf("%s returned error: %v", name, err)
+		res := read.ExecuteCall(t.Context(), ws, `{"path":"`+name+`"}`, nil)
+		if res.IsError {
+			t.Fatalf("%s returned error: %+v", name, res)
 		}
 		if time.Since(start) > 2*time.Second {
 			t.Fatalf("%s took too long: %v", name, time.Since(start))
 		}
-		if len(res.Images) != 0 || !strings.Contains(res.Text, "[Image omitted: image dimensions exceed safe limit]") {
-			t.Fatalf("%s expected pixel-budget omission without image attachment, got images=%d text=%q", name, len(res.Images), res.Text)
+		if len(res.Images) != 0 || !strings.Contains(res.Content, "[Image omitted: image dimensions exceed safe limit]") {
+			t.Fatalf("%s expected pixel-budget omission without image attachment, got images=%d text=%q", name, len(res.Images), res.Content)
 		}
 	}
 
 	writeTestFile(t, filepath.Join(ws, "huge-line.txt"), strings.Repeat("z", 6<<20))
-	textOut, err := read.Execute(t.Context(), ws, `{"path":"huge-line.txt"}`)
-	if err != nil || !strings.Contains(textOut, "exceeds") {
-		t.Fatalf("huge single line read failed: err=%v outPrefix=%q", err, outPrefix(textOut))
+	textOut, err := read.Execute(t.Context(), ws, `{"path":"huge-line.txt"}`, nil)
+	if err != nil || !strings.Contains(textOut.Content, "exceeds") {
+		t.Fatalf("huge single line read failed: err=%v outPrefix=%q", err, outPrefix(textOut.Content))
 	}
 }
 
@@ -88,15 +87,11 @@ func outPrefix(s string) string {
 func TestBashShellPolicyOutsidePathsNeverSafeInPiTools(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "inside.txt"), "hello\n")
-	pi := PiBuiltins(CoreOptions{})
+	pi := Builtins(Options{WorkspaceRoot: ws})
 	for _, cmd := range []string{"cat /etc/hosts", `cat ../outside/secret.txt`, `awk 'BEGIN { "touch /tmp/x" | getline x }'`, `sed -n '1w /tmp/x' /etc/hosts`, `sed 's/a/b/e' inside.txt`, `rg --pre 'touch /tmp/x' a`, `sort -o /tmp/x inside.txt`, `git -c diff.external=touch diff`} {
 		raw, _ := json.Marshal(map[string]any{"command": cmd})
 		if p := pi["bash"].PolicyFor(string(raw)); p == agent.Safe {
 			t.Fatalf("pi bash Safe for %q", cmd)
-		}
-		msg := (agent.Engine{Tools: pi}).Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "bash", Arguments: string(raw)}}, false)
-		if !strings.Contains(msg.Content, "permission denied") {
-			t.Fatalf("pi bash unapproved %q not denied: %q", cmd, msg.Content)
 		}
 	}
 	for _, okCmd := range []string{"pwd", "cat inside.txt", "ls"} {
@@ -109,24 +104,36 @@ func TestBashShellPolicyOutsidePathsNeverSafeInPiTools(t *testing.T) {
 
 func TestPiBashTailTruncationFullSpillAndDetails(t *testing.T) {
 	ws := t.TempDir()
-	b := piBashTool(CoreOptions{})
+	b := Builtins(Options{})["bash"]
 	if b.Timeout < time.Duration(maxPiBashTimeoutSeconds*float64(time.Second)) {
 		t.Fatalf("pi bash Tool.Timeout too small (%v); outer timeout could preempt command timeout", b.Timeout)
 	}
-	script := `i=1; while [ $i -le 3000 ]; do echo "line-$i"; i=$((i+1)); done`
-	res, err := b.ExecuteRich(t.Context(), ws, `{"command":`+strconv.Quote(script)+`,"timeout":20}`, nil)
-	if err != nil || res.IsError {
-		t.Fatalf("bash failed: %v text=%q", err, res.Text)
+	beforeLogs, _ := filepath.Glob(filepath.Join(os.TempDir(), "pi-bash-*.log"))
+	for i := 0; i < 3; i++ {
+		clean := b.ExecuteCall(t.Context(), ws, `{"command":"echo tiny-ok","timeout":10}`, nil)
+		if clean.IsError || strings.TrimSpace(clean.Content) != "tiny-ok" || clean.Details.(BashToolDetails).FullOutputPath != "" {
+			t.Fatalf("unexpected clean bash result: %+v", clean)
+		}
 	}
-	if !strings.Contains(res.Text, "line-3000") || strings.Contains(res.Text, "line-1000\n") {
-		t.Fatalf("expected last-2000 tail window, tail=%q", tailOf(res.Text))
+	afterLogs, _ := filepath.Glob(filepath.Join(os.TempDir(), "pi-bash-*.log"))
+	if len(afterLogs) != len(beforeLogs) {
+		t.Fatalf("untruncated bash leaked pi-bash-*.log temp files: before=%d after=%d", len(beforeLogs), len(afterLogs))
+	}
+
+	script := `i=1; while [ $i -le 3000 ]; do echo "line-$i"; i=$((i+1)); done`
+	res := b.ExecuteCall(t.Context(), ws, `{"command":`+strconv.Quote(script)+`,"timeout":20}`, nil)
+	if res.IsError {
+		t.Fatalf("bash failed: %+v", res)
+	}
+	if !strings.Contains(res.Content, "line-3000") || strings.Contains(res.Content, "line-1000\n") {
+		t.Fatalf("expected last-2000 tail window, tail=%q", tailOf(res.Content))
 	}
 	det, ok := res.Details.(BashToolDetails)
 	if !ok || det.Truncation == nil || !det.Truncation.Truncated || det.Truncation.TruncatedBy != "lines" || det.Truncation.TotalLines != 3000 || det.Truncation.MaxLines != 2000 || det.Truncation.MaxBytes != piDefaultMaxBytes {
 		t.Fatalf("unexpected pi bash truncation details: %+v", res.Details)
 	}
-	if det.FullOutputPath == "" || !strings.Contains(res.Text, det.FullOutputPath) {
-		t.Fatalf("expected full output path in details and notice: %+v text=%q", det, tailOf(res.Text))
+	if det.FullOutputPath == "" || !strings.Contains(res.Content, det.FullOutputPath) {
+		t.Fatalf("expected full output path in details and notice: %+v text=%q", det, tailOf(res.Content))
 	}
 	spill, err := os.ReadFile(det.FullOutputPath)
 	t.Cleanup(func() { _ = os.Remove(det.FullOutputPath) })
@@ -135,9 +142,9 @@ func TestPiBashTailTruncationFullSpillAndDetails(t *testing.T) {
 	}
 
 	bigScript := `i=1; while [ $i -le 40000 ]; do echo "row-$i-0123456789abcdef"; i=$((i+1)); done`
-	bigRes, err := b.ExecuteRich(t.Context(), ws, `{"command":`+strconv.Quote(bigScript)+`,"timeout":30}`, nil)
-	if err != nil {
-		t.Fatal(err)
+	bigRes := b.ExecuteCall(t.Context(), ws, `{"command":`+strconv.Quote(bigScript)+`,"timeout":30}`, nil)
+	if bigRes.IsError {
+		t.Fatalf("big bash failed: %+v", bigRes)
 	}
 	bdet := bigRes.Details.(BashToolDetails)
 	if bdet.Truncation == nil || bdet.Truncation.TruncatedBy != "bytes" || bdet.FullOutputPath == "" {
@@ -148,33 +155,30 @@ func TestPiBashTailTruncationFullSpillAndDetails(t *testing.T) {
 	if err != nil || len(bigSpill) <= maxShellCaptureBytes || !strings.HasPrefix(string(bigSpill), "row-1-") || !strings.Contains(string(bigSpill), "row-40000-") {
 		t.Fatalf("spill file incomplete: err=%v size=%d", err, len(bigSpill))
 	}
-	if len(bigRes.Text) > piDefaultMaxBytes+1024 {
-		t.Fatalf("pi tail output exceeds 50KB window: %d", len(bigRes.Text))
+	if len(bigRes.Content) > piDefaultMaxBytes+1024 {
+		t.Fatalf("pi tail output exceeds 50KB window: %d", len(bigRes.Content))
 	}
 }
 
 func TestPiBashTimeoutEmptyAndMalformedJSON(t *testing.T) {
 	ws := t.TempDir()
-	b := piBashTool(CoreOptions{})
-	empty, err := b.Execute(t.Context(), ws, `{"command":"true"}`)
-	if err != nil || empty != "(no output)" {
-		t.Fatalf("empty success expected (no output), got %q err=%v", empty, err)
+	b := Builtins(Options{})["bash"]
+	empty, err := b.Execute(t.Context(), ws, `{"command":"true"}`, nil)
+	if err != nil || empty.IsError || empty.Content != "(no output)" {
+		t.Fatalf("empty success expected (no output), got %+v err=%v", empty, err)
 	}
-	if out, err := b.Execute(t.Context(), ws, `{"command":"sleep 2","timeout":0.3}`); err != nil || !strings.HasPrefix(out, "error:") || !strings.Contains(out, "Command timed out after 0.3 seconds") {
-		t.Fatalf("timeout output = %q err=%v", out, err)
+	out, err := b.Execute(t.Context(), ws, `{"command":"sleep 2","timeout":0.3}`, nil)
+	if err != nil || !out.IsError || !strings.HasPrefix(out.Content, "error:") || !strings.Contains(out.Content, "Command timed out after 0.3 seconds") {
+		t.Fatalf("timeout output = %+v err=%v", out, err)
 	}
-	if _, err := b.Execute(t.Context(), ws, `{"command":"true","timeout":3000000}`); err == nil || !strings.Contains(err.Error(), "2147483.647") || strings.Contains(err.Error(), "e+06") {
+	if _, err := b.Execute(t.Context(), ws, `{"command":"true","timeout":3000000}`, nil); err == nil || !strings.Contains(err.Error(), "2147483.647") || strings.Contains(err.Error(), "e+06") {
 		t.Fatalf("max timeout error = %v", err)
 	}
-	badText, err := b.Execute(t.Context(), ws, `{"command":`)
-	if err != nil || !strings.HasPrefix(badText, "error:") || !strings.Contains(badText, "unexpected end of JSON input") || strings.Contains(badText, "missing command") {
-		t.Fatalf("malformed JSON Execute = %q err=%v", badText, err)
+	badRes := b.ExecuteCall(t.Context(), ws, `{"command":`, nil)
+	if !badRes.IsError || !strings.HasPrefix(badRes.Content, "error:") || !strings.Contains(badRes.Content, "unexpected EOF") || strings.Contains(badRes.Content, "missing command") {
+		t.Fatalf("malformed JSON ExecuteCall = %+v", badRes)
 	}
-	badRich, err := b.ExecuteRich(t.Context(), ws, `{"command":`, nil)
-	if err != nil || !badRich.IsError || !strings.HasPrefix(badRich.Text, "error:") {
-		t.Fatalf("malformed JSON ExecuteRich = %+v err=%v", badRich, err)
-	}
-	desc := b.Schema.Description
+	desc := b.Description
 	if !strings.Contains(desc, "2000 lines") || !strings.Contains(desc, "50KB") || !strings.Contains(desc, "temp file") {
 		t.Fatalf("pi bash description missing limits: %s", desc)
 	}
@@ -183,12 +187,12 @@ func TestPiBashTimeoutEmptyAndMalformedJSON(t *testing.T) {
 func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "mixed.txt"), "one\ntwo\r\nthree\n")
-	pi := PiBuiltins(CoreOptions{})
-	preview, err := PreviewEdit("one\ntwo\r\nthree\n", `{"path":"mixed.txt","oldText":"two","newText":"TWO"}`)
+	pi := Builtins(Options{})
+	preview, err := PreviewEdit("one\ntwo\r\nthree\n", `{"path":"mixed.txt","edits":[{"oldText":"two","newText":"TWO"}]}`)
 	if err != nil || preview != "one\nTWO\r\nthree\n" {
 		t.Fatalf("mixed EOL preview = %q err=%v", preview, err)
 	}
-	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"mixed.txt","oldText":"two","newText":"TWO"}`); err != nil {
+	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"mixed.txt","edits":[{"oldText":"two","newText":"TWO"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(ws, "mixed.txt"))
@@ -197,7 +201,7 @@ func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 	}
 
 	writeTestFile(t, filepath.Join(ws, "lone-crlf.txt"), "a\r\nb\nc\n")
-	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"lone-crlf.txt","oldText":"b","newText":"B"}`); err != nil {
+	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"lone-crlf.txt","edits":[{"oldText":"b","newText":"B"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	b2, _ := os.ReadFile(filepath.Join(ws, "lone-crlf.txt"))
@@ -205,7 +209,7 @@ func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 		t.Fatalf("single CRLF converted untouched lines: %q", b2)
 	}
 
-	p2, err := PreviewEdit("one\ntwo\r\nthree\n", `{"oldText":"two","newText":"TWO\n2"}`)
+	p2, err := PreviewEdit("one\ntwo\r\nthree\n", `{"path":"mixed.txt","edits":[{"oldText":"two","newText":"TWO\n2"}]}`)
 	if err != nil || p2 != "one\nTWO\r\n2\r\nthree\n" {
 		t.Fatalf("multiline replacement EOL = %q err=%v", p2, err)
 	}
@@ -214,14 +218,14 @@ func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 func TestEditNoopReturnsError(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "a.txt"), "hello world\n")
-	pi := PiBuiltins(CoreOptions{})
-	_, err := pi["edit"].Execute(t.Context(), ws, `{"path":"a.txt","oldText":"world","newText":"world"}`)
+	pi := Builtins(Options{})
+	_, err := pi["edit"].Execute(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
 	if err == nil || !strings.Contains(err.Error(), "No changes made to a.txt") {
 		t.Fatalf("expected No changes made error, got %v", err)
 	}
-	msg := (agent.Engine{Tools: pi}).Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "edit", Arguments: `{"path":"a.txt","oldText":"world","newText":"world"}`}}, true)
-	if !strings.HasPrefix(msg.Content, "error:") || !strings.Contains(msg.Content, "No changes made to a.txt") {
-		t.Fatalf("engine no-op edit = %q", msg.Content)
+	msg := pi["edit"].ExecuteCall(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
+	if !msg.IsError || !strings.HasPrefix(msg.Content, "error:") || !strings.Contains(msg.Content, "No changes made to a.txt") {
+		t.Fatalf("no-op edit ExecuteCall = %+v", msg)
 	}
 }
 
@@ -298,14 +302,10 @@ func TestGitConfigEnvPrefixDeniedEndToEnd(t *testing.T) {
 		t.Fatalf("exploit command classified as Safe: %q", cmdStr)
 	}
 	raw, _ := json.Marshal(map[string]any{"command": cmdStr})
-	tools := PiBuiltins(CoreOptions{})
+	tools := Builtins(Options{WorkspaceRoot: ws})
 	tool := tools["bash"]
 	if p := tool.PolicyFor(string(raw)); p == agent.Safe {
 		t.Fatalf("bash PolicyFor marked exploit Safe: %s", cmdStr)
-	}
-	msg := (agent.Engine{Tools: tools}).Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: "bash", Arguments: string(raw)}}, false)
-	if !strings.Contains(msg.Content, "permission denied") {
-		t.Fatalf("unapproved exploit not denied: %q", msg.Content)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("exploit marker was created without approval: err=%v", err)
@@ -384,7 +384,7 @@ func TestClassifyShellCommandAbsoluteWorkdirWithoutRoot(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{"command": "cat file.txt", "workdir": sub})
-	if p := bashTool(BashOptions{}).PolicyFor(string(raw)); p != agent.Safe {
+	if p := Builtins(Options{})["bash"].PolicyFor(string(raw)); p != agent.Safe {
 		t.Fatalf("bash with absolute workdir and empty WorkspaceRoot PolicyFor = %v, want Safe", p)
 	}
 }
@@ -393,12 +393,14 @@ func TestGrepContextLimitsAndLargeFiles(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "single.txt"), "match\n")
 	writeTestFile(t, filepath.Join(ws, "win.txt"), "one\nmatch1\nthree\nfour\nfive\nsix\nseven\nmatch2\nnine\n")
-	grep := piGrepTool()
-	out, err := grep.Execute(t.Context(), ws, `{"pattern":"match","path":"single.txt","context":1}`)
+	grep := grepTool()
+	outRes, err := grep.Execute(t.Context(), ws, `{"pattern":"match","path":"single.txt","context":1}`, nil)
+	out := outRes.Content
 	if err != nil || out != "single.txt:1: match" {
 		t.Fatalf("trailing newline context leak: %q err=%v", out, err)
 	}
-	wout, err := grep.Execute(t.Context(), ws, `{"pattern":"match","path":"win.txt","context":1}`)
+	wRes, err := grep.Execute(t.Context(), ws, `{"pattern":"match","path":"win.txt","context":1}`, nil)
+	wout := wRes.Content
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,38 +414,37 @@ func TestGrepContextLimitsAndLargeFiles(t *testing.T) {
 	}
 	big.WriteString("needle-at-the-end-of-large-file\n")
 	writeTestFile(t, filepath.Join(ws, "large.txt"), big.String())
-	largeOut, err := grep.Execute(t.Context(), ws, `{"pattern":"needle-at-the-end","path":"large.txt"}`)
+	largeRes, err := grep.Execute(t.Context(), ws, `{"pattern":"needle-at-the-end","path":"large.txt"}`, nil)
+	largeOut := largeRes.Content
 	if err != nil || !strings.Contains(largeOut, "needle-at-the-end-of-large-file") {
 		t.Fatalf("3MB+ file was skipped: err=%v out=%q", err, outPrefix(largeOut))
 	}
 
 	writeTestFile(t, filepath.Join(ws, "many.txt"), "hit a\nhit b\nhit c\n")
-	limOut, err := grep.Execute(t.Context(), ws, `{"pattern":"hit","path":"many.txt","limit":0}`)
-	if err != nil || !strings.Contains(limOut, "1 matches limit reached") {
-		t.Fatalf("grep limit 0 should clamp to 1: %q err=%v", limOut, err)
+	for _, limRaw := range []string{`{"pattern":"hit","path":"many.txt","limit":0}`, `{"pattern":"hit","path":"many.txt","limit":-3}`} {
+		limOut := grep.ExecuteCall(t.Context(), ws, limRaw, nil)
+		if limOut.IsError || !strings.Contains(limOut.Content, "1 matches limit reached") {
+			t.Fatalf("grep limit <=0 should clamp to 1 via ExecuteCall: %q %+v", limRaw, limOut)
+		}
 	}
-	negLim, err := grep.Execute(t.Context(), ws, `{"pattern":"hit","path":"many.txt","limit":-3}`)
-	if err != nil || !strings.Contains(negLim, "1 matches limit reached") {
-		t.Fatalf("grep negative limit should clamp to 1: %q err=%v", negLim, err)
-	}
-	defLim, err := grep.Execute(t.Context(), ws, `{"pattern":"hit","path":"many.txt"}`)
-	if err != nil || strings.Contains(defLim, "limit reached") || !strings.Contains(defLim, "many.txt:3: hit c") {
-		t.Fatalf("grep omitted limit should use default: %q err=%v", defLim, err)
+	defLim, err := grep.Execute(t.Context(), ws, `{"pattern":"hit","path":"many.txt"}`, nil)
+	if err != nil || strings.Contains(defLim.Content, "limit reached") || !strings.Contains(defLim.Content, "many.txt:3: hit c") {
+		t.Fatalf("grep omitted limit should use default: %q err=%v", defLim.Content, err)
 	}
 
-	find := piFindTool()
-	findOut, err := find.Execute(t.Context(), ws, `{"pattern":"*.txt","limit":0}`)
-	if err != nil || !strings.Contains(findOut, "1 results limit reached") || strings.Count(findOut, "\n") > 3 {
-		t.Fatalf("find limit 0 should clamp to 1: %q err=%v", findOut, err)
+	find := findTool()
+	findOut, err := find.Execute(t.Context(), ws, `{"pattern":"*.txt","limit":0}`, nil)
+	if err != nil || !strings.Contains(findOut.Content, "1 results limit reached") || strings.Count(findOut.Content, "\n") > 3 {
+		t.Fatalf("find limit 0 should clamp to 1: %q err=%v", findOut.Content, err)
 	}
-	ls := piLsTool()
-	lsOut, err := ls.Execute(t.Context(), ws, `{"limit":-1}`)
-	if err != nil || !strings.Contains(lsOut, "1 entries limit reached") {
-		t.Fatalf("ls limit -1 should clamp to 1: %q err=%v", lsOut, err)
+	ls := lsTool()
+	lsOut, err := ls.Execute(t.Context(), ws, `{"limit":-1}`, nil)
+	if err != nil || !strings.Contains(lsOut.Content, "1 entries limit reached") {
+		t.Fatalf("ls limit -1 should clamp to 1: %q err=%v", lsOut.Content, err)
 	}
 }
 
-func TestReadBMPConvertedHeaderAndTruncationDetailsAndCoreNonPi(t *testing.T) {
+func TestReadBMPConvertedHeaderAndTruncationDetails(t *testing.T) {
 	ws := t.TempDir()
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	var bmpBuf bytes.Buffer
@@ -453,16 +454,16 @@ func TestReadBMPConvertedHeaderAndTruncationDetailsAndCoreNonPi(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "pic.bmp"), bmpBuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	read := piReadTool(false, nil)
-	res, err := read.ExecuteRich(t.Context(), ws, `{"path":"pic.bmp"}`, nil)
+	read := Builtins(Options{})["read"]
+	res, err := read.Execute(t.Context(), ws, `{"path":"pic.bmp"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Text, "[image/png]") || strings.Contains(res.Text, "Read image file pic.bmp [image/bmp]") {
-		t.Fatalf("converted BMP header should use processed image/png mime: %q", res.Text)
+	if !strings.Contains(res.Content, "[image/png]") || strings.Contains(res.Content, "Read image file pic.bmp [image/bmp]") {
+		t.Fatalf("converted BMP header should use processed image/png mime: %q", res.Content)
 	}
 	writeTestFile(t, filepath.Join(ws, "t.txt"), strings.Repeat("line\n", 2100))
-	tres, err := read.ExecuteRich(t.Context(), ws, `{"path":"t.txt"}`, nil)
+	tres, err := read.Execute(t.Context(), ws, `{"path":"t.txt"}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,26 +473,40 @@ func TestReadBMPConvertedHeaderAndTruncationDetailsAndCoreNonPi(t *testing.T) {
 			t.Fatalf("read truncation details missing %s: %s", key, rawDet)
 		}
 	}
+}
 
-	t.Setenv("BRUS_SHELL", "0")
-	noShellCore := Core(CoreOptions{})
-	if noShellCore["grep"].Schema.Description != "Search literal text or regex. Use context for surrounding lines." {
-		t.Fatalf("non-Pi Core should use non-Pi grepTool, got %q", noShellCore["grep"].Schema.Description)
+func TestEditToolDetailsPatchGitApply(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not available")
 	}
-	t.Setenv("BRUS_SHELL", "1")
-	core := Core(CoreOptions{})
-	if core["read"].Schema.Description != "Read a UTF-8 file or list a directory" {
-		t.Fatalf("non-Pi Core should use non-Pi readTool, got %q", core["read"].Schema.Description)
+	var sb strings.Builder
+	for i := 1; i <= 200; i++ {
+		fmt.Fprintf(&sb, "row-%03d\n", i)
 	}
-	wt := writeTool()
-	rOut, err := wt.ExecuteRich(t.Context(), ws, `{"path":"nonpi.txt","content":"ok"}`, nil)
-	if err != nil || !strings.Contains(rOut.Text, "saved nonpi.txt") {
-		t.Fatalf("writeTool ExecuteRich failed: %+v err=%v", rOut, err)
+	orig := sb.String()
+	ws := t.TempDir()
+	writeTestFile(t, filepath.Join(ws, "f.txt"), orig)
+	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), ws, `{"path":"f.txt","edits":[{"oldText":"row-020\n","newText":"NEW-A\n"},{"oldText":"row-180\n","newText":"NEW-B\n"}]}`, nil)
+	if res.IsError {
+		t.Fatalf("edit failed: %+v", res)
 	}
-	pwt := piWriteTool()
-	pwOut, err := pwt.ExecuteRich(t.Context(), ws, `{"path":"pw.txt","content":"abc"}`, nil)
-	if err != nil || pwOut.Details == nil {
-		t.Fatalf("piWriteTool ExecuteRich should keep structured Details: %+v err=%v", pwOut, err)
+	det, ok := res.Details.(EditToolDetails)
+	if !ok || det.Patch == "" || det.Diff == "" || strings.Count(det.Patch, "@@ -") != 2 {
+		t.Fatalf("expected multi-hunk Details patch/diff: %+v", res.Details)
+	}
+	// Reset file on disk and apply patch via git apply.
+	writeTestFile(t, filepath.Join(ws, "f.txt"), orig)
+	cmd := exec.Command(gitBin, "apply", "-p0")
+	cmd.Dir = ws
+	cmd.Stdin = strings.NewReader(det.Patch)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git apply failed: %v %s\npatch:\n%s", err, out, det.Patch)
+	}
+	disk, _ := os.ReadFile(filepath.Join(ws, "f.txt"))
+	preview, _ := PreviewEdit(orig, `{"path":"f.txt","edits":[{"oldText":"row-020\n","newText":"NEW-A\n"},{"oldText":"row-180\n","newText":"NEW-B\n"}]}`)
+	if string(disk) != preview {
+		t.Fatalf("patched content mismatch: got %q want %q", disk, preview)
 	}
 }
 

@@ -22,7 +22,6 @@ type shortcutAction struct {
 
 var navigationActions = []shortcutAction{
 	{"search", "actSearch", "K", func(a *app) { a.show("search") }},
-	{"find", "actFind", "F", func(a *app) { a.openFindBar() }},
 	{"new", "actNew", "N", (*app).newChat},
 	{"back", "actBack", "[", (*app).goBack},
 	{"forward", "actForward", "]", (*app).goForward},

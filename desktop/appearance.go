@@ -16,10 +16,9 @@ import (
 )
 
 type appearanceOptions struct {
-	Verbose      bool   `json:"verbose,omitempty"`
-	Font         string `json:"font,omitempty"`
-	Size         int    `json:"fontSize,omitempty"`
-	HideThinking bool   `json:"hideThinking,omitempty"`
+	Verbose bool   `json:"verbose,omitempty"`
+	Font    string `json:"font,omitempty"`
+	Size    int    `json:"fontSize,omitempty"`
 }
 
 var (

@@ -2,7 +2,6 @@ package ai
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -17,57 +16,27 @@ type schemaIssue struct {
 	msg  string
 }
 
-func ValidateToolCall(tools []Tool, call any) (map[string]any, error) {
-	tc, err := extractToolCall(call)
-	if err != nil {
-		return nil, err
-	}
+func ValidateToolCall(tools []Tool, tc ToolCall) (map[string]any, error) {
 	for _, tool := range tools {
-		f := tool.ToolSchema()
-		if f.Name == tc.Name {
-			return ValidateToolArguments(tool, tc)
+		if tool.Name == tc.Name {
+			if tc.ArgumentsError != "" {
+				return nil, fmt.Errorf("Invalid arguments for tool %q: %s", tc.Name, tc.ArgumentsError)
+			}
+			return ValidateToolArguments(tool, tc.Arguments)
 		}
 	}
 	return nil, fmt.Errorf("Tool %q not found", tc.Name)
 }
 
-func ValidateToolArguments(tool Tool, call any) (map[string]any, error) {
-	var (
-		tc  ToolCall
-		err error
-	)
-	if m, ok := call.(map[string]any); ok {
-		_, hasErrorField := m["argumentsError"]
-		isEnvelope := hasErrorField
-		if rawArgs, hasArgs := m["arguments"]; hasArgs && !isEnvelope {
-			switch rawArgs.(type) {
-			case map[string]any, string:
-				isEnvelope = m["id"] != nil || m["name"] != nil || m["type"] == "toolCall"
-			}
-		}
-		if isEnvelope {
-			tc, err = extractToolCall(m)
-		} else {
-			tc = ToolCall{Type: "toolCall", Name: tool.ToolSchema().Name, Arguments: m}
-		}
-	} else {
-		tc, err = extractToolCall(call)
+func ValidateToolArguments(tool Tool, input map[string]any) (map[string]any, error) {
+	if input == nil {
+		input = map[string]any{}
 	}
-	if err != nil {
-		return nil, err
-	}
-	name := tc.Name
-	if name == "" {
-		name = tool.ToolSchema().Name
-	}
-	if tc.ArgumentsError != "" {
-		return nil, fmt.Errorf("Invalid arguments for tool %q: %s", name, tc.ArgumentsError)
-	}
-	args, cloneErr := cloneValidationMap(tc.Arguments, map[uintptr]bool{}, 0)
+	args, cloneErr := cloneValidationMap(input, map[uintptr]bool{}, 0)
 	if cloneErr != "" {
-		return nil, fmt.Errorf("Validation failed for tool %q:\n  - root: %s", name, cloneErr)
+		return nil, fmt.Errorf("Validation failed for tool %q:\n  - root: %s", tool.Name, cloneErr)
 	}
-	root := schemaMap(tool.ToolSchema().Parameters)
+	root := schemaMap(tool.Parameters)
 	value, issues := applySchema(root, args, root, nil, &schemaWalkState{active: map[schemaRefVisit]bool{}})
 	if len(issues) == 0 {
 		if m, ok := value.(map[string]any); ok {
@@ -85,69 +54,8 @@ func ValidateToolArguments(tool Tool, call any) (map[string]any, error) {
 		}
 		lines = append(lines, "  - "+p+": "+issue.msg)
 	}
-	recv, _ := json.MarshalIndent(tc.Arguments, "", "  ")
-	return nil, fmt.Errorf("Validation failed for tool %q:\n%s\n\nReceived arguments:\n%s", name, strings.Join(lines, "\n"), recv)
-}
-
-func extractToolCall(call any) (ToolCall, error) {
-	switch c := call.(type) {
-	case ToolCall:
-		if c.Arguments == nil {
-			c.Arguments = map[string]any{}
-		}
-		return c, nil
-	case *ToolCall:
-		if c == nil {
-			return ToolCall{}, errors.New("nil tool call")
-		}
-		return extractToolCall(*c)
-	case Call:
-		parsed := ParseToolCallArguments(c.Function.Arguments)
-		parsed.ID = c.ID
-		parsed.Name = c.Function.Name
-		return parsed, nil
-	case *Call:
-		if c == nil {
-			return ToolCall{}, errors.New("nil tool call")
-		}
-		return extractToolCall(*c)
-	case string:
-		return ParseToolCallArguments(c), nil
-	case json.RawMessage:
-		return ParseToolCallArguments(string(c)), nil
-	case map[string]any:
-		out := ToolCall{ID: stringValue(c["id"]), Type: "toolCall", Name: stringValue(c["name"]), ArgumentsError: stringValue(c["argumentsError"])}
-		switch args := c["arguments"].(type) {
-		case map[string]any:
-			out.Arguments = cloneJSONMap(args)
-			return out, nil
-		case string:
-			parsed := ParseToolCallArguments(args)
-			out.Arguments = parsed.Arguments
-			out.ArgumentsError = firstNonEmpty(out.ArgumentsError, parsed.ArgumentsError)
-			return out, nil
-		case nil:
-			out.Arguments = map[string]any{}
-			return out, nil
-		}
-		raw, err := json.Marshal(c)
-		if err != nil {
-			return ToolCall{}, err
-		}
-		var tc struct {
-			ID             string          `json:"id"`
-			Name           string          `json:"name"`
-			Arguments      json.RawMessage `json:"arguments"`
-			ArgumentsError string          `json:"argumentsError"`
-		}
-		if err := json.Unmarshal(raw, &tc); err != nil || len(tc.Arguments) == 0 {
-			return ToolCall{}, errors.New("invalid tool call map")
-		}
-		parsed := ParseToolCallArguments(string(tc.Arguments))
-		return ToolCall{ID: tc.ID, Type: "toolCall", Name: tc.Name, Arguments: parsed.Arguments, ArgumentsError: firstNonEmpty(tc.ArgumentsError, parsed.ArgumentsError)}, nil
-	default:
-		return ToolCall{}, fmt.Errorf("unsupported tool call type %T", call)
-	}
+	recv, _ := json.MarshalIndent(input, "", "  ")
+	return nil, fmt.Errorf("Validation failed for tool %q:\n%s\n\nReceived arguments:\n%s", tool.Name, strings.Join(lines, "\n"), recv)
 }
 
 func schemaMap(v any) map[string]any {

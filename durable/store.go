@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/tools"
@@ -23,10 +24,14 @@ import (
 //go:embed schema.sql
 var schema string
 
+var ErrUnsupportedDatabaseVersion = errors.New("unsupported database version")
+
 type Config struct {
-	Path   string
-	Roots  map[string]string
-	Engine agent.Engine
+	Path           string
+	Roots          map[string]string
+	Tools          map[string]agent.Tool
+	Models         map[string]ModelEndpoint
+	BeforeToolCall agent.ToolGate
 	// ProviderName labels the models registered by the host.
 	ProviderName string
 	Workers      int
@@ -64,6 +69,12 @@ type Config struct {
 	// when UpdateSettings is called.
 	ApplySettings func(RuntimeSettings) (gate agent.ToolGate, beagleStatus, beagleDetail string, err error)
 }
+type ModelEndpoint struct {
+	Model   ai.Model
+	Options ai.StreamOptions
+	Resolve func(ctx context.Context, opts ai.StreamOptions) (ai.StreamOptions, error)
+	Stream  ai.StreamFunc
+}
 type Runtime struct {
 	outputs         outputCache
 	cfg             Config
@@ -76,6 +87,10 @@ type Runtime struct {
 	closeErr        error
 	rootMu          sync.RWMutex
 	modelMu         sync.RWMutex
+	models          map[string]ModelEndpoint
+	modelProviders  map[string]string
+	noEffortModels  map[string]bool
+	tools           map[string]agent.Tool
 	settingsMu      sync.RWMutex
 	settings        RuntimeSettings
 	bootSettings    RuntimeSettings
@@ -96,12 +111,15 @@ type Info struct {
 	ModelProviders      map[string]string `json:",omitempty"`
 	ModelsWithoutEffort []string          `json:",omitempty"`
 }
-type Session struct{ ID, Workspace, Title, Model, Run, Status, Parent, Effort, Mode string }
+type Session struct {
+	ID, Workspace, Title, Model, Run, Status, Parent, Effort, Mode string
+	AgentRole                                                      string `json:",omitempty"`
+}
 type Entry struct {
 	ID       int64
 	ParentID int64  `json:"parent,omitempty"`
 	Kind     string `json:"kind,omitempty"`
-	Message  ai.Message
+	Message  ai.ChatMessage
 	Tokens   int
 	Stop     string
 	RunID    string `json:"run,omitempty"`
@@ -116,7 +134,10 @@ type Question struct {
 	MultiSelect bool     `json:"multiSelect,omitempty"`
 }
 
+type Process struct{ ID, Command, Status string }
+
 type Snapshot struct {
+	Processes                    []Process
 	Tasks                        []Task
 	Change                       *Change
 	Usage                        ai.Usage
@@ -146,7 +167,20 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if cfg.Path == "" {
 		return nil, errors.New("database required")
 	}
-	x := &Runtime{cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64), storedModels: map[string]bool{}}
+	if cfg.Tools == nil {
+		cfg.Tools = tools.Builtins(tools.Options{})
+	}
+	x := &Runtime{
+		cfg: cfg, active: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), gate: make(chan struct{}, 64),
+		storedModels: map[string]bool{}, tools: cfg.Tools,
+		models: make(map[string]ModelEndpoint, len(cfg.Models)), modelProviders: map[string]string{}, noEffortModels: map[string]bool{},
+	}
+	for name, ep := range cfg.Models {
+		x.models[name] = ep
+		if ep.Options.ThinkingLevel == ai.ThinkingOff {
+			x.noEffortModels[name] = true
+		}
+	}
 	x.initSettings()
 	x.ctx, x.stop = context.WithCancel(context.Background())
 	defer func() {
@@ -197,34 +231,18 @@ func Open(cfg Config) (r *Runtime, err error) {
 	if err = x.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return nil, err
 	}
-	if v > 6 {
-		return nil, errors.New("newer database version")
+	if v != 0 && v != 6 && v != 7 {
+		return nil, fmt.Errorf("%w: got %d, want 7", ErrUnsupportedDatabaseVersion, v)
 	}
 	x.cfg.Roots = map[string]string{}
 	err = x.tx(x.ctx, func(t *sql.Tx) error {
-		if e := ensureV3Columns(t); e != nil {
-			return e
-		}
-		if e := ensureV4Columns(t); e != nil {
-			return e
-		}
-		if e := ensureV5Columns(t); e != nil {
-			return e
-		}
-		if e := ensureV6Columns(t); e != nil {
-			return e
-		}
-		// brus-ship delivery and run-plan tables were removed in schema version 6.
-		if _, e := t.Exec("DROP TABLE IF EXISTS run_delivery; DROP TABLE IF EXISTS run_plan;"); e != nil {
-			return e
+		if v == 6 {
+			if e := migrateV6ToV7(t); e != nil {
+				return e
+			}
 		}
 		if _, e := t.Exec(schema); e != nil {
 			return e
-		}
-		if v < 3 {
-			if e := backfillTreeLinks(t); e != nil {
-				return e
-			}
 		}
 		for id, dir := range cfg.Roots {
 			path, e := filepath.Abs(dir)
@@ -346,19 +364,19 @@ func (j job) event(t *sql.Tx, k, d string) error {
 	_, e := t.Exec("INSERT INTO event(session,run,task,kind,data) VALUES(?,?,?,?,?)", j.Session, j.Run, j.ID, k, d)
 	return e
 }
-func (j job) entry(t *sql.Tx, m ai.Message, tokens int, stop string) error {
-	if m.Role == "tool" && m.CallID == "command:"+j.Run {
-		return j.finishCommand(t, m.Content)
+func (j job) entry(t *sql.Tx, m ai.ChatMessage, tokens int, stop string) error {
+	if tr, ok := ai.AsToolResult(m); ok && tr.ToolCallID == "command:"+j.Run {
+		return j.finishCommand(t, ai.MessageText(tr))
 	}
 	_, err := j.entryKind(t, "message", m, tokens, stop)
 	return err
 }
 
-func (j job) entryKind(t *sql.Tx, kind string, m ai.Message, tokens int, stop string) (int64, error) {
+func (j job) entryKind(t *sql.Tx, kind string, m ai.ChatMessage, tokens int, stop string) (int64, error) {
 	if kind == "" {
 		kind = "message"
 	}
-	b, e := json.Marshal(m)
+	b, e := marshalChatMessage(m)
 	if e != nil {
 		return 0, e
 	}
@@ -373,7 +391,7 @@ func (j job) entryKind(t *sql.Tx, kind string, m ai.Message, tokens int, stop st
 	rawBody := string(b)
 	hash := computePrefixHash(parentHash, kind, rawBody)
 	var id int64
-	if m.Role == "tool" && len(b) > 8192 {
+	if messageRole(m) == "toolResult" && len(b) > 8192 {
 		res, err := t.Exec("INSERT INTO entry(session,run,body,tokens,stop,parent_id,kind,prefix_hash) VALUES(?,?,?,?,?,?,?,?)", j.Session, j.Run, "{}", tokens, stop, parent, kind, hash)
 		if err != nil {
 			return 0, err
@@ -442,19 +460,14 @@ func (r *Runtime) Info(context.Context) (Info, error) {
 	}
 	r.rootMu.RUnlock()
 	r.modelMu.RLock()
-	for m, provider := range r.cfg.Engine.Providers {
+	for m := range r.models {
 		i.Models = append(i.Models, m)
-		name := r.cfg.ProviderName
-		// The Messages adapter does not forward Request.Effort. Unknown
-		// providers retain the existing behavior, regardless of model name.
-		switch p := provider.(type) {
-		case ai.Anthropic, *ai.Anthropic:
+		name := r.modelProviders[m]
+		if name == "" {
+			name = r.cfg.ProviderName
+		}
+		if r.noEffortModels[m] {
 			i.ModelsWithoutEffort = append(i.ModelsWithoutEffort, m)
-		case aliasedProvider:
-			name = p.providerName
-			if p.noEffort {
-				i.ModelsWithoutEffort = append(i.ModelsWithoutEffort, m)
-			}
 		}
 		if name != "" {
 			i.ModelProviders[m] = name
@@ -484,7 +497,17 @@ func (r *Runtime) Create(ctx context.Context, s Session) (string, error) {
 	})
 }
 
-const sessions = "SELECT s.id,s.workspace,s.title,s.model,coalesce(r.id,''),coalesce(r.status,'idle'),coalesce(p.parent,''),coalesce(p.effort,''),coalesce(p.mode,'') FROM session s LEFT JOIN profile p ON p.session=s.id LEFT JOIN run r ON r.rowid=(SELECT max(rowid) FROM run WHERE session=s.id)"
+const sessions = "SELECT s.id,s.workspace,s.title,s.model,coalesce(r.id,''),coalesce(r.status,'idle'),coalesce(p.parent,''),coalesce(p.effort,''),coalesce(p.mode,''),coalesce(c.role,'') FROM session s LEFT JOIN child c ON c.session=s.id LEFT JOIN profile p ON p.session=s.id LEFT JOIN run r ON r.rowid=(SELECT max(rowid) FROM run WHERE session=s.id)"
+
+func scanSession(row interface{ Scan(...any) error }) (Session, error) {
+	var s Session
+	err := row.Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode, &s.AgentRole)
+	return s, err
+}
+
+func loadSessionRow(t *sql.Tx, id string) (Session, error) {
+	return scanSession(t.QueryRow(sessions+" WHERE s.id=?", id))
+}
 
 func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	rows, e := r.db.QueryContext(ctx, sessions+" ORDER BY s.rowid DESC")
@@ -493,8 +516,8 @@ func (r *Runtime) List(ctx context.Context) (out []Session, err error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var s Session
-		if e = rows.Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
+		s, e := scanSession(rows)
+		if e != nil {
 			return nil, e
 		}
 		out = append(out, s)
@@ -522,7 +545,7 @@ func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []E
 		if e != nil {
 			return nil, e
 		}
-		if e = json.Unmarshal([]byte(raw), &v.Message); e != nil {
+		if v.Message, e = unmarshalChatMessage([]byte(raw)); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
@@ -534,10 +557,11 @@ func history(t *sql.Tx, id string, before int64, limit int, model bool) (out []E
 }
 func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snapshot, err error) {
 	err = r.tx(ctx, func(t *sql.Tx) error {
-		s := &v.Session
-		if e := t.QueryRow(sessions+" WHERE s.id=?", id).Scan(&s.ID, &s.Workspace, &s.Title, &s.Model, &s.Run, &s.Status, &s.Parent, &s.Effort, &s.Mode); e != nil {
+		var e error
+		if v.Session, e = loadSessionRow(t, id); e != nil {
 			return e
 		}
+		s := &v.Session
 		if s.Run != "" && s.Status != "completed" && s.Status != "failed" && s.Status != "cancelled" {
 			var blocked string
 			if e := t.QueryRow("SELECT state FROM task WHERE run=? AND state IN ('unknown','waiting') ORDER BY CASE state WHEN 'unknown' THEN 0 ELSE 1 END,rowid LIMIT 1", s.Run).Scan(&blocked); e == nil {
@@ -554,14 +578,14 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 			if e := t.QueryRow("SELECT id,input FROM task WHERE run=? AND state=? ORDER BY rowid LIMIT 1", s.Run, s.Status).Scan(&taskID, &rawInput); e != nil {
 				return e
 			}
-			var call ai.Call
-			if s.Status == "waiting" && json.Unmarshal([]byte(rawInput), &call) == nil && call.Function.Name == "ask_user" {
+			var call ai.ToolCall
+			if s.Status == "waiting" && json.Unmarshal([]byte(rawInput), &call) == nil && call.Name == "ask_user" {
 				var q struct {
 					Question    string   `json:"question"`
 					Options     []string `json:"options"`
 					MultiSelect bool     `json:"multi_select"`
 				}
-				if e := json.Unmarshal([]byte(call.Function.Arguments), &q); e != nil {
+				if e := json.Unmarshal([]byte(call.RawArguments()), &q); e != nil {
 					return e
 				}
 				v.Question = &Question{
@@ -572,7 +596,11 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 				}
 			} else {
 				v.Approval = taskID
-				v.Arguments = rawInput
+				if parsed, err := parseToolCall(rawInput); err == nil {
+					v.Arguments = parsed.RawArguments()
+				} else {
+					v.Arguments = rawInput
+				}
 				var judgedRaw string
 				if err := t.QueryRow("SELECT data FROM event WHERE task=? AND kind='tool.judged' ORDER BY seq DESC LIMIT 1", taskID).Scan(&judgedRaw); err == nil {
 					var jr agent.ToolGateResult
@@ -606,8 +634,10 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 		if leaf.Valid {
 			v.LeafID = leaf.Int64
 		}
-		var e error
 		if e = v.details(t); e != nil {
+			return e
+		}
+		if v.Processes, e = sessionProcesses(t, id); e != nil {
 			return e
 		}
 		v.Entries, _, _, e = branchHistory(t, id, before, 100, false)

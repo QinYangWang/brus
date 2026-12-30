@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/QinYangWang/brus/ai"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func waitRecovery(t *testing.T, timeout time.Duration, cond func() bool) {
@@ -36,9 +36,9 @@ func waitRecovery(t *testing.T, timeout time.Duration, cond func() bool) {
 func TestModelRetryAttemptLimit(t *testing.T) {
 	c := config(t)
 	var calls atomic.Int32
-	c.Engine.Providers["test-model"] = funcProvider(func(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		calls.Add(1)
-		return ai.Result{}, errors.New("model connection failed")
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("model connection failed")
 	})
 	c.Workers = 1
 	r := start(t, c)
@@ -80,9 +80,9 @@ func TestModelRetryAttemptLimit(t *testing.T) {
 func TestModelRetryScheduleAndPartialSurviveReopen(t *testing.T) {
 	c := config(t)
 	var calls atomic.Int32
-	c.Engine.Providers["test-model"] = funcProvider(func(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		calls.Add(1)
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "retried"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("retried")}, StopReason: ai.StopStop}, nil
 	})
 	r := start(t, c)
 	id := session(t, r)
@@ -130,7 +130,7 @@ func TestModelRetryScheduleAndPartialSurviveReopen(t *testing.T) {
 	}
 	r.notify()
 	final := wait(t, r, id, "completed")
-	if calls.Load() != 1 || final.Entries[len(final.Entries)-1].Message.Content != "retried" {
+	if calls.Load() != 1 || ai.MessageText(final.Entries[len(final.Entries)-1].Message) != "retried" {
 		t.Fatalf("calls=%d final=%+v", calls.Load(), final.Entries)
 	}
 	var attempt, retries int
@@ -147,29 +147,24 @@ func TestNeverToolSideEffectInterruptedAfterProcessCrash(t *testing.T) {
 		work := filepath.Join(dir, "work")
 		c := Config{
 			Path:  filepath.Join(dir, "data.db"),
-			Roots: map[string]string{"w": work},
-			Engine: agent.Engine{
-				Providers: map[string]ai.Provider{"test-model": funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-					if req.Messages[len(req.Messages)-1].Role == "tool" {
-						return workflowDone("should not reach second turn"), nil
-					}
-					return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "effect-call", Type: "function", Function: ai.Function{Name: "side_effect", Arguments: callRaw}}}}}, nil
-				})},
-				Tools: map[string]agent.Tool{
-					"side_effect": {
-						Schema: ai.Schema{Name: "side_effect", Parameters: map[string]any{"type": "object"}},
-						Replay: agent.Never,
-						Execute: func(context.Context, string, string) (string, error) {
-							f, err := os.OpenFile(filepath.Join(dir, "side-effect.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-							if err != nil {
-								return "", err
-							}
-							_, _ = f.WriteString("effect\n")
-							_ = f.Sync()
-							_ = f.Close()
-							os.Exit(42)
-							return "", nil
-						},
+			Roots: map[string]string{"w": work}, Models: map[string]ModelEndpoint{"test-model": modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+				if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
+					return workflowDone("should not reach second turn"), nil
+				}
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("effect-call", "side_effect", callRaw)}, StopReason: ai.StopToolUse}, nil
+			})}, Tools: map[string]agent.Tool{
+				"side_effect": {
+					Name: "side_effect", Parameters: map[string]any{"type": "object"},
+					Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
+						f, err := os.OpenFile(filepath.Join(dir, "side-effect.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+						if err != nil {
+							return toolResultFromText("", err)
+						}
+						_, _ = f.WriteString("effect\n")
+						_ = f.Sync()
+						_ = f.Close()
+						os.Exit(42)
+						return toolResultFromText("", nil)
 					},
 				},
 			},
@@ -210,35 +205,49 @@ func TestNeverToolSideEffectInterruptedAfterProcessCrash(t *testing.T) {
 	c.Path = filepath.Join(dir, "data.db")
 	c.Roots["w"] = work
 	var replayCalls atomic.Int32
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := req.Messages[len(req.Messages)-1]
-		if last.Role == "tool" {
+		if last.GetRole() == "toolResult" {
 			return workflowDone("continued with verified effect"), nil
 		}
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "effect-call", Type: "function", Function: ai.Function{Name: "side_effect", Arguments: callRaw}}}}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("effect-call", "side_effect", callRaw)}, StopReason: ai.StopToolUse}, nil
 	})
-	c.Engine.Tools = map[string]agent.Tool{
+	c.Tools = map[string]agent.Tool{
 		"side_effect": {
-			Schema: ai.Schema{Name: "side_effect", Parameters: map[string]any{"type": "object"}},
-			Replay: agent.Never,
-			Execute: func(context.Context, string, string) (string, error) {
+			Name: "side_effect", Parameters: map[string]any{"type": "object"},
+			Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 				replayCalls.Add(1)
-				return "unexpected replay", nil
+				return toolResultFromText("unexpected replay", nil)
 			},
 		},
 	}
 	var sawInterrupted atomic.Bool
-	baseProvider := c.Engine.Providers["test-model"]
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, emit ai.Emit) (ai.Result, error) {
-		last := req.Messages[len(req.Messages)-1]
-		if last.Role == "tool" {
-			if strings.Contains(last.Content, "interrupted") && strings.Contains(last.Content, "may have partially run") {
-				sawInterrupted.Store(true)
-				return workflowDone("continued after interrupted side effect"), nil
-			}
-			return ai.Result{}, errors.New("expected interrupted tool error result")
-		}
-		return baseProvider.Stream(ctx, req, emit)
+	baseProvider := c.Models["test-model"]
+	c.Models["test-model"] = streamEndpoint(func(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+		streamOut := ai.NewAssistantEventStream()
+		go func() {
+			__msg, __err := func() (ai.AssistantMessage, error) {
+				emit := func(d string) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					streamOut.Push(ai.StreamEvent{Type: ai.EventTextDelta, Delta: d})
+					return ctx.Err()
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if last.GetRole() == "toolResult" {
+					if strings.Contains(ai.MessageText(last), "interrupted") && strings.Contains(ai.MessageText(last), "may have partially run") {
+						sawInterrupted.Store(true)
+						return workflowDone("continued after interrupted side effect"), nil
+					}
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("expected interrupted tool error result")
+				}
+				baseMsg, baseErr := runEndpointToStream(ctx, baseProvider, model, req, opts, emit)
+				return baseMsg, baseErr
+			}()
+			finishAssistantStream(streamOut, __msg, __err)
+		}()
+		return streamOut
 	})
 	r := start(t, c)
 	list, err := r.List(t.Context())
@@ -252,12 +261,12 @@ func TestNeverToolSideEffectInterruptedAfterProcessCrash(t *testing.T) {
 	}
 	foundInterrupted := false
 	for _, entry := range done.Entries {
-		if entry.Message.Role == "tool" && strings.Contains(entry.Message.Content, "interrupted") {
+		if entry.Message.GetRole() == "toolResult" && strings.Contains(ai.MessageText(entry.Message), "interrupted") {
 			foundInterrupted = true
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "side-effect.log"))
-	if err != nil || string(b) != "effect\n" || !foundInterrupted || done.Entries[len(done.Entries)-1].Message.Content != "continued after interrupted side effect" {
+	if err != nil || string(b) != "effect\n" || !foundInterrupted || ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "continued after interrupted side effect" {
 		t.Fatalf("marker=%q err=%v interrupted=%v entries=%+v", b, err, foundInterrupted, done.Entries)
 	}
 	seq := done.Sequence
@@ -273,13 +282,13 @@ func TestNeverToolSideEffectInterruptedAfterProcessCrash(t *testing.T) {
 }
 
 func TestBackgroundProcessCloseAndReopenRecovery(t *testing.T) {
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		for _, m := range q.Messages {
-			if m.Role == "user" && strings.Contains(m.Content, "interrupted; inspect effects") {
+			if m.GetRole() == "user" && strings.Contains(ai.MessageText(m), "interrupted; inspect effects") {
 				return workflowDone("interruption handled")
 			}
 		}
-		if len(q.Messages) > 0 && q.Messages[len(q.Messages)-1].Role == "tool" {
+		if len(q.Messages) > 0 && q.Messages[len(q.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("waiting on job")
 		}
 		return workflowCall("bash", `{"command":"sleep 30","background":true}`)
@@ -304,7 +313,7 @@ func TestBackgroundProcessCloseAndReopenRecovery(t *testing.T) {
 	}
 	r = start(t, c)
 	final := wait(t, r, id, "completed")
-	if final.Entries[len(final.Entries)-1].Message.Content != "interruption handled" {
+	if ai.MessageText(final.Entries[len(final.Entries)-1].Message) != "interruption handled" {
 		t.Fatalf("final entry=%+v", final.Entries[len(final.Entries)-1])
 	}
 	var procStatus, procResult string
@@ -331,17 +340,17 @@ func TestInterruptedChildRecoveryLimitResumesParentOnce(t *testing.T) {
 	var parentCalls atomic.Int32
 	c := workflowConfig(t, nil)
 	c.Workers = 2
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := q.Messages[len(q.Messages)-1]
-		if last.Content == "child job" {
+		if ai.MessageText(last) == "child job" {
 			select {
 			case started <- struct{}{}:
 			default:
 			}
 			<-ctx.Done()
-			return ai.Result{}, ctx.Err()
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
 		}
-		if last.Role == "tool" {
+		if last.GetRole() == "toolResult" {
 			parentCalls.Add(1)
 			return workflowDone("parent resumed after child failure"), nil
 		}
@@ -364,7 +373,7 @@ func TestInterruptedChildRecoveryLimitResumesParentOnce(t *testing.T) {
 	}
 	r = start(t, c)
 	done := wait(t, r, id, "completed")
-	if done.Entries[len(done.Entries)-1].Message.Content != "parent resumed after child failure" || parentCalls.Load() != 1 {
+	if ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "parent resumed after child failure" || parentCalls.Load() != 1 {
 		t.Fatalf("parent calls=%d entries=%+v", parentCalls.Load(), done.Entries)
 	}
 	var failedChildren int
@@ -527,23 +536,22 @@ func TestWatchPaginationCursorAcrossReopenAndClose(t *testing.T) {
 func TestPanickingNeverToolSettlesInterruptedResult(t *testing.T) {
 	c := config(t)
 	var panicCalls atomic.Int32
-	c.Engine.Tools["unstable_effect"] = agent.Tool{
-		Schema: ai.Schema{Name: "unstable_effect", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Never,
-		Execute: func(context.Context, string, string) (string, error) {
+	c.Tools["unstable_effect"] = agent.Tool{
+		Name: "unstable_effect", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			panicCalls.Add(1)
 			panic("effect outcome unknown")
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := q.Messages[len(q.Messages)-1]
-		if last.Content == "healthy" {
+		if ai.MessageText(last) == "healthy" {
 			return workflowDone("healthy session completed"), nil
 		}
-		if last.Role == "tool" {
+		if last.GetRole() == "toolResult" {
 			return workflowDone("effect confirmed"), nil
 		}
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "panic-call", Type: "function", Function: ai.Function{Name: "unstable_effect", Arguments: "{}"}}}}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("panic-call", "unstable_effect", "{}")}, StopReason: ai.StopToolUse}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -555,12 +563,12 @@ func TestPanickingNeverToolSettlesInterruptedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := wait(t, r, panickedID, "completed")
-	if panicCalls.Load() != 1 || done.Approval != "" || done.Entries[len(done.Entries)-1].Message.Content != "effect confirmed" {
+	if panicCalls.Load() != 1 || done.Approval != "" || ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "effect confirmed" {
 		t.Fatalf("calls=%d snapshot=%+v", panicCalls.Load(), done)
 	}
 	foundError := false
 	for _, entry := range done.Entries {
-		if entry.Message.Role == "tool" && strings.Contains(entry.Message.Content, "interrupted") {
+		if entry.Message.GetRole() == "toolResult" && strings.Contains(ai.MessageText(entry.Message), "interrupted") {
 			foundError = true
 		}
 	}
@@ -571,7 +579,7 @@ func TestPanickingNeverToolSettlesInterruptedResult(t *testing.T) {
 	if _, err := r.Submit(t.Context(), healthyID, "healthy", "healthy"); err != nil {
 		t.Fatal(err)
 	}
-	if got := wait(t, r, healthyID, "completed").Entries; got[len(got)-1].Message.Content != "healthy session completed" {
+	if got := wait(t, r, healthyID, "completed").Entries; ai.MessageText(got[len(got)-1].Message) != "healthy session completed" {
 		t.Fatalf("healthy session did not complete: %+v", got)
 	}
 	if panicCalls.Load() != 1 {

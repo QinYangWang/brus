@@ -5,12 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"github.com/QinYangWang/brus/ai"
 	"image"
 	"image/png"
 	"path/filepath"
 	"testing"
-
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
@@ -18,7 +17,7 @@ func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
 	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
-	img := ai.Image{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString(buf.Bytes())}
+	img := ai.ImageContent{Type: "image", Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/png"}
 
 	r, err := Open(Config{Path: ":memory:"})
 	if err != nil {
@@ -40,7 +39,7 @@ func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
 	}
 
 	// Immediate run: images land in the user message entry.
-	if _, err := r.Schedule(ctx, sid, Submission{Key: "imm", Prompt: "看图", Images: []ai.Image{img}}); err != nil {
+	if _, err := r.Schedule(ctx, sid, Submission{Key: "imm", Prompt: "看图", Images: []ai.ImageContent{img}}); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := r.Snapshot(ctx, sid, 0)
@@ -49,9 +48,9 @@ func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
 	}
 	foundUser := false
 	for _, e := range snap.Entries {
-		if e.Message.Role == "user" && e.Message.Content == "看图" {
+		if e.Message.GetRole() == "user" && ai.MessageText(e.Message) == "看图" {
 			foundUser = true
-			if len(e.Message.Images) != 1 || e.Message.Images[0].Base64 != img.Base64 {
+			if len(messageImages(e.Message)) != 1 || messageImages(e.Message)[0].Data != img.Data {
 				t.Fatalf("user entry lost images: %+v", e.Message)
 			}
 		}
@@ -71,10 +70,10 @@ func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Schedule(ctx, sid, Submission{Key: "q1", Prompt: "queued image", Images: []ai.Image{img}, Wake: 1 << 30}); err != nil {
+	if _, err := r.Schedule(ctx, sid, Submission{Key: "q1", Prompt: "queued image", Images: []ai.ImageContent{img}, Wake: 1 << 30}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Schedule(ctx, sid, Submission{Key: "st1", Prompt: "steer image", Images: []ai.Image{img}, Steer: true}); err != nil {
+	if _, err := r.Schedule(ctx, sid, Submission{Key: "st1", Prompt: "steer image", Images: []ai.ImageContent{img}, Steer: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -101,13 +100,13 @@ func TestSubmissionImagesImmediateQueuedAndSteer(t *testing.T) {
 	}
 	gotQueued, gotSteer := false, false
 	for _, e := range snap2.Entries {
-		if e.Message.Role != "user" {
+		if e.Message.GetRole() != "user" {
 			continue
 		}
-		if e.Message.Content == "queued image" && len(e.Message.Images) == 1 && e.Message.Images[0].Base64 == img.Base64 {
+		if ai.MessageText(e.Message) == "queued image" && len(messageImages(e.Message)) == 1 && messageImages(e.Message)[0].Data == img.Data {
 			gotQueued = true
 		}
-		if e.Message.Content == "steer image" && len(e.Message.Images) == 1 && e.Message.Images[0].Base64 == img.Base64 {
+		if ai.MessageText(e.Message) == "steer image" && len(messageImages(e.Message)) == 1 && messageImages(e.Message)[0].Data == img.Data {
 			gotSteer = true
 		}
 	}

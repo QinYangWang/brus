@@ -27,23 +27,31 @@ func conversationTester(a *app, width, height float32) *ui.Tester {
 	}, width, height)
 }
 
-func TestConversationSuggestionsFillDraft(t *testing.T) {
+func TestConversationEmptyCentersComposerWithoutHeroOrToolbarControls(t *testing.T) {
 	a := &app{
 		host:   "Local",
 		chosen: true,
 		info:   durable.Info{Workspaces: []string{"demo"}, Models: []string{"test-model"}},
 	}
-	v := conversationTester(a, 900, 700)
+	v := conversationTester(a, 1100, 800)
 	v.Frame()
-	if !v.HasText(testTr(a, "emptyConvTitle")) || !v.HasText(testTr(a, "sug1")) {
-		t.Fatal(v.Texts())
+	for _, gone := range []string{"What would you like to do?", "Map project structure and entrypoints", "Find in conversation", "Hide thinking", "Conversation view options"} {
+		if v.HasText(gone) {
+			t.Fatalf("unexpected removed element %q visible: %v", gone, v.Texts())
+		}
 	}
-	if err := v.Click(testTr(a, "sug1")); err != nil {
-		t.Fatal(err, v.Texts())
+	rect, ok := v.Find(testTr(a, "msgLabel"))
+	if !ok {
+		t.Fatalf("composer input not found: %v", v.Texts())
 	}
+	cy := rect.Y + rect.H/2
+	if cy < 240 || cy > 560 {
+		t.Fatalf("empty composer not vertically centered: centerY=%v rect=%+v", cy, rect)
+	}
+	v.Key(ui.Cmd, ui.KeyF)
 	v.Frame()
-	if a.input != testTr(a, "sug1") || a.snap.Session.ID != "" || a.busy {
-		t.Fatalf("suggestion did not fill the draft: input=%q session=%q busy=%v", a.input, a.snap.Session.ID, a.busy)
+	if v.HasText("Find query") || v.HasText("0/0") {
+		t.Fatal("Cmd+F must not open find bar after removal")
 	}
 }
 
@@ -56,7 +64,7 @@ func TestConversationFoldsLongToolOutput(t *testing.T) {
 			Session: durable.Session{ID: "session", Title: "tool session", Status: "completed"},
 			Entries: []durable.Entry{{
 				ID:      7,
-				Message: ai.Message{Role: "tool", Content: content},
+				Message: toolMsg("", content),
 			}},
 		},
 	}

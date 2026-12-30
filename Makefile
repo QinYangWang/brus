@@ -1,4 +1,4 @@
-.PHONY: test race build desktop catalog bench
+.PHONY: test race build desktop catalog ui ui-build bench
 test:
 	go test ./...
 	go vet ./...
@@ -10,6 +10,10 @@ desktop:
 	go run ./cmd/brus-desktop
 catalog:
 	go run ./components/catalog
+ui:
+	go run ./cmd/brus-ui
+ui-build:
+	go run ./cmd/brus-ui -export dist
 bench:
 	go test ./ai ./durable -bench=. -benchmem
 

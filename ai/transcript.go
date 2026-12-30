@@ -77,15 +77,14 @@ func getCurrentTools(messages []ChatMessage) ([]Tool, bool) {
 			}
 		}
 		for _, tool := range sys.ToolsAdded {
-			f := tool.ToolSchema()
-			if f.Name == "" {
+			if tool.Name == "" {
 				continue
 			}
 			decl := ToToolDeclaration(tool)
-			if _, exists := byName[f.Name]; !exists {
-				order = append(order, f.Name)
+			if _, exists := byName[tool.Name]; !exists {
+				order = append(order, tool.Name)
 			}
-			byName[f.Name] = decl
+			byName[tool.Name] = decl
 		}
 	}
 	out := make([]Tool, 0, len(order))
@@ -124,7 +123,7 @@ func GetSystemMessageText(m *SystemMessage) string {
 	if m == nil {
 		return ""
 	}
-	parts := []string{ContentText(m.Content)}
+	parts := []string{m.Content}
 	for _, k := range sortedSectionKeys(m.Sections) {
 		if s, ok := sectionValue(m.Sections[k]); ok {
 			parts = append(parts, s)
@@ -144,7 +143,7 @@ func RenderSystemMessageUpdate(m *SystemMessage) string {
 		return ""
 	}
 	var parts []string
-	if text := ContentText(m.Content); text != "" {
+	if text := m.Content; text != "" {
 		parts = append(parts, text)
 	}
 	for _, k := range sortedSectionKeys(m.Sections) {
@@ -171,7 +170,7 @@ func GetCurrentSystemMessage(messages []ChatMessage) *SystemMessage {
 			timestamp = sys.Timestamp
 			hasSystem = true
 		}
-		if text := ContentText(sys.Content); text != "" {
+		if text := sys.Content; text != "" {
 			content = append(content, text)
 		}
 		for k, v := range sys.Sections {
@@ -231,19 +230,13 @@ func cloneTools(tools []Tool) []Tool {
 }
 
 func ToToolDeclaration(tool Tool) Tool {
-	f := tool.ToolSchema()
-	params := cloneJSONMap(f.Parameters)
+	params := cloneJSONMap(tool.Parameters)
 	return Tool{
-		Name:                f.Name,
-		Description:         f.Description,
+		Name:                tool.Name,
+		Description:         tool.Description,
 		Parameters:          params,
 		ConstrainedSampling: tool.ConstrainedSampling,
 	}
-}
-
-func legacyTool(tool Tool) Tool {
-	f := tool.ToolSchema()
-	return Tool{Type: "function", Function: f}
 }
 
 func DeclarationsEqual(left, right Tool) bool {
@@ -260,21 +253,21 @@ type ToolStateChanges struct {
 func GetToolStateChanges(previous, current []Tool) ToolStateChanges {
 	prev := map[string]Tool{}
 	for _, t := range previous {
-		prev[t.ToolSchema().Name] = t
+		prev[t.Name] = t
 	}
 	curr := map[string]Tool{}
 	for _, t := range current {
-		curr[t.ToolSchema().Name] = t
+		curr[t.Name] = t
 	}
 	out := ToolStateChanges{}
 	for _, t := range current {
-		name := t.ToolSchema().Name
+		name := t.Name
 		if old, ok := prev[name]; !ok || !DeclarationsEqual(old, t) {
 			out.ToolsAdded = append(out.ToolsAdded, ToToolDeclaration(t))
 		}
 	}
 	for _, t := range previous {
-		name := t.ToolSchema().Name
+		name := t.Name
 		if c, ok := curr[name]; !ok || !DeclarationsEqual(t, c) {
 			out.ToolsRemoved = append(out.ToolsRemoved, ToolReference{Name: name})
 		}
@@ -291,7 +284,7 @@ func GetDeclaredTools(messages []ChatMessage) []Tool {
 			continue
 		}
 		for _, t := range sys.ToolsAdded {
-			name := t.ToolSchema().Name
+			name := t.Name
 			if _, exists := seen[name]; !exists {
 				order = append(order, name)
 			}
@@ -313,7 +306,7 @@ func HasToolRedefinitions(messages []ChatMessage) bool {
 			continue
 		}
 		for _, t := range sys.ToolsAdded {
-			name := t.ToolSchema().Name
+			name := t.Name
 			if prev, ok := declared[name]; ok && !DeclarationsEqual(prev, t) {
 				return true
 			}
@@ -334,7 +327,7 @@ func HasNonAdditiveToolChanges(messages []ChatMessage) bool {
 			return true
 		}
 		for _, t := range sys.ToolsAdded {
-			name := t.ToolSchema().Name
+			name := t.Name
 			if declared[name] {
 				return true
 			}
@@ -376,7 +369,7 @@ func ResolveTranscriptTools(messages []ChatMessage, support TranscriptToolSuppor
 				lastNonAdditive = i
 			}
 			for _, t := range sys.ToolsAdded {
-				name := t.ToolSchema().Name
+				name := t.Name
 				if declared[name] {
 					lastNonAdditive = i
 				}
@@ -453,11 +446,9 @@ func downgradeUnsupportedImages(messages []ChatMessage, model Model) []ChatMessa
 	out := append([]ChatMessage(nil), messages...)
 	for i, msg := range out {
 		if u, ok := AsUser(msg); ok && u != nil {
-			if _, isStr := u.Content.(string); !isStr {
-				cp := *u
-				cp.Content = replaceImagesPlaceholder(BlocksFromContent(u.Content), nonVisionUserImagePlaceholder)
-				out[i] = cp
-			}
+			cp := *u
+			cp.Content = replaceImagesPlaceholder(u.Content, nonVisionUserImagePlaceholder)
+			out[i] = cp
 		}
 		if tr, ok := AsToolResult(msg); ok && tr != nil {
 			cp := *tr
@@ -504,10 +495,10 @@ func DefaultToolCallIDNormalizer(id string, model Model, source AssistantMessage
 		}
 		return callID + "|" + itemID
 	}
-	if anthropicToolIDPattern.MatchString(id) && (model.API == APIAnthropicMessages || model.API == APIBedrockConverseStream) {
+	if anthropicToolIDPattern.MatchString(id) && model.API == APIAnthropicMessages {
 		return id
 	}
-	if model.API != APIAnthropicMessages && model.API != APIBedrockConverseStream && len(id) <= 128 && !strings.ContainsAny(id, "| ") {
+	if model.API != APIAnthropicMessages && len(id) <= 128 && !strings.ContainsAny(id, "| ") {
 		return id
 	}
 	var b strings.Builder
@@ -707,207 +698,6 @@ func HandoffContext(context Context, target Model) Context {
 	}
 }
 
-func FromLegacyMessages(msgs []Message) []ChatMessage {
-	now := time.Now().UnixMilli()
-	out := make([]ChatMessage, 0, len(msgs))
-	for _, m := range msgs {
-		switch m.Role {
-		case "system":
-			out = append(out, SystemMessage{Role: "system", Content: m.Content, Timestamp: now})
-		case "user":
-			if len(m.Images) == 0 {
-				out = append(out, UserMessage{Role: "user", Content: m.Content, Timestamp: now})
-			} else {
-				var blocks []ContentBlock
-				if m.Content != "" {
-					blocks = append(blocks, TextBlock(m.Content))
-				}
-				for _, im := range m.Images {
-					blocks = append(blocks, NewImageContent(im.Base64, im.MediaType))
-				}
-				out = append(out, UserMessage{Role: "user", Content: blocks, Timestamp: now})
-			}
-		case "assistant":
-			am := AssistantMessage{
-				Role:       "assistant",
-				API:        APIOpenAICompletions,
-				Provider:   m.Provider,
-				Model:      m.Model,
-				Content:    []ContentBlock{},
-				StopReason: StopStop,
-				Timestamp:  now,
-			}
-			if m.API != "" {
-				am.API = m.API
-			}
-			if len(m.ThinkingBlocks) > 0 {
-				if m.API == "" {
-					am.API = APIAnthropicMessages
-				}
-				for _, th := range m.ThinkingBlocks {
-					cp := th
-					if cp.Type == "" {
-						cp.Type = "thinking"
-					}
-					am.Content = append(am.Content, &cp)
-				}
-			} else if m.Reasoning != "" || m.ReasoningSignature != "" {
-				am.Content = append(am.Content, &ThinkingContent{Thinking: m.Reasoning, ThinkingSignature: m.ReasoningSignature})
-			}
-			if m.Content != "" {
-				am.Content = append(am.Content, TextBlock(m.Content))
-			}
-			for _, c := range m.Calls {
-				parsed := ParseToolCallArguments(c.Function.Arguments)
-				tc := NewToolCall(c.ID, c.Function.Name, parsed.Arguments)
-				tc.ArgumentsError = parsed.ArgumentsError
-				am.Content = append(am.Content, &tc)
-				am.StopReason = StopToolUse
-			}
-			out = append(out, am)
-		case "tool":
-			blocks := []ContentBlock{}
-			if m.Content != "" || len(m.Images) == 0 {
-				blocks = append(blocks, TextBlock(m.Content))
-			}
-			for _, im := range m.Images {
-				blocks = append(blocks, NewImageContent(im.Base64, im.MediaType))
-			}
-			out = append(out, ToolResultMessage{Role: "toolResult", ToolCallID: m.CallID, ToolName: m.ToolName, Content: blocks, IsError: m.IsError, Timestamp: now})
-		default:
-			out = append(out, UserMessage{Role: m.Role, Content: m.Content, Timestamp: now})
-		}
-	}
-	return out
-}
-
-func ToLegacyMessages(messages []ChatMessage) []Message {
-	out := make([]Message, 0, len(messages))
-	for _, msg := range messages {
-		if sys, ok := AsSystem(msg); ok {
-			text := GetSystemMessageText(sys)
-			if text != "" {
-				out = append(out, Message{Role: "system", Content: text})
-			}
-			continue
-		}
-		if u, ok := AsUser(msg); ok {
-			legacy := Message{Role: "user", Content: ContentText(u.Content)}
-			for _, b := range BlocksFromContent(u.Content) {
-				if im, ok := asImage(b); ok {
-					legacy.Images = append(legacy.Images, Image{MediaType: im.MimeType, Base64: im.Data})
-				}
-			}
-			out = append(out, legacy)
-			continue
-		}
-		if am, ok := AsAssistant(msg); ok {
-			legacy := Message{Role: "assistant", Content: am.Text(), Provider: am.Provider, Model: am.Model, API: am.API}
-			var reasoning strings.Builder
-			for _, b := range am.Content {
-				if th, ok := asThinking(b); ok {
-					if th.Redacted || th.Type == "redacted_thinking" {
-						if th.ThinkingSignature != "" {
-							legacy.ThinkingBlocks = append(legacy.ThinkingBlocks, th)
-						}
-						continue
-					}
-					if strings.TrimSpace(th.Thinking) != "" || th.ThinkingSignature != "" {
-						legacy.ThinkingBlocks = append(legacy.ThinkingBlocks, th)
-						reasoning.WriteString(th.Thinking)
-						if th.ThinkingSignature != "" {
-							legacy.ReasoningSignature = th.ThinkingSignature
-						}
-					}
-				}
-				if tc, ok := asToolCall(b); ok {
-					args := "{}"
-					if bts, err := json.Marshal(tc.Arguments); err == nil {
-						args = string(bts)
-					}
-					legacy.Calls = append(legacy.Calls, Call{ID: tc.ID, Type: "function", Function: Function{Name: tc.Name, Arguments: args}})
-				}
-			}
-			legacy.Reasoning = reasoning.String()
-			if legacy.Reasoning != "" {
-				legacy.ReasoningField = "reasoning_content"
-			}
-			out = append(out, legacy)
-			continue
-		}
-		if tr, ok := AsToolResult(msg); ok {
-			legacy := Message{Role: "tool", CallID: tr.ToolCallID, ToolName: tr.ToolName, IsError: tr.IsError, Content: ContentText(tr.Content)}
-			for _, b := range tr.Content {
-				if im, ok := asImage(b); ok {
-					legacy.Images = append(legacy.Images, Image{MediaType: im.MimeType, Base64: im.Data})
-				}
-			}
-			out = append(out, legacy)
-			continue
-		}
-	}
-	return out
-}
-
-func ContextFromRequest(q Request) Context {
-	return Context{Messages: FromLegacyMessages(q.Messages), Tools: append([]Tool(nil), q.Tools...)}
-}
-
-func LegacyRequestFromContext(tc TranscriptContext, model Model, opts StreamOptions) Request {
-	messages := ToLegacyMessages(tc.Messages)
-	tools := GetCurrentTools(tc.Messages)
-	wireTools := make([]Tool, 0, len(tools))
-	for _, t := range tools {
-		wireTools = append(wireTools, legacyTool(t))
-	}
-	effort := opts.ThinkingLevel
-	if mapped, ok := model.ThinkingLevelMap[effort]; ok {
-		if mapped == nil {
-			effort = ""
-		} else {
-			effort = ThinkingLevel(*mapped)
-		}
-	} else {
-		switch effort {
-		case "", ThinkingOff:
-			effort = ""
-		case ThinkingXHigh, ThinkingMax:
-			effort = ThinkingHigh
-		}
-	}
-	cacheKey := opts.CacheKey
-	if cacheKey == "" && opts.CacheRetention != CacheRetentionNone {
-		cacheKey = opts.SessionID
-	}
-	maxTokens := opts.MaxTokens
-	if maxTokens <= 0 && model.MaxTokens > 0 {
-		maxTokens = model.MaxTokens
-	}
-	if maxTokens > 0 {
-		maxTokens = ClampMaxTokensToContext(model, tc, maxTokens)
-	}
-	var thinkingBudget *int
-	if effort != "" && effort != ThinkingOff {
-		b := thinkingBudgetForEffort(string(effort), nil)
-		if opts.ThinkingBudgets != (ThinkingBudgets{}) {
-			b = thinkingBudgetForEffortWithBudgets(string(effort), &opts.ThinkingBudgets)
-		}
-		thinkingBudget = &b
-	}
-	return Request{
-		Model:           model.ID,
-		Messages:        messages,
-		Tools:           wireTools,
-		MaxOutputTokens: maxTokens,
-		Effort:          string(effort),
-		Temperature:     opts.Temperature,
-		ToolChoice:      opts.ToolChoice,
-		ThinkingBudget:  thinkingBudget,
-		CacheKey:        cacheKey,
-		CacheAnchors:    append([]int(nil), opts.CacheAnchors...),
-	}
-}
-
 func CalculateContextTokens(usage Usage) int {
 	if usage.TotalTokens != 0 {
 		return usage.TotalTokens
@@ -927,12 +717,9 @@ func EstimateTextTokens(text string) int {
 	return (n*10 + 34) / 35
 }
 
-func estimateContentChars(content any) int {
-	if s, ok := content.(string); ok {
-		return len([]rune(s))
-	}
+func estimateContentChars(content []ContentBlock) int {
 	chars := 0
-	for _, b := range BlocksFromContent(content) {
+	for _, b := range content {
 		if t, ok := asText(b); ok {
 			chars += len([]rune(t.Text))
 		} else if _, ok := asImage(b); ok {
@@ -942,7 +729,7 @@ func estimateContentChars(content any) int {
 	return chars
 }
 
-func EstimateTextAndImageContentTokens(content any) int {
+func EstimateTextAndImageContentTokens(content []ContentBlock) int {
 	chars := estimateContentChars(content)
 	if chars == 0 {
 		return 0
@@ -957,7 +744,7 @@ func messagePlainText(m ChatMessage) string {
 		return GetSystemMessageText(s)
 	case UserMessage, *UserMessage:
 		u, _ := AsUser(m)
-		return ContentText(u.Content)
+		return u.Text()
 	case AssistantMessage, *AssistantMessage:
 		a, _ := AsAssistant(m)
 		var b strings.Builder
@@ -976,7 +763,7 @@ func messagePlainText(m ChatMessage) string {
 		return b.String()
 	case ToolResultMessage, *ToolResultMessage:
 		tr, _ := AsToolResult(m)
-		return tr.ToolName + "\n" + ContentText(tr.Content)
+		return tr.ToolName + "\n" + blocksText(tr.Content)
 	default:
 		return ""
 	}

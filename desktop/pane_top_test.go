@@ -15,7 +15,7 @@ func TestRightPanesReachWindowTop(t *testing.T) {
 		info:   durable.Info{Workspaces: []string{"demo"}, Models: []string{"test-model"}},
 		snap: durable.Snapshot{
 			Session: durable.Session{ID: "s1", Title: "Top bar chat", Workspace: "demo", Status: "completed"},
-			Entries: []durable.Entry{{Message: ai.Message{Role: "user", Content: "hello"}}},
+			Entries: []durable.Entry{{Message: ai.NewUserMessage("hello")}},
 		},
 	}
 	v := ui.NewTester(a.view, 1400, 900)
@@ -51,13 +51,14 @@ func TestRightPanesReachWindowTop(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Frame()
+	paneLeft := int(float32(1400) - min(float32(920), max(float32(620), float32(1400)*0.5)))
 	tab, ok := v.Find(testTr(a, "tabNew"))
-	if !ok || tab.Y < 4 || tab.Y > 30 || tab.X < 840 {
+	if !ok || tab.Y < 4 || tab.Y > 30 || tab.X < float32(paneLeft) || tab.X > float32(paneLeft+60) {
 		t.Fatalf("side tab should sit in the top 40px row of the right pane: %+v", tab)
 	}
 	img = v.Image()
 	divX = 0
-	for x := 850; x < 920; x++ {
+	for x := paneLeft - 4; x < paneLeft+8; x++ {
 		if img.RGBAAt(x, 450) != img.RGBAAt(x-1, 450) {
 			divX = x
 			break

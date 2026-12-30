@@ -3,6 +3,7 @@ package durable
 import (
 	"database/sql"
 	"github.com/QinYangWang/brus/ai"
+
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestRecallAndReorderQueue(t *testing.T) {
 	}
 	for _, sub := range []Submission{
 		{Key: "a", Prompt: "A"}, {Key: "b", Prompt: "B"},
-		{Key: "turn", Steer: true, Prompt: "during", Images: []ai.Image{{MediaType: "image/png", Base64: "AQ=="}}},
+		{Key: "turn", Steer: true, Prompt: "during", Images: []ai.ImageContent{ai.ImageContent{Type: "image", Data: "AQ==", MimeType: "image/png"}}},
 		{Key: "sleep", Prompt: "later", Wake: 1 << 40},
 	} {
 		if _, err := r.Schedule(ctx, "s", sub); err != nil {

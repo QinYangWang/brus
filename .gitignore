@@ -14,3 +14,4 @@
 .DS_Store
 design-previews/
 node_modules/
+dist/

@@ -54,14 +54,8 @@ func streamAnthropicPi(model Model, tc TranscriptContext, opts StreamOptions, si
 			ctx = context.Background()
 		}
 		endpoint := anthropicEndpoint(firstNonEmpty(opts.BaseURL, model.BaseURL))
-		q, _ := legacyRequestForPi(model, tc, opts, simple)
-		chat := Chat{URL: endpoint}
-		body, err := chat.buildGenerateBody(q, true)
-		if err != nil {
-			b.fail(err)
-			return
-		}
-		res, cancel, err := postJSONStream(ctx, endpoint, bodyBytesToMap(body), model, opts, anthropicHeaders(model, opts))
+		payload := buildAnthropicPayload(model, tc, opts, simple)
+		res, cancel, err := postJSONStream(ctx, endpoint, payload, model, opts, anthropicHeaders(model, opts))
 		if err != nil {
 			b.fail(err)
 			return

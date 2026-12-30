@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 // RuntimeHooks binds per-invocation services without coupling tools to storage.
@@ -28,37 +28,50 @@ func runtimeHooks(ctx context.Context) RuntimeHooks {
 	return h
 }
 
-func actionSchema(name, desc string, actions []string, fields map[string]string) ai.Schema {
+func actionParameters(actions []string, fields map[string]string) map[string]any {
 	props := map[string]any{"action": map[string]any{"type": "string", "enum": actions}}
 	for k, v := range fields {
 		props[k] = map[string]string{"type": v}
 	}
-	return ai.Schema{Name: name, Description: desc, Parameters: map[string]any{"type": "object", "properties": props, "required": []string{"action"}, "additionalProperties": false}}
+	return map[string]any{"type": "object", "properties": props, "required": []string{"action"}, "additionalProperties": false}
 }
 
-func runtimeTool(schema ai.Schema) agent.Tool {
-	return agent.Tool{Schema: schema, Replay: agent.Safe, Execute: func(ctx context.Context, _, raw string) (string, error) {
-		h := runtimeHooks(ctx)
-		if h.Query == nil {
-			return "", errors.New("requires runtime")
-		}
-		return h.Query(ctx, schema.Name, raw)
-	}}
+func runtimeTool(name, desc string, actions []string, fields map[string]string) agent.Tool {
+	return agent.Tool{
+		Name:        name,
+		Description: desc,
+		Parameters:  actionParameters(actions, fields),
+		Replay:      agent.Safe,
+		Execute: func(ctx context.Context, _, raw string, _ func(string)) (agent.ToolResult, error) {
+			h := runtimeHooks(ctx)
+			if h.Query == nil {
+				return agent.ToolResult{}, errors.New("requires runtime")
+			}
+			out, err := h.Query(ctx, name, raw)
+			return agent.ToolResult{Content: out}, err
+		},
+	}
 }
 
 // RuntimeTools returns the extensions used by the durable scheduler.
 func RuntimeTools(shell bool) map[string]agent.Tool {
 	m := map[string]agent.Tool{}
-	add := func(t agent.Tool) { m[t.Schema.Name] = t }
-	ts := runtimeTool(one("tools_search", "Load optional tool schemas for this run. Query a group or tool name: git, code, workspace, computer, mcp. Use * to list groups.", "query"))
+	add := func(t agent.Tool) { m[t.Name] = t }
+	ts := runtimeTool("tools_search", "Load optional tool schemas for this run. Query a group or tool name: git, code, workspace, computer, mcp. Use * to list groups.", nil, nil)
+	ts.Parameters = map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"query": map[string]string{"type": "string"}},
+		"required":             []string{"query"},
+		"additionalProperties": false,
+	}
 	ts.Guidelines = []string{"Use tools_search only for missing capabilities such as apply_patch, code references or git_diff."}
 	add(ts)
-	add(runtimeTool(actionSchema("output", "Read saved output by id. offset and limit are bytes. search uses literal pattern.", []string{"info", "read", "tail", "search", "summary"}, map[string]string{"id": "string", "offset": "integer", "limit": "integer", "pattern": "string"})))
-	ct := runtimeTool(actionSchema("context", "Inspect budget, search active history (recall matches space-separated query terms up to 8 in any order, or #entry_id), compact, pin a session note (query), or summarize handoff.", []string{"status", "recall", "compact", "pin", "handoff"}, map[string]string{"query": "string"}))
+	add(runtimeTool("output", "Read saved output by id. offset and limit are bytes. search uses literal pattern.", []string{"info", "read", "tail", "search", "summary"}, map[string]string{"id": "string", "offset": "integer", "limit": "integer", "pattern": "string"}))
+	ct := runtimeTool("context", "Inspect budget, search active history (recall matches space-separated query terms up to 8 in any order, or #entry_id), compact, pin a session note (query), or summarize handoff.", []string{"status", "recall", "compact", "pin", "handoff"}, map[string]string{"query": "string"})
 	ct.Guidelines = []string{"Reuse visible evidence. Use context recall only for missing historical details. Recheck changed files directly."}
 	add(ct)
 	add(PatchTool())
-	workspace := runtimeTool(actionSchema("workspace", "List checkpoints in this session or rollback by id. Optional path restricts rollback.", []string{"list", "rollback"}, map[string]string{"id": "string", "path": "string"}))
+	workspace := runtimeTool("workspace", "List checkpoints in this session or rollback by id. Optional path restricts rollback.", []string{"list", "rollback"}, map[string]string{"id": "string", "path": "string"})
 	workspace.Replay = agent.Verify
 	workspace.Classify = func(raw string) agent.Policy {
 		var a struct{ Action string }
@@ -69,7 +82,7 @@ func RuntimeTools(shell bool) map[string]agent.Tool {
 	}
 	add(workspace)
 	if shell {
-		t := runtimeTool(actionSchema("process", "Manage background bash jobs by id. logs returns bytes from cursor; wait up to timeout seconds. Stop servers before finishing.", []string{"list", "status", "wait", "logs", "stop"}, map[string]string{"id": "string", "cursor": "integer", "limit": "integer", "timeout": "integer"}))
+		t := runtimeTool("process", "Manage background bash jobs by id. logs returns bytes from cursor; wait up to timeout seconds. Stop servers before finishing.", []string{"list", "status", "wait", "logs", "stop"}, map[string]string{"id": "string", "cursor": "integer", "limit": "integer", "timeout": "integer"})
 		t.Replay = agent.Never
 		t.Classify = func(raw string) agent.Policy {
 			var a struct{ Action string }

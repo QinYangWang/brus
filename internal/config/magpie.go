@@ -10,13 +10,12 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/durable"
 )
 
 const magpieBase = "http://127.0.0.1:3425/v1"
 
-// Discover only routes explicitly advertised as free. A subscription route
-// requires the caller to select its exact ID before starting the runtime.
-func magpieProviders(base, key, model string) (map[string]ai.Provider, error) {
+func magpieProviders(base, key, model string) (map[string]durable.ModelEndpoint, error) {
 	if key == "" {
 		return nil, errors.New("MAGPIE_API_KEY is required")
 	}
@@ -24,11 +23,14 @@ func magpieProviders(base, key, model string) (map[string]ai.Provider, error) {
 	if !valid(base) {
 		return nil, errors.New("invalid Magpie base URL")
 	}
-	provider := ai.Chat{URL: base + "/chat/completions", Key: key}
-	providers := map[string]ai.Provider{}
+	provider := ai.Model{API: ai.APIOpenAICompletions, Provider: "Magpie", BaseURL: base, Input: []string{"text", "image"}, ContextWindow: 128000, MaxTokens: 16384}
+	endpoint := durable.ModelEndpoint{Options: ai.StreamOptions{APIKey: key, BaseURL: base}}
+	models := map[string]durable.ModelEndpoint{}
 	if model != "" {
-		providers[model] = provider
-		return providers, nil
+		provider.ID, provider.Name = model, model
+		endpoint.Model = provider
+		models[model] = endpoint
+		return models, nil
 	}
 	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequest(http.MethodGet, base+"/models", nil)
@@ -50,11 +52,15 @@ func magpieProviders(base, key, model string) (map[string]ai.Provider, error) {
 	}
 	for _, m := range catalog.Data {
 		if strings.HasSuffix(m.ID, "-free") || strings.HasSuffix(m.ID, ":free") || strings.HasSuffix(m.ID, "/free") {
-			providers[m.ID] = provider
+			mc := provider
+			mc.ID, mc.Name = m.ID, m.ID
+			ep := endpoint
+			ep.Model = mc
+			models[m.ID] = ep
 		}
 	}
-	if len(providers) == 0 {
+	if len(models) == 0 {
 		return nil, errors.New("Magpie returned no free models")
 	}
-	return providers, nil
+	return models, nil
 }

@@ -5,21 +5,14 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"github.com/QinYangWang/brus/ai"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/QinYangWang/brus/ai"
 )
 
-type sessionActionProvider func(context.Context, ai.Request, ai.Emit) (ai.Result, error)
-
-func (f sessionActionProvider) Stream(ctx context.Context, req ai.Request, emit ai.Emit) (ai.Result, error) {
-	return f(ctx, req, emit)
-}
-
-func seedActionEntries(t *testing.T, r *Runtime, sessionID string, messages []ai.Message, kinds ...string) []int64 {
+func seedActionEntries(t *testing.T, r *Runtime, sessionID string, messages []ai.ChatMessage, kinds ...string) []int64 {
 	t.Helper()
 	ids := make([]int64, 0, len(messages))
 	err := r.tx(t.Context(), func(tx *sql.Tx) error {
@@ -57,12 +50,7 @@ func TestSessionActionTreeForkCloneAndHTML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := seedActionEntries(t, r, id, []ai.Message{
-		{Role: "user", Content: "first question"},
-		{Role: "assistant", Content: "first answer"},
-		{Role: "user", Content: "second <script>alert(1)</script>"},
-		{Role: "assistant", Content: "</div><script>bad()</script>"},
-	})
+	ids := seedActionEntries(t, r, id, []ai.ChatMessage{ai.NewUserMessage("first question"), ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("first answer")}, StopReason: ai.StopStop}, ai.NewUserMessage("second <script>alert(1)</script>"), ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("</div><script>bad()</script>")}, StopReason: ai.StopStop}})
 
 	tree, err := r.SessionAction(ctx, id, SessionActionRequest{Action: "tree"})
 	if err != nil {
@@ -83,7 +71,7 @@ func TestSessionActionTreeForkCloneAndHTML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(forkSnap.Entries) != 2 || forkSnap.Entries[0].Message.Content != "first question" || forkSnap.Session.Mode != "ask" || forkSnap.Session.Title != "Forked" {
+	if len(forkSnap.Entries) != 2 || ai.MessageText(forkSnap.Entries[0].Message) != "first question" || forkSnap.Session.Mode != "ask" || forkSnap.Session.Title != "Forked" {
 		t.Fatalf("unexpected fork snapshot: %+v", forkSnap)
 	}
 	if _, err := r.SessionAction(ctx, id, SessionActionRequest{Action: "fork", EntryID: ids[1]}); err == nil {
@@ -106,7 +94,7 @@ func TestSessionActionTreeForkCloneAndHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 	cloneSnap, _ := r.Snapshot(ctx, cloned.ID, 0)
-	if len(cloneSnap.Entries) != 2 || cloneSnap.Entries[1].Message.Content != "first answer" || cloneSnap.Session.Title != "Clone" {
+	if len(cloneSnap.Entries) != 2 || ai.MessageText(cloneSnap.Entries[1].Message) != "first answer" || cloneSnap.Session.Title != "Clone" {
 		t.Fatalf("clone did not copy current leaf: %+v", cloneSnap)
 	}
 
@@ -136,12 +124,7 @@ func TestSessionActionJSONLRoundTripUsesTargetWorkspaceAndRunsNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedActionEntries(t, r, source, []ai.Message{
-		{Role: "user", Content: "build it"},
-		{Role: "assistant", Reasoning: "plan", Calls: []ai.Call{{ID: "call-1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"demo"}`}}}},
-		{Role: "tool", CallID: "call-1", Content: "file contents"},
-		{Role: "assistant", Content: "done"},
-	})
+	seedActionEntries(t, r, source, []ai.ChatMessage{ai.NewUserMessage("build it"), ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.ThinkingContent{Type: "thinking", Thinking: "plan"}, callBlock("call-1", "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "call-1", ToolName: "", Content: textBlocks("file contents"), IsError: false}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}})
 
 	exported, err := r.SessionAction(ctx, source, SessionActionRequest{Action: "export"})
 	if err != nil {
@@ -173,7 +156,7 @@ func TestSessionActionJSONLRoundTripUsesTargetWorkspaceAndRunsNothing(t *testing
 	if snap.Session.Workspace != "other" || snap.Session.Title != "Imported" || snap.Session.Mode != "ask" || snap.Session.Parent != "" || len(snap.Entries) != 4 {
 		t.Fatalf("unexpected imported snapshot: %+v", snap)
 	}
-	if snap.Entries[1].Message.Reasoning != "plan" || len(snap.Entries[1].Message.Calls) != 1 || snap.Entries[1].Message.Calls[0].Function.Arguments != `{"path":"demo"}` || snap.Entries[2].Message.CallID != "call-1" {
+	if thinkingText(snap.Entries[1].Message) != "plan" || len(assistantToolCalls(snap.Entries[1].Message)) != 1 || assistantToolCalls(snap.Entries[1].Message)[0].RawArguments() != `{"path":"demo"}` || toolCallID(snap.Entries[2].Message) != "call-1" {
 		t.Fatalf("Pi content did not round-trip: %+v", snap.Entries)
 	}
 	var taskCount int
@@ -227,7 +210,7 @@ func TestSessionActionImportPiEntriesAndCompactionBridge(t *testing.T) {
 		t.Fatalf("unexpected imported Pi tree: %+v", tree)
 	}
 	snap, _ := r.Snapshot(ctx, res.ID, 0)
-	if snap.Session.Title != "Pi title" || len(snap.Entries) != 5 || snap.LeafID != tree.Entries[4].ID || len(snap.Entries[0].Message.Images) != 1 {
+	if snap.Session.Title != "Pi title" || len(snap.Entries) != 5 || snap.LeafID != tree.Entries[4].ID || len(messageImages(snap.Entries[0].Message)) != 1 {
 		t.Fatalf("unexpected active imported branch: %+v", snap)
 	}
 	var firstKept, tokensBefore int64
@@ -254,21 +237,18 @@ func TestSessionActionManualCompactionInstructions(t *testing.T) {
 	c := config(t)
 	var mu sync.Mutex
 	var prompts []string
-	c.Engine.Providers["test-model"] = sessionActionProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		mu.Lock()
 		for _, m := range req.Messages {
-			prompts = append(prompts, m.Content)
+			prompts = append(prompts, ai.MessageText(m))
 		}
 		mu.Unlock()
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "## Goal\nManual summary goal\n\n## Progress\n### Done\n- [x] Compact work"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("## Goal\nManual summary goal\n\n## Progress\n### Done\n- [x] Compact work")}, StopReason: ai.StopStop}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
-	seedActionEntries(t, r, id, []ai.Message{
-		{Role: "user", Content: "Implement database migrations"},
-		{Role: "assistant", Content: "Migration files updated"},
-	})
+	seedActionEntries(t, r, id, []ai.ChatMessage{ai.NewUserMessage("Implement database migrations"), ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("Migration files updated")}, StopReason: ai.StopStop}})
 	res, err := r.SessionAction(t.Context(), id, SessionActionRequest{Action: "compact", Text: "Focus on migration constraints"})
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +267,7 @@ func TestSessionActionManualCompactionInstructions(t *testing.T) {
 		t.Fatalf("compaction entry count=%d err=%v", count, err)
 	}
 
-	seedActionEntries(t, r, id, []ai.Message{{Role: "user", Content: "Keep this post-compaction prompt"}})
+	seedActionEntries(t, r, id, []ai.ChatMessage{ai.NewUserMessage("Keep this post-compaction prompt")})
 	exported, err := r.SessionAction(t.Context(), id, SessionActionRequest{Action: "export"})
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +289,7 @@ func TestSessionActionManualCompactionInstructions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(modelEntries) != 2 || modelEntries[0].Kind != "compaction" || modelEntries[1].Message.Content != "Keep this post-compaction prompt" {
+		if len(modelEntries) != 2 || modelEntries[0].Kind != "compaction" || ai.MessageText(modelEntries[1].Message) != "Keep this post-compaction prompt" {
 			t.Fatalf("unexpected projected model context: %+v", modelEntries)
 		}
 		return nil

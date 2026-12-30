@@ -26,35 +26,50 @@ type FileDelta struct {
 
 // PatchTool accepts a unified text diff or a read-only dry run.
 func PatchTool() agent.Tool {
-	schema := one("apply_patch", "Apply a unified text diff with --- a/path, +++ b/path and numbered @@ hunks. Use /dev/null for add/delete. Prechecks every file. dry_run previews only.", "patch")
-	schema.Parameters["properties"].(map[string]any)["dry_run"] = map[string]string{"type": "boolean"}
-	return agent.Tool{Schema: schema, Replay: agent.Verify, Classify: func(raw string) agent.Policy {
-		var a struct {
-			Dry bool `json:"dry_run"`
-		}
-		if json.Unmarshal([]byte(raw), &a) == nil && a.Dry {
-			return agent.Safe
-		}
-		return agent.Verify
-	}, Execute: func(ctx context.Context, root, raw string) (string, error) {
-		if h := runtimeHooks(ctx); h.Patch != nil {
-			return h.Patch(ctx)
-		}
-		changes, err := PlanPatch(root, raw)
-		if err != nil {
-			return "", err
-		}
-		var a struct {
-			Dry bool `json:"dry_run"`
-		}
-		if err = json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", err
-		}
-		if a.Dry {
-			return PatchReport(changes), nil
-		}
-		return ApplyChanges(ctx, root, changes)
-	}}
+	return agent.Tool{
+		Name:        "apply_patch",
+		Description: "Apply a unified text diff with --- a/path, +++ b/path and numbered @@ hunks. Use /dev/null for add/delete. Prechecks every file. dry_run previews only.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"patch":   map[string]string{"type": "string"},
+				"dry_run": map[string]string{"type": "boolean"},
+			},
+			"required":             []string{"patch"},
+			"additionalProperties": false,
+		},
+		Replay: agent.Verify,
+		Classify: func(raw string) agent.Policy {
+			var a struct {
+				Dry bool `json:"dry_run"`
+			}
+			if json.Unmarshal([]byte(raw), &a) == nil && a.Dry {
+				return agent.Safe
+			}
+			return agent.Verify
+		},
+		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
+			if h := runtimeHooks(ctx); h.Patch != nil {
+				out, err := h.Patch(ctx)
+				return agent.ToolResult{Content: out}, err
+			}
+			changes, err := PlanPatch(root, raw)
+			if err != nil {
+				return agent.ToolResult{}, err
+			}
+			var a struct {
+				Dry bool `json:"dry_run"`
+			}
+			if err = json.Unmarshal([]byte(raw), &a); err != nil {
+				return agent.ToolResult{}, err
+			}
+			if a.Dry {
+				return agent.ToolResult{Content: PatchReport(changes)}, nil
+			}
+			out, err := ApplyChanges(ctx, root, changes)
+			return agent.ToolResult{Content: out}, err
+		},
+	}
 }
 
 func patchPath(s, prefix string) (string, error) {

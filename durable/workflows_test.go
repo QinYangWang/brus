@@ -12,21 +12,29 @@ import (
 
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
+
 	"github.com/QinYangWang/brus/tools"
 )
 
 type seqProvider struct {
 	mu      sync.Mutex
 	calls   int
-	handler func(turn int, req ai.Request) ai.Result
+	handler func(turn int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage
 }
 
-func (p *seqProvider) Stream(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	turn := p.calls
-	p.calls++
-	p.mu.Unlock()
-	return p.handler(turn, req), nil
+func (p *seqProvider) Stream(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			turn := p.calls
+			p.calls++
+			p.mu.Unlock()
+			return p.handler(turn, req, opts), nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func waitRunDone(t *testing.T, r *Runtime, sid string) Snapshot {
@@ -47,25 +55,25 @@ func waitRunDone(t *testing.T, r *Runtime, sid string) Snapshot {
 	return snap
 }
 
-func workflowConfig(t *testing.T, handler func(int, ai.Request) ai.Result) Config {
+func workflowConfig(t *testing.T, handler func(turn int, tc ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage) Config {
 	c := config(t)
-	c.Engine.Providers["test-model"] = &seqProvider{handler: handler}
+	c.Models["test-model"] = streamEndpoint((&seqProvider{handler: handler}).Stream)
 	for k, v := range tools.RuntimeTools(true) {
-		c.Engine.Tools[k] = v
+		c.Tools[k] = v
 	}
-	c.Engine.Tools["bash"] = tools.Bash()
-	c.Engine.Tools["delegate"] = tools.Delegate()
-	c.Engine.Tools["code"] = tools.Code()
-	c.Engine.BeforeToolCall = tools.ProtectedPathsGate("restricted/*")
+	c.Tools["bash"] = testBashTool()
+	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["code"] = tools.Code()
+	c.BeforeToolCall = tools.ProtectedPathsGate("restricted/*")
 	return c
 }
 
-func workflowCall(name, raw string) ai.Result {
-	return ai.Result{Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "call-" + name, Type: "function", Function: ai.Function{Name: name, Arguments: raw}}}}, Stop: "tool_calls"}
+func workflowCall(name, raw string) ai.AssistantMessage {
+	return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("call-"+name, name, raw)}, StopReason: ai.StopToolUse}
 }
 
-func workflowDone(text string) ai.Result {
-	return ai.Result{Message: ai.Message{Role: "assistant", Content: text}, Stop: "stop"}
+func workflowDone(text string) ai.AssistantMessage {
+	return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock(text)}, StopReason: ai.StopStop}
 }
 
 func submitWorkflow(t *testing.T, r *Runtime, mode string) (string, string) {
@@ -86,7 +94,7 @@ const batchArgs = `{"patch":"--- a/demo\n+++ b/demo\n@@ -1 +1 @@\n-hello\n\\ No 
 func TestBatchPreviewRestartConflictAndRecovery(t *testing.T) {
 	for _, kind := range []string{"approve", "conflict", "partial", "complete", "read"} {
 		t.Run(kind, func(t *testing.T) {
-			c := workflowConfig(t, func(n int, _ ai.Request) ai.Result {
+			c := workflowConfig(t, func(n int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 				if n == 0 {
 					return workflowCall("apply_patch", batchArgs)
 				}
@@ -154,7 +162,7 @@ func TestBatchPreviewRestartConflictAndRecovery(t *testing.T) {
 			check("demo", "updated\n")
 			check("new", "added\n")
 			s := step{job: job{Session: id, Run: run}, workspace: "w"}
-			rollback := ai.Call{Function: ai.Function{Name: "workspace", Arguments: fmt.Sprintf(`{"action":"rollback","id":%q}`, task)}}
+			rollback := ai.ToolCall{Type: "toolCall", Name: "workspace", Arguments: map[string]any{"action": "rollback", "id": task}}
 			if changes, err := r.prepareChanges(t.Context(), s, rollback); err != nil || len(changes) != 2 {
 				t.Fatal(changes, err)
 			}
@@ -167,7 +175,7 @@ func TestBatchPreviewRestartConflictAndRecovery(t *testing.T) {
 }
 
 func TestBatchGateAndReadOnlyRoles(t *testing.T) {
-	c := workflowConfig(t, func(n int, _ ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		if n == 0 {
 			return workflowCall("apply_patch", strings.Replace(batchArgs, "b/new", "b/restricted/new", 1))
 		}
@@ -188,10 +196,10 @@ func TestBatchGateAndReadOnlyRoles(t *testing.T) {
 }
 
 func TestLazyDiscoveryAndContext(t *testing.T) {
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		hasCode := false
-		for _, tool := range q.Tools {
-			if tool.Function.Name == "code" {
+		for _, tool := range ai.GetCurrentTools(q.Messages) {
+			if tool.Name == "code" {
 				hasCode = true
 			}
 		}
@@ -205,18 +213,18 @@ func TestLazyDiscoveryAndContext(t *testing.T) {
 		case 1:
 			return workflowCall("context", `{"action":"recall","query":"unique marker"}`)
 		case 2:
-			if !strings.Contains(last.Content, "workflow unique marker") {
-				t.Error(last.Content)
+			if !strings.Contains(ai.MessageText(last), "workflow unique marker") {
+				t.Error(ai.MessageText(last))
 			}
 			return workflowCall("context", `{"action":"status"}`)
 		case 3:
-			if !strings.Contains(last.Content, "remaining_turns=") {
-				t.Error(last.Content)
+			if !strings.Contains(ai.MessageText(last), "remaining_turns=") {
+				t.Error(ai.MessageText(last))
 			}
 			return workflowCall("context", `{"action":"pin","query":"save note"}`)
 		default:
-			if !strings.Contains(last.Content, "save note") {
-				t.Error(last.Content)
+			if !strings.Contains(ai.MessageText(last), "save note") {
+				t.Error(ai.MessageText(last))
 			}
 			return workflowDone("done")
 		}
@@ -231,20 +239,20 @@ func TestConcurrentChildrenAbort(t *testing.T) {
 	c := workflowConfig(t, nil)
 	c.Workers = 4
 	started := make(chan bool, 2)
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := q.Messages[len(q.Messages)-1]
-		if last.Content == "child" {
+		if ai.MessageText(last) == "child" {
 			started <- true
 			<-ctx.Done()
-			return ai.Result{}, ctx.Err()
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
 		}
-		if last.Role == "tool" {
+		if last.GetRole() == "toolResult" {
 			return workflowDone("waiting"), nil
 		}
 		v := workflowCall("delegate", `{"prompt":"child","background":true}`)
-		other := v.Message.Calls[0]
+		other := assistantToolCalls(v)[0]
 		other.ID = "other"
-		v.Message.Calls = append(v.Message.Calls, other)
+		v.Content = append(v.Content, other)
 		return v, nil
 	})
 	r := start(t, c)
@@ -268,7 +276,7 @@ func TestConcurrentChildrenAbort(t *testing.T) {
 }
 
 func TestProcessWakeupAndIsolation(t *testing.T) {
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		if n == 0 {
 			return workflowCall("bash", `{"command":"sleep 0.3; printf hello","background":true}`)
 		}
@@ -297,17 +305,17 @@ func TestProcessWakeupAndIsolation(t *testing.T) {
 	}
 }
 
-func TestV4UpgradeAndProcessRestart(t *testing.T) {
-	c := workflowConfig(t, func(_ int, _ ai.Request) ai.Result { return workflowDone("ok") })
+func TestProcessRestartRecovery(t *testing.T) {
+	c := workflowConfig(t, func(_ int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		return workflowDone("ok")
+	})
 	r := start(t, c)
 	id, run := submitWorkflow(t, r, "read")
 	wait(t, r, id, "completed")
-	if _, e := r.db.Exec("DROP TABLE process; DROP TABLE patch; PRAGMA user_version=4"); e != nil {
-		t.Fatal(e)
-	}
 	r.Close()
 	r = start(t, c)
 	if _, e := r.db.Exec("INSERT INTO process(task,status) SELECT id,'running' FROM task WHERE run=? LIMIT 1", run); e != nil {
+		r.Close()
 		t.Fatal(e)
 	}
 	r.Close()
@@ -347,7 +355,7 @@ func TestOutputQuotaAndUTF8Cursor(t *testing.T) {
 
 func TestProcessStopAndFailure(t *testing.T) {
 	for _, stop := range []bool{true, false} {
-		c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+		c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 			if n == 0 {
 				if stop {
 					return workflowCall("bash", `{"command":"sleep 60","background":true}`)
@@ -355,7 +363,7 @@ func TestProcessStopAndFailure(t *testing.T) {
 				return workflowCall("bash", `{"command":"exit 7","background":true}`)
 			}
 			if n == 1 && stop {
-				last := q.Messages[len(q.Messages)-1].Content
+				last := ai.MessageText(q.Messages[len(q.Messages)-1])
 				id, _, _ := strings.Cut(strings.TrimPrefix(last, "started job id="), ";")
 				return workflowCall("process", fmt.Sprintf(`{"action":"stop","id":%q}`, id))
 			}
@@ -379,20 +387,20 @@ func TestAsyncChildResumesOnlyOnce(t *testing.T) {
 	c := workflowConfig(t, nil)
 	c.Workers = 3
 	release := make(chan struct{})
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := q.Messages[len(q.Messages)-1]
 		switch {
-		case last.Content == "research":
+		case ai.MessageText(last) == "research":
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return ai.Result{}, ctx.Err()
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
 			}
 			return workflowDone("child answer"), nil
-		case last.Role == "tool":
+		case last.GetRole() == "toolResult":
 			close(release)
 			return workflowDone("working"), nil
-		case strings.Contains(last.Content, "child answer"):
+		case strings.Contains(ai.MessageText(last), "child answer"):
 			return workflowDone("final"), nil
 		default:
 			return workflowCall("delegate", `{"prompt":"research","background":true}`), nil
@@ -404,35 +412,35 @@ func TestAsyncChildResumesOnlyOnce(t *testing.T) {
 	snap := wait(t, r, id, "completed")
 	calls, notices := 0, 0
 	for _, entry := range snap.Entries {
-		if entry.Message.Role == "tool" {
+		if entry.Message.GetRole() == "toolResult" {
 			calls++
 		}
-		if strings.Contains(entry.Message.Content, "child answer") {
+		if strings.Contains(ai.MessageText(entry.Message), "child answer") {
 			notices++
 		}
 	}
-	if calls != 1 || notices != 1 || snap.Entries[len(snap.Entries)-1].Message.Content != "final" {
+	if calls != 1 || notices != 1 || ai.MessageText(snap.Entries[len(snap.Entries)-1].Message) != "final" {
 		t.Fatal(snap.Entries)
 	}
 }
 
 func TestContextCompactThenRecall(t *testing.T) {
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		switch n {
 		case 0:
 			return workflowCall("context", `{"action":"compact"}`)
 		case 1:
-			if !q.DisableTools {
+			if !(len(ai.GetCurrentTools(q.Messages)) == 0) {
 				t.Error("expected semantic compaction request")
 			}
 			return workflowDone(`{"goal":"retained summary"}`)
 		case 2:
-			if !strings.Contains(q.Messages[len(q.Messages)-1].Content, "retained summary") {
+			if !strings.Contains(ai.MessageText(q.Messages[len(q.Messages)-1]), "retained summary") {
 				t.Error("missing summary")
 			}
 			return workflowCall("context", `{"action":"recall","query":"workflow unique marker"}`)
 		default:
-			if !strings.Contains(q.Messages[len(q.Messages)-1].Content, "workflow unique marker") {
+			if !strings.Contains(ai.MessageText(q.Messages[len(q.Messages)-1]), "workflow unique marker") {
 				t.Error("recall after compaction failed")
 			}
 			return workflowDone("done")
@@ -445,19 +453,20 @@ func TestContextCompactThenRecall(t *testing.T) {
 }
 
 func TestLargeOutputSearchAfterShellLimit(t *testing.T) {
-	c := workflowConfig(t, func(_ int, _ ai.Request) ai.Result { return workflowDone("done") })
+	c := workflowConfig(t, func(_ int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		return workflowDone("done")
+	})
 	r := start(t, c)
 	defer r.Close()
 	s := step{job: job{ID: "task", Session: "session"}}
-	eng := c.Engine
-	ctx := r.bindRuntime(t.Context(), s, &eng)
-	// Only exercise the engine's standard output cap and the session cache.
-	eng.Tools["long"] = agent.Tool{Replay: agent.Safe, Execute: func(context.Context, string, string) (string, error) {
-		return strings.Repeat("x", 600<<10) + "\nFAIL marker\n", nil
+	ctx, l := r.bindRuntime(t.Context(), s)
+	tool := agent.Tool{Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
+		return toolResultFromText(strings.Repeat("x", 600<<10)+"\nFAIL marker\n", nil)
 	}}
-	msg := eng.Invoke(ctx, ".", ai.Call{Function: ai.Function{Name: "long"}}, false)
-	if !strings.Contains(msg.Content, "FAIL marker") || !strings.Contains(msg.Content, "output id=task") || len(msg.Content) > 8192 {
-		t.Fatal(len(msg.Content))
+	res := tool.ExecuteCall(ctx, ".", `{}`, nil)
+	msgContent := r.formatToolOutput(l, "long", res.Content)
+	if !strings.Contains(msgContent, "FAIL marker") || !strings.Contains(msgContent, "output id=task") || len(msgContent) > 8192 {
+		t.Fatal(len(msgContent))
 	}
 	out, e := r.queryRuntime(t.Context(), s, "output", `{"action":"search","pattern":"marker","id":"task"}`)
 	if e != nil || !strings.Contains(out, "marker") {

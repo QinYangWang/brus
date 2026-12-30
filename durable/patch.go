@@ -13,13 +13,13 @@ import (
 )
 
 func multiTool(name string) bool { return name == "apply_patch" || name == "workspace" }
-func (r *Runtime) prepareChanges(ctx context.Context, s step, c ai.Call) ([]tools.FileDelta, error) {
+func (r *Runtime) prepareChanges(ctx context.Context, s step, c ai.ToolCall) ([]tools.FileDelta, error) {
 	root := r.effectiveWorkdir(s.workspace, s.workdir)
-	if c.Function.Name == "apply_patch" {
-		return tools.PlanPatch(root, c.Function.Arguments)
+	if c.Name == "apply_patch" {
+		return tools.PlanPatch(root, c.RawArguments())
 	}
 	var a struct{ Action, ID, Path string }
-	if json.Unmarshal([]byte(c.Function.Arguments), &a) != nil || a.Action != "rollback" || a.ID == "" {
+	if json.Unmarshal([]byte(c.RawArguments()), &a) != nil || a.Action != "rollback" || a.ID == "" {
 		return nil, errors.New("rollback requires checkpoint id")
 	}
 	var data string

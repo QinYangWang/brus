@@ -146,7 +146,7 @@ func (a *app) palette() {
 			case "shell", "private-shell", "templates", "fork", "tree", "queue", "compact":
 				for _, x := range a.composerActions() {
 					if x.ID == a.dialog {
-						return x.Label
+						return x.Description
 					}
 				}
 			}

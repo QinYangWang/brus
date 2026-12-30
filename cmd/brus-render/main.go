@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/QinYangWang/brus/desktop"
-	"github.com/QinYangWang/brus/desktop/dogart"
 )
 
 func main() {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
+
 	"github.com/QinYangWang/brus/internal/testutil"
 	"github.com/QinYangWang/brus/tools"
 	"os"
@@ -18,7 +19,7 @@ import (
 func TestGraph(t *testing.T) {
 	c := config(t)
 	c.Workers = 1
-	c.Engine.Tools["delegate"] = tools.Delegate()
+	c.Tools["delegate"] = tools.Delegate()
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -26,7 +27,7 @@ func TestGraph(t *testing.T) {
 		t.Fatal(e)
 	}
 	s := wait(t, r, id, "completed")
-	if len(s.Tasks) != 3 || s.Tasks[1].Child == "" || !strings.Contains(s.Entries[3].Message.Content, "hello") {
+	if len(s.Tasks) != 3 || s.Tasks[1].Child == "" || !strings.Contains(ai.MessageText(s.Entries[3].Message), "hello") {
 		t.Fatal(s)
 	}
 	child := wait(t, r, s.Tasks[1].Child, "completed")
@@ -75,7 +76,7 @@ func TestQueue(t *testing.T) {
 		t.Fatal(e)
 	}
 	a := wait(t, r, id, "completed")
-	if a.Session.Run != next || !strings.Contains(a.Entries[len(a.Entries)-1].Message.Content, "manual") {
+	if a.Session.Run != next || !strings.Contains(ai.MessageText(a.Entries[len(a.Entries)-1].Message), "manual") {
 		t.Fatal(a)
 	}
 }
@@ -100,17 +101,17 @@ func TestDocument(t *testing.T) {
 }
 func TestRealCrash(t *testing.T) {
 	if root := os.Getenv("BRUS_CRASH_TEST_ROOT"); root != "" {
-		c := Config{Path: filepath.Join(root, "data.db"), Roots: map[string]string{"w": filepath.Join(root, "work")}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}}
-		tool := c.Engine.Tools["write"]
-		original := tool.ExecuteRich
-		tool.ExecuteRich = func(ctx context.Context, dir, raw string, emit ai.Emit) (agent.ToolResult, error) {
-			v, e := original(ctx, dir, raw, emit)
+		c := Config{Path: filepath.Join(root, "data.db"), Roots: map[string]string{"w": filepath.Join(root, "work")}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}, Tools: testFileTools()}
+		tool := c.Tools["write"]
+		original := tool.Execute
+		tool.Execute = func(ctx context.Context, dir string, raw string, nativeEmit func(string)) (agent.ToolResult, error) {
+			v, e := original(ctx, dir, raw, nativeEmit)
 			if e == nil {
 				os.Exit(42)
 			}
 			return v, e
 		}
-		c.Engine.Tools["write"] = tool
+		c.Tools["write"] = tool
 		r := start(t, c)
 		id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "test-model", Mode: "write"})
 		if e != nil {
@@ -137,12 +138,11 @@ func TestRealCrash(t *testing.T) {
 	c := config(t)
 	c.Path = filepath.Join(root, "data.db")
 	c.Roots["w"] = work
-	tool := c.Engine.Tools["write"]
-	tool.Execute = func(context.Context, string, string) (string, error) { panic("replayed write") }
-	tool.ExecuteRich = func(context.Context, string, string, ai.Emit) (agent.ToolResult, error) {
+	tool := c.Tools["write"]
+	tool.Execute = func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
 		panic("replayed write")
 	}
-	c.Engine.Tools["write"] = tool
+	c.Tools["write"] = tool
 	r := start(t, c)
 	defer r.Close()
 	list, e := r.List(t.Context())
@@ -152,7 +152,7 @@ func TestRealCrash(t *testing.T) {
 	wait(t, r, list[0].ID, "completed")
 }
 func BenchmarkHistory(b *testing.B) {
-	r, e := Open(Config{Path: ":memory:", Roots: map[string]string{"w": b.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}}})
+	r, e := Open(Config{Path: ":memory:", Roots: map[string]string{"w": b.TempDir()}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}})
 	if e != nil {
 		b.Fatal(e)
 	}
@@ -198,7 +198,7 @@ func TestSteerAndSchedule(t *testing.T) {
 		t.Fatal(e)
 	}
 	s = wait(t, r, id, "completed")
-	if len(s.Entries) != 7 || !strings.Contains(s.Entries[6].Message.Content, "hello") {
+	if len(s.Entries) != 7 || !strings.Contains(ai.MessageText(s.Entries[6].Message), "hello") {
 		t.Fatal(s)
 	}
 	newID := session(t, r)
@@ -207,35 +207,21 @@ func TestSteerAndSchedule(t *testing.T) {
 	}
 	wait(t, r, newID, "completed")
 }
-func TestV1Migration(t *testing.T) {
+func TestRejectsPreV7Database(t *testing.T) {
 	c := config(t)
-	db, e := sql.Open("sqlite", c.Path)
-	if e != nil {
-		t.Fatal(e)
+	db, err := sql.Open("sqlite", c.Path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	old, _, _ := strings.Cut(schema, "CREATE TABLE IF NOT EXISTS profile")
-	if _, e = db.Exec(old + "PRAGMA user_version=1;"); e != nil {
-		t.Fatal(e)
-	}
-	root, e := filepath.Abs(c.Roots["w"])
-	if e != nil {
-		t.Fatal(e)
-	}
-	root, e = filepath.EvalSymlinks(root)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = db.Exec("INSERT INTO workspace VALUES('w',?)", root); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = db.Exec("INSERT INTO session(id,workspace,title,model) VALUES('legacy','w','demo','test-model')"); e != nil {
-		t.Fatal(e)
+	if _, err := db.Exec("CREATE TABLE legacy_marker(id INTEGER); PRAGMA user_version=1;"); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
-	r := start(t, c)
-	defer r.Close()
-	if _, e = r.Submit(t.Context(), "legacy", "k", "read demo"); e != nil {
-		t.Fatal(e)
+	r, err := Open(c)
+	if r != nil {
+		r.Close()
 	}
-	wait(t, r, "legacy", "completed")
+	if err == nil || !strings.Contains(err.Error(), "unsupported database version") {
+		t.Fatalf("expected unsupported database version error, got %v", err)
+	}
 }

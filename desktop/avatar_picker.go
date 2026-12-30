@@ -1,8 +1,8 @@
 package desktop
 
 import (
-	dcomp "github.com/QinYangWang/brus/desktop/components"
-	"github.com/QinYangWang/brus/desktop/dogart"
+	"github.com/QinYangWang/brus/components"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,11 +40,11 @@ func (a *app) setBotAvatar(cfg dogart.AvatarConfig) {
 }
 
 func brusLogoMark(size float32) ui.Element {
-	return dcomp.BrusLogoMark(size)
+	return components.BrusLogoMark(size)
 }
 
-func (a *app) avatarText() *dcomp.AvatarText {
-	return &dcomp.AvatarText{
+func (a *app) avatarText() *components.AvatarText {
+	return &components.AvatarText{
 		Title:          a.tr("avatarTitle"),
 		Randomize:      a.tr("avatarRandomize"),
 		TabBreeds:      a.tr("avatarTabBreeds"),
@@ -68,7 +68,7 @@ func (a *app) avatarText() *dcomp.AvatarText {
 
 func (a *app) botAvatarDialog() {
 	a.initAvatar()
-	dcomp.BotAvatarDialog(dcomp.BotAvatarDialogProps{
+	components.BotAvatarDialog(components.BotAvatarDialogProps{
 		Open:        a.avatarOpenSig,
 		Rev:         a.rev,
 		Text:        a.avatarText(),

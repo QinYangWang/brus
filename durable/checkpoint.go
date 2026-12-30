@@ -42,13 +42,13 @@ func readCurrent(root, path string) (string, bool, error) {
 	}
 	return string(b), true, e
 }
-func preview(root string, c ai.Call) (Change, error) {
+func preview(root string, c ai.ToolCall) (Change, error) {
 	var a struct {
 		Path    string
 		Content *string
 	}
 	var d Change
-	if e := json.Unmarshal([]byte(c.Function.Arguments), &a); e != nil {
+	if e := json.Unmarshal([]byte(c.RawArguments()), &a); e != nil {
 		return d, e
 	}
 	d.Path = a.Path
@@ -57,11 +57,11 @@ func preview(root string, c ai.Call) (Change, error) {
 	if e != nil {
 		return d, e
 	}
-	if c.Function.Name == "edit" {
+	if c.Name == "edit" {
 		if !d.Existed {
 			return d, fs.ErrNotExist
 		}
-		d.Proposed, e = tools.PreviewEdit(d.Original, c.Function.Arguments)
+		d.Proposed, e = tools.PreviewEdit(d.Original, c.RawArguments())
 		return d, e
 	}
 	contentPtr := a.Content
@@ -74,7 +74,7 @@ func preview(root string, c ai.Call) (Change, error) {
 
 // Prepare outside SQLite. An interrupted preview has not executed the tool.
 func (r *Runtime) prepare(ctx context.Context, s step) error {
-	var call ai.Call
+	var call ai.ToolCall
 	if e := json.Unmarshal([]byte(s.input), &call); e != nil {
 		return e
 	}
@@ -85,8 +85,8 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 	if hasGate {
 		gateRes = gateFn(ctx, agent.ToolGateInput{
 			UserIntent: s.userIntent,
-			ToolName:   call.Function.Name,
-			Arguments:  call.Function.Arguments,
+			ToolName:   call.Name,
+			Arguments:  call.RawArguments(),
 			Workspace:  workdir,
 			Policy:     s.policy,
 		})
@@ -94,11 +94,11 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 			gateRes.Decision = agent.GateAllow
 		}
 	}
-	needPreview := s.policy == agent.Verify && (multiTool(call.Function.Name) || call.Function.Name == "write" || call.Function.Name == "edit") && gateRes.Decision != agent.GateBlock && s.mode != "read"
+	needPreview := s.policy == agent.Verify && (multiTool(call.Name) || call.Name == "write" || call.Name == "edit") && gateRes.Decision != agent.GateBlock && s.mode != "read"
 	var d Change
 	var err error
 	var batchData []byte
-	if needPreview && multiTool(call.Function.Name) {
+	if needPreview && multiTool(call.Name) {
 		var changes []tools.FileDelta
 		changes, err = r.prepareChanges(ctx, s, call)
 		if err == nil {
@@ -129,7 +129,7 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 				if _, e := t.Exec("UPDATE task SET state='done' WHERE id=?", s.ID); e != nil {
 					return e
 				}
-				if e := s.entry(t, ai.Message{Role: "tool", CallID: call.ID, Content: msg}, 0, ""); e != nil {
+				if e := s.entry(t, toolResultMessage(call.ID, call.Name, msg, true), 0, ""); e != nil {
 					return e
 				}
 				if e := s.event(t, "tool.failed", msg); e != nil {
@@ -150,7 +150,7 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 				if _, e := t.Exec("UPDATE task SET state='done' WHERE id=?", s.ID); e != nil {
 					return e
 				}
-				if e := s.entry(t, ai.Message{Role: "tool", CallID: call.ID, Content: msg}, 0, ""); e != nil {
+				if e := s.entry(t, toolResultMessage(call.ID, call.Name, msg, true), 0, ""); e != nil {
 					return e
 				}
 				if e := s.event(t, "tool.failed", msg); e != nil {
@@ -206,7 +206,7 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 			wake = true
 			return nil
 		}
-		if tool := r.cfg.Engine.Tools[call.Function.Name]; s.policy == agent.Never && tool.SandboxWrite != nil && tool.SandboxWrite(call.Function.Arguments) && (s.mode == "write" || gateRes.Source == "judge" || gateRes.Source == "beagle") {
+		if tool := r.tools[call.Name]; s.policy == agent.Never && tool.SandboxWrite != nil && tool.SandboxWrite(call.RawArguments()) && (s.mode == "write" || gateRes.Source == "judge" || gateRes.Source == "beagle") {
 			if _, e := t.Exec("UPDATE task SET state='pending',approved=1 WHERE id=?", s.ID); e != nil {
 				return e
 			}

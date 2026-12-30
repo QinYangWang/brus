@@ -124,68 +124,122 @@ func isSelfBoundedTool(name string) bool {
 	return false
 }
 
-func (r *Runtime) bindRuntime(ctx context.Context, s step, eng *agent.Engine) context.Context {
+func (r *Runtime) bindRuntime(ctx context.Context, s step) (context.Context, *outputLog) {
 	l := &outputLog{job: s.job}
-	eng.FormatOutput = func(name, text string) string {
-		if isSelfBoundedTool(name) {
-			return text
-		}
-		if name == "bash" || name == "shell" {
-			if l.data.Len() == 0 || (l.data.Len() <= 8192 && !strings.Contains(text, "[truncated")) {
-				return text
-			}
-			if err := r.outputs.save(l); err != nil {
-				return text + "\n[output storage full]"
-			}
-			data := l.data.String()
-			// Keep bash's informative head+tail window intact instead of collapsing to a 2 KB head preview,
-			// and surface any failure markers that fell into the omitted middle section.
-			var missingFails []string
-			if fails := extractFailureLines(data, 2000); fails != "" {
-				for _, fl := range strings.Split(fails, "\n") {
-					if fl != "" && !strings.Contains(text, fl) {
-						missingFails = append(missingFails, fl)
-					}
-				}
-			}
-			body := text
-			if len(missingFails) > 0 {
-				body += "\n[omitted middle failure lines]\n" + strings.Join(missingFails, "\n")
-			}
-			return fmt.Sprintf("%s\n[output id=%s bytes=%d dropped=%d; use output search/read/tail]", body, l.ID, len(data), l.dropped)
-		}
-		if l.data.Len() == 0 && len(text) > 24576 {
-			l.append([]byte(text))
-		}
-		if l.data.Len() == 0 || (l.data.Len() <= 8192 && len(text) <= 24576 && !strings.Contains(text, "[truncated")) {
-			return text
-		}
-		if err := r.outputs.save(l); err != nil {
-			return clipText(text, 8000) + "\n[output storage full]"
-		}
-		data := l.data.String()
-		if l.data.Len() > 8192 || len(text) > 24576 || strings.Contains(text, "[truncated") {
-			summary := outputSummary(data)
-			if strings.HasPrefix(text, "error:") {
-				summary = clipText(text, 250) + "\n" + summary
-			}
-			if i := strings.LastIndex(text, "[exit_code="); i >= 0 && len(text)-i < 100 {
-				summary += "\n" + text[i:]
-			}
-			text = summary
-		}
-		return fmt.Sprintf("%s\n[output id=%s bytes=%d dropped=%d; use output read/search/tail]", text, l.ID, len(data), l.dropped)
-	}
 	var patch func(context.Context) (string, error)
 	if s.policy == agent.Verify && s.approved == 1 {
 		patch = func(ctx context.Context) (string, error) { return r.applyApproved(ctx, s) }
 	}
-	return tools.WithRuntime(ctx, tools.RuntimeHooks{
+	ctx = tools.WithRuntime(ctx, tools.RuntimeHooks{
 		Patch:   patch,
 		Capture: l.append,
 		Start:   func(ctx context.Context, root, raw string) (string, error) { return r.startProcess(ctx, s, root, raw) },
 		Query:   func(ctx context.Context, name, raw string) (string, error) { return r.queryRuntime(ctx, s, name, raw) },
 	})
+	return ctx, l
+}
+
+func (r *Runtime) formatToolOutput(l *outputLog, name, text string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if isSelfBoundedTool(name) {
+		return text
+	}
+	if name == "bash" {
+		if l.data.Len() == 0 || (l.data.Len() <= 8192 && !strings.Contains(text, "[truncated")) {
+			return text
+		}
+		if err := r.outputs.save(l); err != nil {
+			return text + "\n[output storage full]"
+		}
+		data := l.data.String()
+		// Keep bash's informative head+tail window intact instead of collapsing to a 2 KB head preview,
+		// and surface any failure markers that fell into the omitted middle section.
+		var missingFails []string
+		if fails := extractFailureLines(data, 2000); fails != "" {
+			for _, fl := range strings.Split(fails, "\n") {
+				if fl != "" && !strings.Contains(text, fl) {
+					missingFails = append(missingFails, fl)
+				}
+			}
+		}
+		body := text
+		if len(missingFails) > 0 {
+			body += "\n[omitted middle failure lines]\n" + strings.Join(missingFails, "\n")
+		}
+		return fmt.Sprintf("%s\n[output id=%s bytes=%d dropped=%d; use output search/read/tail]", body, l.ID, len(data), l.dropped)
+	}
+	if l.data.Len() == 0 && len(text) > 24576 {
+		l.data.WriteString(text)
+	}
+	if l.data.Len() == 0 || (l.data.Len() <= 8192 && len(text) <= 24576 && !strings.Contains(text, "[truncated")) {
+		return text
+	}
+	if err := r.outputs.save(l); err != nil {
+		return clipText(text, 8000) + "\n[output storage full]"
+	}
+	data := l.data.String()
+	if l.data.Len() > 8192 || len(text) > 24576 || strings.Contains(text, "[truncated") {
+		summary := outputSummary(data)
+		if strings.HasPrefix(text, "error:") {
+			summary = clipText(text, 250) + "\n" + summary
+		}
+		if i := strings.LastIndex(text, "[exit_code="); i >= 0 && len(text)-i < 100 {
+			summary += "\n" + text[i:]
+		}
+		text = summary
+	}
+	return fmt.Sprintf("%s\n[output id=%s bytes=%d dropped=%d; use output read/search/tail]", text, l.ID, len(data), l.dropped)
+}
+
+func sessionProcesses(t *sql.Tx, sessionID string) ([]Process, error) {
+	rows, err := t.Query(`SELECT p.task, p.status,
+		CASE WHEN json_valid(t.input) THEN coalesce(json_extract(t.input,'$.arguments.command'),'') ELSE '' END
+		FROM process p JOIN task t ON t.id=p.task JOIN run r ON r.id=t.run
+		WHERE r.session=? ORDER BY p.rowid DESC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var processes []Process
+	for rows.Next() {
+		var p Process
+		if err := rows.Scan(&p.ID, &p.Status, &p.Command); err != nil {
+			return nil, err
+		}
+		processes = append(processes, p)
+	}
+	return processes, rows.Err()
+}
+
+func (r *Runtime) StopProcess(ctx context.Context, sessionID, taskID string) error {
+	const query = `SELECT p.status FROM process p JOIN task t ON t.id=p.task
+		JOIN run r ON r.id=t.run WHERE r.session=? AND p.task=?`
+	var status string
+	if err := r.db.QueryRowContext(ctx, query, sessionID, taskID).Scan(&status); err != nil {
+		return err
+	}
+	if status != "running" {
+		return nil
+	}
+	if l := r.outputs.lookup(sessionID, taskID); l != nil && l.cancel != nil && l.done != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		l.cancel()
+		select {
+		case <-l.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := r.db.QueryRowContext(ctx, query, sessionID, taskID).Scan(&status); err != nil {
+		return err
+	}
+	if status == "running" {
+		return errors.New("process is still running")
+	}
+	return nil
 }
 
 func (r *Runtime) startProcess(ctx context.Context, s step, root, raw string) (string, error) {
@@ -222,9 +276,10 @@ func (r *Runtime) startProcess(ctx context.Context, s step, root, raw string) (s
 		defer r.wg.Done()
 		defer close(l.done)
 		defer cancel()
-		code, duration, timedOut := -1, int64(0), false
+		code, duration, timedOut := 0, int64(0), false
 		bg = tools.WithRuntime(bg, tools.RuntimeHooks{Capture: l.append, Exit: func(c int, elapsed int64, timeout bool) { code, duration, timedOut = c, elapsed, timeout }})
-		_, err := tools.Bash().Stream(bg, root, raw, nil)
+		bash := tools.Builtins(tools.Options{})["bash"]
+		res := bash.ExecuteCall(bg, root, raw, nil)
 		status := "completed"
 		switch {
 		case r.ctx.Err() != nil:
@@ -233,7 +288,7 @@ func (r *Runtime) startProcess(ctx context.Context, s step, root, raw string) (s
 			status = "stopped"
 		case timedOut:
 			status = "timed_out"
-		case err != nil || code != 0:
+		case res.IsError || code != 0:
 			status = "failed"
 		}
 		result := fmt.Sprintf("%s [exit_code=%d duration_ms=%d]", status, code, duration)

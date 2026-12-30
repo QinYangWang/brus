@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/desktop/dogart"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -22,15 +22,15 @@ func TestNative(t *testing.T) {
 	a.chosen = true
 	a.syncState()
 	v.Frame()
-	if rect, ok := v.Find(testTr(a, "send")); !ok || rect.Y < 680 || rect.Y > 770 {
-		t.Fatalf("composer outside footer: %+v", rect)
+	if rect, ok := v.Find(testTr(a, "send")); !ok || rect.Y < 380 || rect.Y > 540 {
+		t.Fatalf("empty composer not vertically centered: %+v", rect)
 	}
 	if !v.HasText(testTr(a, "newChat")) {
 		t.Fatal(v.Texts())
 	}
 	a.snap.Session = durable.Session{ID: "test", Status: "waiting"}
 	a.snap.Approval = "task"
-	a.snap.Entries = []durable.Entry{{Message: ai.Message{Role: "assistant", Content: "**Hello**"}}}
+	a.snap.Entries = []durable.Entry{{Message: assistantMsg("**Hello**")}}
 	a.snap.Partial = "working"
 	a.syncState()
 	v.SetDark(true)
@@ -41,12 +41,12 @@ func TestNative(t *testing.T) {
 }
 
 func TestReview(t *testing.T) {
-	a := &app{host: "Test", sideOpen: true, sideTab: "files", diff: &editor.DiffState{Old: editor.NewBuffer("before"), New: editor.NewBuffer("after"), Layout: editor.DiffUnified}}
+	a := &app{host: "Test", sideOpen: true, sideTab: "review", sideTabs: []string{"review"}, diff: &editor.DiffState{Old: editor.NewBuffer("before"), New: editor.NewBuffer("after"), Layout: editor.DiffUnified}}
 	a.code = &editor.State{Buffer: a.diff.New, ReadOnly: true}
 	a.snap = durable.Snapshot{Session: durable.Session{ID: "id", Title: "Edit", Status: "waiting"}, Change: &durable.Change{Path: "file.go", Task: "task"}, Approval: "task", Tasks: []durable.Task{{Kind: "tool", State: "waiting"}}}
 	v := ui.NewTester(a.view, 1150, 780)
 	v.Frame()
-	for _, label := range []string{testTr(a, "approveOnce"), testTr(a, "reject"), "file.go", testTr(a, "diff"), testTr(a, "proposal"), testTr(a, "tabFilesChanges")} {
+	for _, label := range []string{testTr(a, "approveOnce"), testTr(a, "reject"), "file.go", testTr(a, "diff"), testTr(a, "proposal"), testTr(a, "review")} {
 		if !v.HasText(label) {
 			t.Fatal(label, v.Texts())
 		}
@@ -54,12 +54,16 @@ func TestReview(t *testing.T) {
 	if v.HasText(testTr(a, "runDetails")) {
 		t.Fatal("run details should be removed from right sidebar", v.Texts())
 	}
-	a.sideShowFileList = true
+	if n := countAccessButton(v.AccessAll(), testTr(a, "approveOnce")); n != 1 {
+		t.Fatalf("Review diff should show exactly one Approve once CTA, got %d", n)
+	}
+	a.openSideTab("files")
+	a.bump()
 	a.theme = 2
 	a.syncState()
 	v.Frame()
-	if !v.HasText("file.go") || !v.HasText(testTr(a, "approveOnce")) {
-		t.Fatal("expected inline approval when viewing file list instead of diff", v.Texts())
+	if n := countAccessButton(v.AccessAll(), testTr(a, "approveOnce")); n != 1 {
+		t.Fatalf("expected single inline approval on Files tab, got %d (%v)", n, v.Texts())
 	}
 }
 
@@ -139,7 +143,7 @@ func TestNativeWindowWithHistory(t *testing.T) {
 		t.Fatalf("sidebar squad section offset: %+v", rect)
 	}
 	a.snap.Session = a.sessions[0]
-	a.snap.Entries = []durable.Entry{{Message: ai.Message{Role: "assistant", Content: "## Content\n\nCode sample"}}}
+	a.snap.Entries = []durable.Entry{{Message: assistantMsg("## Content\n\nCode sample")}}
 	a.syncState()
 	v.Frame()
 	if !v.HasText(testTr(a, "send")) || v.HasText(testTr(a, "emptyHomeTitle")) {
@@ -204,7 +208,7 @@ func TestSidebarTopControls(t *testing.T) {
 	a.open = false
 	a.snap.Session = a.sessions[0]
 	a.snap.Session.Title = "Top bar chat tab"
-	a.snap.Entries = []durable.Entry{{Message: ai.Message{Role: "user", Content: "hello"}}}
+	a.snap.Entries = []durable.Entry{{Message: ai.NewUserMessage("hello")}}
 	a.syncState()
 	v.Frame()
 	if _, ok := v.Find(testTr(a, "hostLocal")); ok {

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
@@ -21,15 +20,20 @@ func TestComposerGraphicalActions(t *testing.T) {
 	a := &app{chosen: true, lang: 1, input: "unfinished", info: durable.Info{Models: []string{"one", "two"}, Workspaces: []string{"demo"}}}
 	v := ui.NewTester(a.view, 1150, 800)
 	v.Frame()
-	if err := v.Click("Actions"); err != nil {
-		t.Fatalf("open: %v, %v", err, v.Texts())
+	if _, ok := v.Find("Actions"); ok {
+		t.Fatalf("quick actions toolbar button must be removed: %v", v.Texts())
+	}
+	a.clearDraft()
+	v.Frame()
+	v.Click(a.tr("msgLabel"))
+	v.Type("/model")
+	v.Frame()
+	v.Frame()
+	if err := v.Click("/model"); err != nil {
+		t.Fatalf("model slash item: %v, %v", err, v.Texts())
 	}
 	v.Frame()
-	if err := v.Click("Select model"); err != nil {
-		t.Fatalf("model: %v, %v", err, v.Texts())
-	}
-	v.Frame()
-	if !v.HasText("two") || a.inputSig.Peek() != "unfinished" {
+	if !v.HasText("two") || a.inputSig.Peek() != "" {
 		t.Fatalf("lost selector or input %v %q", v.Texts(), a.inputSig.Peek())
 	}
 }
@@ -38,7 +42,14 @@ func TestSessionActionsEndToEnd(t *testing.T) {
 	for _, remote := range []bool{false, true} {
 		t.Run(map[bool]string{true: "remote", false: "embedded"}[remote], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
-			r, e := durable.Open(durable.Config{Path: filepath.Join(t.TempDir(), "brus.db"), Roots: map[string]string{"demo": t.TempDir()}, Engine: agent.Engine{Tools: tools.Files(), Providers: map[string]ai.Provider{"test": testutil.Offline{}}}})
+			r, e := durable.Open(durable.Config{
+				Path:  filepath.Join(t.TempDir(), "brus.db"),
+				Roots: map[string]string{"demo": t.TempDir()},
+				Tools: tools.Builtins(tools.Options{}),
+				Models: map[string]durable.ModelEndpoint{
+					"test": {Model: ai.Model{ID: "test", Name: "test", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream},
+				},
+			})
 			if e != nil {
 				cancel()
 				t.Fatal(e)

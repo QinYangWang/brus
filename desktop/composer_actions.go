@@ -9,17 +9,23 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/overlay"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 )
 
 type composerState struct {
-	actionEntries []durable.SessionActionEntry
-	queued        []durable.Submission
+	actionEntries   []durable.SessionActionEntry
+	queued          []durable.Submission
+	recentModels    []string
+	ctxUsage        durable.ContextUsage
+	ctxUsageAt      time.Time
+	ctxUsageLoading bool
 }
 
 func extractSkill(text string) (string, string) {
@@ -39,8 +45,8 @@ func (a *app) localText(en, zh string) string {
 	return en
 }
 
-func (a *app) composerActions() []dcomp.ComposerAction {
-	var items []dcomp.ComposerAction
+func (a *app) composerActions() []components.ComposerAction {
+	var items []components.ComposerAction
 	for _, x := range [][3]string{
 		{"new", "New chat", "新建对话"}, {"resume", "Resume a session", "继续历史会话"},
 		{"model", "Select model", "选择模型"}, {"thinking", "Reasoning effort", "推理强度"},
@@ -56,29 +62,15 @@ func (a *app) composerActions() []dcomp.ComposerAction {
 		{"providers", "Accounts and models", "账号与模型"}, {"trust", "Permissions", "权限设置"},
 		{"reload", "Reload resources", "重新加载资源"}, {"hotkeys", "Keyboard shortcuts", "快捷键"},
 		{"settings", "Settings", "设置"}, {"debug", "Copy diagnostics", "复制诊断信息"},
-		{"quit", "Close window", "关闭窗口"}, {"find", "Find in conversation", "在对话中查找"},
-		{"toggle-thinking", "Toggle thinking visibility", "切换思考过程显示"},
-		{"expand-tools", "Expand tool outputs", "展开所有工具输出"}, {"collapse-tools", "Collapse tool outputs", "折叠所有工具输出"},
+		{"quit", "Close window", "关闭窗口"},
 	} {
-		items = append(items, dcomp.ComposerAction{ID: x[0], Label: a.localText(x[1], x[2]), Description: x[0]})
+		items = append(items, components.ComposerAction{ID: x[0], Label: "/" + x[0], Description: a.localText(x[1], x[2])})
 	}
 	return items
 }
 
 func (a *app) invokeAction(id string) {
 	switch id {
-	case "find":
-		a.openFindBar()
-		return
-	case "toggle-thinking":
-		a.toggleThinking()
-		return
-	case "expand-tools":
-		a.setToolsExpanded(true)
-		return
-	case "collapse-tools":
-		a.setToolsExpanded(false)
-		return
 	}
 	if a.busy || a.picking {
 		return
@@ -106,12 +98,9 @@ func (a *app) invokeAction(id string) {
 		a.loadRuntimeSettings(false)
 		a.show("templates")
 	case "skills":
-		a.loadRuntimeSettings(false)
-		if menu := &a.promptState.Mention; menu.Open != nil {
-			menu.Query.Set("")
-			menu.Index.Set(0)
-			menu.Open.Set(true)
-		}
+		a.plugins.init()
+		a.plugins.tabSig.Set(0)
+		a.settings("plugins")
 	case "providers":
 		a.settings("providers")
 	case "settings":
@@ -133,7 +122,7 @@ func (a *app) invokeAction(id string) {
 	case "terminal":
 		a.openSideTab("terminal")
 	case "files":
-		a.openSideFilesList()
+		a.openSideTab("review")
 	case "quit":
 		if a.window != nil {
 			a.window.Close()
@@ -155,9 +144,11 @@ func (a *app) invokeAction(id string) {
 		case "copy":
 			for i := len(a.snap.Entries) - 1; i >= 0; i-- {
 				m := a.snap.Entries[i].Message
-				if m.Role == "assistant" && m.Content != "" {
-					a.copyToClipboard(m.Content)
-					return
+				if m != nil && m.GetRole() == "assistant" {
+					if text := ai.MessageText(m); text != "" {
+						a.copyToClipboard(text)
+						return
+					}
 				}
 			}
 			a.notice = a.localText("No response to copy.", "暂无可复制的回复。")
@@ -223,7 +214,7 @@ func (a *app) actionOptions(kind, query string) (string, string, []overlay.Comma
 	title := ""
 	for _, item := range a.composerActions() {
 		if item.ID == kind {
-			title = item.Label
+			title = item.Description
 			break
 		}
 	}
@@ -343,9 +334,9 @@ func (a *app) queueAction(action, key string, stop bool) {
 				for _, m := range messages {
 					parts = append(parts, m.Prompt)
 					for _, im := range m.Images {
-						data, e := base64.StdEncoding.DecodeString(im.Base64)
+						data, e := base64.StdEncoding.DecodeString(im.Data)
 						if e == nil {
-							a.images = append(a.images, imageAttachment{name: fmt.Sprintf("image-%d.%s", len(a.images)+1, strings.TrimPrefix(im.MediaType, "image/")), data: data})
+							a.images = append(a.images, imageAttachment{name: fmt.Sprintf("image-%d.%s", len(a.images)+1, strings.TrimPrefix(im.MimeType, "image/")), data: data})
 						}
 					}
 				}
@@ -471,10 +462,10 @@ func (a *app) runShellCommand(command string, include bool) bool {
 				profile.Mode = sessionModes[a.mode]
 			}
 			ei := a.effort
-			if ei < 0 || ei >= len(dcomp.EffortLevels) {
+			if ei < 0 || ei >= len(components.EffortLevels) {
 				ei = 0
 			}
-			profile.Effort = dcomp.EffortLevels[ei]
+			profile.Effort = components.EffortLevels[ei]
 		}
 		ws := a.draftWorkspace()
 		if ws == "" {

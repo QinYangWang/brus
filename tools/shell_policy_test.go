@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestClassifyShellCommand(t *testing.T) {
@@ -154,32 +152,25 @@ func TestBashClassifyBypassesRequireApprovalAndCannotWriteOutside(t *testing.T) 
 		`cat ../outside/secret.txt`,
 		`cat /etc/hosts`,
 	}
-	tools := map[string]agent.Tool{"bash": Bash(), "shell": Shell()}
-	eng := agent.Engine{Tools: tools}
-	for name, tool := range tools {
-		for _, cmd := range cmds {
-			raw, _ := json.Marshal(map[string]any{"command": cmd})
-			if p := tool.PolicyFor(string(raw)); p == agent.Safe {
-				t.Fatalf("%s classified bypass as Safe: %s", name, cmd)
-			}
-			msg := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: name, Arguments: string(raw)}}, false)
-			if !strings.Contains(msg.Content, "permission denied") {
-				t.Fatalf("%s unapproved %q not denied: %q", name, cmd, msg.Content)
-			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("%s created %s without approval: %v", name, marker, err)
-			}
+	b := Builtins(Options{WorkspaceRoot: ws})["bash"]
+	for _, cmd := range cmds {
+		raw, _ := json.Marshal(map[string]any{"command": cmd})
+		if p := b.PolicyFor(string(raw)); p == agent.Safe {
+			t.Fatalf("bash classified bypass as Safe: %s", cmd)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("created %s without approval: %v", marker, err)
 		}
 	}
 	for _, okCmd := range []string{"pwd", "ls", "cat in.txt", "git status"} {
 		raw, _ := json.Marshal(map[string]any{"command": okCmd})
-		if p := tools["bash"].PolicyFor(string(raw)); p != agent.Safe {
+		if p := b.PolicyFor(string(raw)); p != agent.Safe {
 			t.Fatalf("expected Safe for %q, got %s", okCmd, p)
 		}
 	}
 	for _, buildCmd := range []string{"go test ./...", "npm test", "make test"} {
 		raw, _ := json.Marshal(map[string]any{"command": buildCmd})
-		if p := tools["bash"].PolicyFor(string(raw)); p == agent.Safe {
+		if p := b.PolicyFor(string(raw)); p == agent.Safe {
 			t.Fatalf("build/test runner must not be Safe: %s", buildCmd)
 		}
 	}

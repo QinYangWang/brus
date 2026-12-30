@@ -2,8 +2,8 @@ package durable
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"github.com/QinYangWang/brus/ai"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +11,11 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/tools"
 )
 
 func TestSelectToolGroupsMatchingAndRoles(t *testing.T) {
 	mk := func(name, desc string) agent.Tool {
-		return agent.Tool{Schema: ai.Schema{Name: name, Description: desc}}
+		return agent.Tool{Name: name, Description: desc}
 	}
 	tools := map[string]agent.Tool{
 		"git_diff":   mk("git_diff", "Git diff with stat. Filter by path/staged."),
@@ -111,14 +109,14 @@ func TestRecallMultiTermAndBestWindow(t *testing.T) {
 }
 
 func TestRecallReversedTermOrderWorkflow(t *testing.T) {
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		switch n {
 		case 0:
 			return workflowCall("context", `{"action":"recall","query":"marker workflow"}`)
 		default:
 			last := q.Messages[len(q.Messages)-1]
-			if strings.Contains(last.Content, "no matches") || !strings.Contains(last.Content, "workflow unique marker") {
-				t.Errorf("unexpected reversed-term recall result: %q", last.Content)
+			if strings.Contains(ai.MessageText(last), "no matches") || !strings.Contains(ai.MessageText(last), "workflow unique marker") {
+				t.Errorf("unexpected reversed-term recall result: %q", ai.MessageText(last))
 			}
 			return workflowDone("ok")
 		}
@@ -144,16 +142,16 @@ func TestCompactionTailRetentionFactsAndRunBoundary(t *testing.T) {
 
 	var mu sync.Mutex
 	stepN := 0
-	var postCompactMsgs []ai.Message
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-		if q.DisableTools {
+	var postCompactMsgs []ai.ChatMessage
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			return workflowDone(`{"goal":"optimize sidebar","facts":["RightPadExact = 62 in a.go","ScrollState has Y()/MaxY() only"],"done":["Inspected layout"],"deadEnds":["ScrollState.Offset() does not exist"]}`), nil
 		}
 		mu.Lock()
 		stepN++
 		n := stepN
 		if n == 5 {
-			postCompactMsgs = append([]ai.Message(nil), q.Messages...)
+			postCompactMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 		}
 		mu.Unlock()
 		switch n {
@@ -209,23 +207,23 @@ func TestCompactionTailRetentionFactsAndRunBoundary(t *testing.T) {
 	}
 
 	mu.Lock()
-	msgs := append([]ai.Message(nil), postCompactMsgs...)
+	msgs := append([]ai.ChatMessage(nil), postCompactMsgs...)
 	mu.Unlock()
 	joined := ""
 	firstNonSystemRole := ""
 	summaryIdx := -1
 	run3Idx := -1
 	for i, m := range msgs {
-		if m.Role != "system" && firstNonSystemRole == "" {
-			firstNonSystemRole = m.Role
+		if m.GetRole() != "system" && firstNonSystemRole == "" {
+			firstNonSystemRole = m.GetRole()
 		}
-		if isCompactionSummaryContent(m.Content) {
+		if isCompactionSummaryContent(ai.MessageText(m)) {
 			summaryIdx = i
 		}
-		if m.Role == "user" && m.Content == "implement sidebar fix" {
+		if m.GetRole() == "user" && ai.MessageText(m) == "implement sidebar fix" {
 			run3Idx = i
 		}
-		joined += "\n[" + m.Role + "] " + m.Content
+		joined += "\n[" + m.GetRole() + "] " + ai.MessageText(m)
 	}
 	if firstNonSystemRole != "user" || summaryIdx < 0 || run3Idx <= summaryIdx {
 		t.Fatalf("expected [<summary> (user), kept recent entries..., run3 prompt], firstRole=%q summaryIdx=%d run3Idx=%d", firstNonSystemRole, summaryIdx, run3Idx)
@@ -246,51 +244,22 @@ func TestCompactionTailRetentionFactsAndRunBoundary(t *testing.T) {
 
 func TestBranchStateFactsMigrationAndRestart(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "v5_prefacts.db")
+	dbPath := filepath.Join(dir, "facts.db")
 	ws := filepath.Join(dir, "ws")
 	if err := os.MkdirAll(ws, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	realWS, _ := filepath.EvalSymlinks(ws)
-
-	// Simulate an earlier user_version=5 database whose branch_state table lacked facts_json.
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyV5 := `
-CREATE TABLE workspace(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL);
-CREATE TABLE session(id TEXT PRIMARY KEY, workspace TEXT REFERENCES workspace, title TEXT, model TEXT, created INTEGER DEFAULT(unixepoch()), leaf_id INTEGER REFERENCES entry(id));
-CREATE TABLE run(id TEXT PRIMARY KEY, session TEXT REFERENCES session, key TEXT NOT NULL, prompt TEXT, status TEXT, created INTEGER DEFAULT(unixepoch()), finished INTEGER, workdir TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', UNIQUE(session,key));
-CREATE TABLE task(id TEXT PRIMARY KEY, run TEXT REFERENCES run, kind TEXT, input TEXT, policy TEXT, state TEXT, attempt INTEGER DEFAULT 0, approved INTEGER DEFAULT 0);
-CREATE TABLE entry(id INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT REFERENCES run, body TEXT, tokens INTEGER, stop TEXT, parent_id INTEGER REFERENCES entry(id), kind TEXT NOT NULL DEFAULT 'message', prefix_hash TEXT NOT NULL DEFAULT '');
-CREATE TABLE event(seq INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT, task TEXT, kind TEXT, data TEXT, created INTEGER DEFAULT(unixepoch()));
-CREATE TABLE profile(session TEXT PRIMARY KEY REFERENCES session,parent TEXT,effort TEXT,mode TEXT);
-CREATE TABLE branch_state(entry_id INTEGER PRIMARY KEY REFERENCES entry(id),session TEXT NOT NULL REFERENCES session(id),goal TEXT NOT NULL DEFAULT '',done_json TEXT NOT NULL DEFAULT '[]',active_json TEXT NOT NULL DEFAULT '[]',todo_json TEXT NOT NULL DEFAULT '[]',dead_ends_json TEXT NOT NULL DEFAULT '[]',created INTEGER DEFAULT(unixepoch()));
-INSERT INTO workspace VALUES('w', ?);
-PRAGMA user_version=5;
-`
-	if _, err := db.Exec(legacyV5, realWS); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	db.Close()
-
 	cfg := Config{
 		Path:          dbPath,
 		Roots:         map[string]string{"w": ws},
-		CompactTokens: 20,
-		Engine: agent.Engine{
-			Providers: map[string]ai.Provider{
-				"m": funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-					if q.DisableTools {
-						return workflowDone(`{"goal":"migrate","facts":["Open(cfg Config) takes 1 arg"],"done":["migrated"]}`), nil
-					}
-					return workflowDone("ok"), nil
-				}),
-			},
-			Tools: tools.Files(),
-		},
+		CompactTokens: 20, Models: map[string]ModelEndpoint{
+			"m": modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+				if len(ai.GetCurrentTools(q.Messages)) == 0 {
+					return workflowDone(`{"goal":"migrate","facts":["Open(cfg Config) takes 1 arg"],"done":["migrated"]}`), nil
+				}
+				return workflowDone("ok"), nil
+			}),
+		}, Tools: testFileTools(),
 	}
 	r := start(t, cfg)
 	ctx := t.Context()
@@ -328,15 +297,15 @@ func TestSessionWidePinsAndAnnotatedIDRecall(t *testing.T) {
 	turn := 0
 	var run2SawPin bool
 	var recallAnnotated, recallByID, handoffOut string
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		mu.Lock()
 		turn++
 		n := turn
 		mu.Unlock()
 		var lastTool string
 		for i := len(q.Messages) - 1; i >= 0; i-- {
-			if q.Messages[i].Role == "tool" {
-				lastTool = q.Messages[i].Content
+			if q.Messages[i].GetRole() == "toolResult" {
+				lastTool = ai.MessageText(q.Messages[i])
 				break
 			}
 		}
@@ -349,7 +318,7 @@ func TestSessionWidePinsAndAnnotatedIDRecall(t *testing.T) {
 			return workflowDone("run1 done")
 		case 4:
 			for _, m := range q.Messages {
-				if strings.Contains(m.Content, "s.Padding order is top,right,bottom,left") {
+				if strings.Contains(ai.MessageText(m), "s.Padding order is top,right,bottom,left") {
 					mu.Lock()
 					run2SawPin = true
 					mu.Unlock()
@@ -405,46 +374,46 @@ func TestSessionWidePinsAndAnnotatedIDRecall(t *testing.T) {
 }
 
 func TestFormatOutputPreservesBatchReadAndBashHeadTail(t *testing.T) {
-	c := workflowConfig(t, func(_ int, _ ai.Request) ai.Result { return workflowDone("done") })
+	c := workflowConfig(t, func(_ int, req ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		return workflowDone("done")
+	})
 	r := start(t, c)
 	defer r.Close()
 
-	// 1. Multi-file batch `read` (> 24 KiB) must NOT be collapsed to a 2 KB outputSummary.
 	sRead := step{job: job{ID: "read-task", Session: "sess"}}
-	engRead := c.Engine
-	ctxRead := r.bindRuntime(t.Context(), sRead, &engRead)
+	ctxRead, logRead := r.bindRuntime(t.Context(), sRead)
 	bigBatch := "--- \"a.go\" ---\n" + strings.Repeat("a", 18000) + "\n--- \"b.go\" ---\n" + strings.Repeat("b", 18000) + "\nTAIL_MARKER"
-	engRead.Tools["read"] = agent.Tool{Replay: agent.Safe, Execute: func(context.Context, string, string) (string, error) {
-		return bigBatch, nil
+	readTool := agent.Tool{Name: "read", Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
+		return toolResultFromText(bigBatch, nil)
 	}}
-	readMsg := engRead.Invoke(ctxRead, ".", ai.Call{Function: ai.Function{Name: "read"}}, false)
-	if readMsg.Content != bigBatch {
-		t.Fatalf("batch read output was unexpectedly truncated (%d vs %d bytes)", len(readMsg.Content), len(bigBatch))
+	readRes := readTool.ExecuteCall(ctxRead, ".", `{}`, nil)
+	readText := r.formatToolOutput(logRead, "read", readRes.Content)
+	if readText != bigBatch {
+		t.Fatalf("batch read output was unexpectedly truncated (%d vs %d bytes)", len(readText), len(bigBatch))
 	}
 
-	// 2. Large `bash` output keeps head+tail AND surfaces omitted middle FAIL lines + searchable output id.
 	sBash := step{job: job{ID: "bash-task", Session: "sess"}}
-	engBash := c.Engine
-	ctxBash := r.bindRuntime(t.Context(), sBash, &engBash)
+	ctxBash, logBash := r.bindRuntime(t.Context(), sBash)
 	ws := c.Roots["w"]
 	var logBuf strings.Builder
 	logBuf.WriteString("HEAD_START\n")
-	for i := 1; i <= 80; i++ {
+	for i := 1; i <= 400; i++ {
 		fmt.Fprintf(&logBuf, "ok step %d\n", i)
 	}
 	logBuf.WriteString("--- FAIL: TestHiddenInMiddle (0.01s)\n")
-	for i := 1; i <= 180; i++ {
+	for i := 1; i <= 400; i++ {
 		fmt.Fprintf(&logBuf, "tail step %d\n", i)
 	}
 	logBuf.WriteString("TAIL_END\n")
 	if err := os.WriteFile(filepath.Join(ws, "big.log"), []byte(logBuf.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bashCall := ai.Call{Function: ai.Function{Name: "bash", Arguments: `{"command":"cat big.log"}`}}
-	msgBash := engBash.Invoke(ctxBash, ws, bashCall, true)
+	bashTool := testBashTool()
+	bashRes := bashTool.ExecuteCall(ctxBash, ws, `{"command":"cat big.log"}`, nil)
+	msgBash := r.formatToolOutput(logBash, "bash", bashRes.Content)
 	for _, want := range []string{"HEAD_START", "TAIL_END", "FAIL: TestHiddenInMiddle", "output id=bash-task"} {
-		if !strings.Contains(msgBash.Content, want) {
-			t.Fatalf("bash FormatOutput missing %q:\n%s", want, msgBash.Content)
+		if !strings.Contains(msgBash, want) {
+			t.Fatalf("bash FormatOutput missing %q:\n%s", want, msgBash)
 		}
 	}
 	searchOut, err := r.queryRuntime(t.Context(), sBash, "output", `{"action":"search","pattern":"TestHiddenInMiddle","id":"bash-task"}`)

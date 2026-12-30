@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/client"
-	"github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/ui"
 )

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/QinYangWang/brus/durable"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -32,6 +33,8 @@ type WorkspacesClient interface {
 
 type WorkspaceGitClient interface {
 	WorkspaceGitStatus(context.Context, string) (durable.GitStatus, error)
+	WorkspaceGitDiff(context.Context, string, string) (durable.GitFileChange, error)
+	WorkspaceReadFile(context.Context, string, string) (durable.WorkspaceFile, error)
 	WorkspaceGitCommit(context.Context, string, durable.GitCommitRequest) (durable.GitCommitResult, error)
 }
 
@@ -42,6 +45,10 @@ type SessionsClient interface {
 
 type SessionModeClient interface {
 	SetSessionMode(context.Context, string, string) error
+}
+
+type ProcessClient interface {
+	StopProcess(ctx context.Context, sessionID, taskID string) error
 }
 
 type QuestionsClient interface {
@@ -139,6 +146,9 @@ func (r Remote) Snapshot(c context.Context, id string, b int64) (v durable.Snaps
 }
 func (r Remote) Abort(c context.Context, id string) error {
 	return r.do(c, "runs/"+id+"/cancel", true, nil)
+}
+func (r Remote) StopProcess(ctx context.Context, sessionID, taskID string) error {
+	return r.do(ctx, "sessions/"+url.PathEscape(sessionID)+"/processes/"+url.PathEscape(taskID)+"/stop", true, nil)
 }
 func (r Remote) Decide(c context.Context, id string, a bool) error {
 	return r.do(c, "approvals/"+id+"/decision", a, nil)
@@ -266,6 +276,14 @@ func (r Remote) RemoveWorkspace(c context.Context, name string) (v durable.Info,
 }
 func (r Remote) WorkspaceGitStatus(c context.Context, workspace string) (v durable.GitStatus, e error) {
 	e = r.do(c, "workspaces/git/status", map[string]string{"workspace": workspace}, &v)
+	return
+}
+func (r Remote) WorkspaceGitDiff(c context.Context, workspace, path string) (v durable.GitFileChange, e error) {
+	e = r.do(c, "workspaces/git/diff", map[string]string{"workspace": workspace, "path": path}, &v)
+	return
+}
+func (r Remote) WorkspaceReadFile(c context.Context, workspace, path string) (v durable.WorkspaceFile, e error) {
+	e = r.do(c, "workspaces/git/file", map[string]string{"workspace": workspace, "path": path}, &v)
 	return
 }
 func (r Remote) WorkspaceGitCommit(c context.Context, workspace string, in durable.GitCommitRequest) (v durable.GitCommitResult, e error) {

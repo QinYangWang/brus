@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,15 +28,15 @@ func TestMagpieFreeCatalog(t *testing.T) {
 	}))
 	defer s.Close()
 	p, err := magpieProviders(s.URL+"/v1/", "example", "")
-	if err != nil || len(p) != 3 || p["a-free"] == nil || p["z:free"] == nil || p["b/free"] == nil {
+	if err != nil || len(p) != 3 || p["a-free"].Model.ID != "a-free" || p["z:free"].Model.ID != "z:free" || p["b/free"].Model.ID != "b/free" {
 		t.Fatal("free model filtering failed", err)
 	}
-	result, err := p["a-free"].Stream(context.Background(), ai.Request{Model: "a-free"}, func(string) error { return nil })
-	if err != nil || result.Message.Content != "ok" {
-		t.Fatal(err)
+	msg, err := ai.Complete(p["a-free"].Model, ai.TranscriptContext{Messages: []ai.ChatMessage{ai.NewUserMessage("hi")}}, p["a-free"].Options)
+	if err != nil || msg.Text() != "ok" {
+		t.Fatal(msg.Text(), err)
 	}
 	pinned, err := magpieProviders(s.URL+"/v1", "example", "subscription")
-	if err != nil || len(pinned) != 1 || pinned["subscription"] == nil {
+	if err != nil || len(pinned) != 1 || pinned["subscription"].Model.ID != "subscription" {
 		t.Fatal("explicit model missing")
 	}
 	if _, err = magpieProviders(s.URL+"/v1", "wrong", ""); err == nil {

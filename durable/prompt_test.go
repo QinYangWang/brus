@@ -13,34 +13,40 @@ import (
 
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/tools"
 )
 
 type promptCapture struct {
 	mu   sync.Mutex
-	reqs [][]ai.Message
+	reqs [][]ai.ChatMessage
 }
 
-func (p *promptCapture) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	p.reqs = append(p.reqs, append([]ai.Message(nil), q.Messages...))
-	p.mu.Unlock()
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+func (p *promptCapture) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			p.reqs = append(p.reqs, append([]ai.ChatMessage(nil), q.Messages...))
+			p.mu.Unlock()
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func (p *promptCapture) system(t *testing.T) string {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.reqs) == 0 || len(p.reqs[0]) == 0 || p.reqs[0][0].Role != "system" {
+	if len(p.reqs) == 0 || len(p.reqs[0]) == 0 || p.reqs[0][0].GetRole() != "system" {
 		t.Fatalf("no leading system prompt: %+v", p.reqs)
 	}
 	var parts []string
 	for _, m := range p.reqs[0] {
-		if m.Role != "system" {
+		if m.GetRole() != "system" {
 			break
 		}
-		parts = append(parts, m.Content)
+		parts = append(parts, ai.MessageText(m))
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -48,7 +54,7 @@ func (p *promptCapture) system(t *testing.T) string {
 func TestSystemPromptInjection(t *testing.T) {
 	p := &promptCapture{}
 	c := config(t)
-	c.Engine.Providers = map[string]ai.Provider{"test-model": p}
+	c.Models = map[string]ModelEndpoint{"test-model": streamEndpoint(p.Stream)}
 	root := c.Roots["w"]
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("follow project rules"), 0600); err != nil {
 		t.Fatal(err)
@@ -90,15 +96,15 @@ func TestSystemPromptInjection(t *testing.T) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.reqs[0]) != 3 || p.reqs[0][0].Role != "system" || p.reqs[0][1].Role != "system" || p.reqs[0][2].Role != "user" || p.reqs[0][2].Content != "hello" {
-		t.Fatalf("expected 2 system blocks followed by user message: %+v", p.reqs[0])
+	if len(p.reqs[0]) != 2 || p.reqs[0][0].GetRole() != "system" || p.reqs[0][1].GetRole() != "user" || ai.MessageText(p.reqs[0][1]) != "hello" {
+		t.Fatalf("expected leading system prompt followed by user message: %+v", p.reqs[0])
 	}
 }
 
 func TestWorkspacePromptOverridesHost(t *testing.T) {
 	p := &promptCapture{}
 	c := config(t)
-	c.Engine.Providers = map[string]ai.Provider{"test-model": p}
+	c.Models = map[string]ModelEndpoint{"test-model": streamEndpoint(p.Stream)}
 	c.Prompt = agent.PromptConfig{
 		Preamble:     "host preamble",
 		Append:       "host append",
@@ -138,25 +144,29 @@ type batchProvider struct {
 	toolOrder []string
 }
 
-func (p *batchProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	p.calls++
-	n := p.calls
-	if n == 2 {
-		for _, m := range q.Messages {
-			if m.Role == "tool" {
-				p.toolOrder = append(p.toolOrder, m.CallID)
+func (p *batchProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			p.calls++
+			n := p.calls
+			if n == 2 {
+				for _, m := range q.Messages {
+					if m.GetRole() == "toolResult" {
+						p.toolOrder = append(p.toolOrder, toolCallID(m))
+					}
+				}
 			}
-		}
-	}
-	p.mu.Unlock()
-	if n == 1 {
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "c1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"a"}`}},
-			{ID: "c2", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"b"}`}},
-		}}}, nil
-	}
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+			p.mu.Unlock()
+			if n == 1 {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"a"}`), callBlock("c2", "read", `{"path":"b"}`)}, StopReason: ai.StopToolUse}, nil
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestParallelSafeToolTasksKeepHistoryOrder(t *testing.T) {
@@ -165,28 +175,28 @@ func TestParallelSafeToolTasksKeepHistoryOrder(t *testing.T) {
 	var once sync.Once
 	closeRelease := func() { once.Do(func() { close(release) }) }
 	defer closeRelease()
-	registry := tools.Files()
+	registry := testFileTools()
 	read := registry["read"]
 	original := read.Execute
-	read.Execute = func(ctx context.Context, dir, raw string) (string, error) {
+	read.Execute = func(ctx context.Context, dir string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 		var a struct{ Path string }
 		_ = json.Unmarshal([]byte(raw), &a)
 		started <- a.Path
 		select {
 		case <-release:
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return toolResultFromText("", ctx.Err())
 		}
 		if a.Path == "a" {
 			time.Sleep(80 * time.Millisecond)
 		}
-		return original(ctx, dir, raw)
+		return original(ctx, dir, raw, __nativeEmit)
 	}
 	registry["read"] = read
 	provider := &batchProvider{}
 	c := config(t)
-	c.Engine.Tools = registry
-	c.Engine.Providers = map[string]ai.Provider{"test-model": provider}
+	c.Tools = registry
+	c.Models = map[string]ModelEndpoint{"test-model": streamEndpoint(provider.Stream)}
 	root := c.Roots["w"]
 	os.WriteFile(filepath.Join(root, "a"), []byte("A"), 0600)
 	os.WriteFile(filepath.Join(root, "b"), []byte("B"), 0600)
@@ -224,34 +234,38 @@ type lengthProvider struct {
 	calls int
 }
 
-func (p *lengthProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	p.calls++
-	n := p.calls
-	p.mu.Unlock()
-	if n == 1 {
-		return ai.Result{Stop: "length", Message: ai.Message{Role: "assistant", Content: "partial", Calls: []ai.Call{
-			{ID: "c1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"a"}`}},
-			{ID: "c2", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"a","`}},
-		}}}, nil
-	}
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+func (p *lengthProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			p.calls++
+			n := p.calls
+			p.mu.Unlock()
+			if n == 1 {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("partial"), callBlock("c1", "read", `{"path":"a"}`), callBlock("c2", "read", `{"path":"a","`)}, StopReason: ai.StopLength}, nil
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestLengthStopSkipsTools(t *testing.T) {
 	var executed atomic.Int32
-	registry := tools.Files()
+	registry := testFileTools()
 	read := registry["read"]
 	original := read.Execute
-	read.Execute = func(ctx context.Context, dir, raw string) (string, error) {
+	read.Execute = func(ctx context.Context, dir string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 		executed.Add(1)
-		return original(ctx, dir, raw)
+		return original(ctx, dir, raw, __nativeEmit)
 	}
 	registry["read"] = read
 	provider := &lengthProvider{}
 	c := config(t)
-	c.Engine.Tools = registry
-	c.Engine.Providers = map[string]ai.Provider{"test-model": provider}
+	c.Tools = registry
+	c.Models = map[string]ModelEndpoint{"test-model": streamEndpoint(provider.Stream)}
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -262,8 +276,8 @@ func TestLengthStopSkipsTools(t *testing.T) {
 	if executed.Load() != 0 {
 		t.Fatalf("truncated tool calls must not execute: %d", executed.Load())
 	}
-	if len(s.Entries) != 5 || s.Entries[2].Message.Role != "tool" || s.Entries[3].Message.Role != "tool" ||
-		!strings.Contains(s.Entries[2].Message.Content, "output token limit") || !strings.Contains(s.Entries[3].Message.Content, "output token limit") {
+	if len(s.Entries) != 5 || s.Entries[2].Message.GetRole() != "toolResult" || s.Entries[3].Message.GetRole() != "toolResult" ||
+		!strings.Contains(ai.MessageText(s.Entries[2].Message), "output token limit") || !strings.Contains(ai.MessageText(s.Entries[3].Message), "output token limit") {
 		t.Fatalf("unexpected entries: %+v", s.Entries)
 	}
 	events, err := r.Events(t.Context(), id, 0)
@@ -282,19 +296,19 @@ func TestLengthStopSkipsTools(t *testing.T) {
 }
 
 func TestSubscriptionSystemFallbacks(t *testing.T) {
-	msgs := []ai.Message{{Role: "system", Content: "Brus prompt"}, {Role: "user", Content: "hi"}}
-	if got := ensureLeadingSystem(msgs, "fallback"); len(got) != 2 || got[0].Content != "Brus prompt" {
+	msgs := []ai.ChatMessage{ai.SystemMessage{Role: "system", Content: "Brus prompt"}, ai.NewUserMessage("hi")}
+	if got := ensureLeadingSystem(msgs, "fallback"); len(got) != 2 || ai.MessageText(got[0]) != "Brus prompt" {
 		t.Fatalf("existing system prompt replaced: %+v", got)
 	}
 	got := ensureClaudeSystem(msgs)
-	if len(got) != 3 || got[0].Role != "system" || !strings.Contains(got[0].Content, "Claude Code") || got[1].Content != "Brus prompt" {
+	if len(got) != 3 || got[0].GetRole() != "system" || !strings.Contains(ai.MessageText(got[0]), "Claude Code") || ai.MessageText(got[1]) != "Brus prompt" {
 		t.Fatalf("Claude system marker missing: %+v", got)
 	}
-	plain := []ai.Message{{Role: "user", Content: "hi"}}
-	if got := ensureLeadingSystem(plain, "fallback"); len(got) != 2 || got[0].Content != "fallback" {
+	plain := []ai.ChatMessage{ai.NewUserMessage("hi")}
+	if got := ensureLeadingSystem(plain, "fallback"); len(got) != 2 || ai.MessageText(got[0]) != "fallback" {
 		t.Fatalf("missing fallback: %+v", got)
 	}
-	if got := ensureClaudeSystem(plain); len(got) != 2 || !strings.Contains(got[0].Content, "Claude Code") {
+	if got := ensureClaudeSystem(plain); len(got) != 2 || !strings.Contains(ai.MessageText(got[0]), "Claude Code") {
 		t.Fatalf("missing Claude marker: %+v", got)
 	}
 }
@@ -306,8 +320,8 @@ func TestNormalChatDiscoversExternalSkillsOnly(t *testing.T) {
 
 	normalStep := step{job: job{Session: "s1"}, workspace: "w", model: "test-model"}
 	for _, tl := range r.toolListForStep(normalStep) {
-		if strings.HasPrefix(tl.Schema.Name, "ship_") || tl.Schema.Name == "update_plan" {
-			t.Fatalf("normal chat must not expose removed tool %q", tl.Schema.Name)
+		if strings.HasPrefix(tl.Name, "ship_") || tl.Name == "update_plan" {
+			t.Fatalf("normal chat must not expose removed tool %q", tl.Name)
 		}
 	}
 	normalPrompt := strings.Join(r.systemPromptBlocks(normalStep), "\n\n")

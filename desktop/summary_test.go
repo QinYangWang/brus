@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/ai"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/ui"
 )
@@ -17,8 +17,8 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 		host:   "Local",
 		chosen: true,
 		info:   durable.Info{Workspaces: []string{"demo"}, Models: []string{"test-model"}},
-		newTerminal: func(dir string) (*dcomp.TerminalSession, error) {
-			return dcomp.NewMockTerminalSession("zsh", dir, "mock terminal", func() {
+		newTerminal: func(dir string) (*components.TerminalSession, error) {
+			return components.NewMockTerminalSession("zsh", dir, "mock terminal", func() {
 				closedTerms++
 			}), nil
 		},
@@ -27,8 +27,8 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 			Change:  &durable.Change{Path: "README.md", Original: "a\nb\n", Proposed: "a\nc\nd\n"},
 			Usage:   ai.Usage{Input: 12400, Output: 1850},
 			Entries: []durable.Entry{
-				{Message: ai.Message{Role: "user", Content: "--- Attachment \"notes.txt\" ---\nbody content\n--- End of attachment ---\n\nSee https://example.com/spec"}},
-				{Message: ai.Message{Role: "assistant", Content: "**Yes**, the closest approach is embedding."}},
+				{Message: ai.NewUserMessage("--- Attachment \"notes.txt\" ---\nbody content\n--- End of attachment ---\n\nSee https://example.com/spec")},
+				{Message: assistantMsg("**Yes**, the closest approach is embedding.")},
 			},
 			Tasks: []durable.Task{
 				{ID: "t1", Kind: "tool", State: "done", Path: "desktop/summary.go"},
@@ -46,7 +46,7 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Frame()
-	for _, want := range []string{testTr(a, "summary"), testTr(a, "overview"), testTr(a, "review"), testTr(a, "tabFiles"), testTr(a, "tabTerminal"), testTr(a, "outputs"), testTr(a, "sources"), "notes.txt", "https://example.com/spec", testTr(a, "taskDefault"), "desktop/summary.go", "14.2k"} {
+	for _, want := range []string{testTr(a, "summary"), testTr(a, "overview"), testTr(a, "review"), testTr(a, "tabFiles"), testTr(a, "tabTerminal"), testTr(a, "outputs"), testTr(a, "sources"), "notes.txt", "https://example.com/spec", "14.2k"} {
 		if !v.HasText(want) {
 			t.Fatalf("summary missing %q: %v", want, v.Texts())
 		}
@@ -54,7 +54,9 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 	if v.HasText(testTr(a, "subagents")) || v.HasText(testTr(a, "noSubagents")) {
 		t.Fatalf("empty subagent section should stay hidden: %v", v.Texts())
 	}
-	// Child-linked delegate tasks live in Subagents, never duplicated in Tasks.
+	if v.HasText(testTr(a, "backgroundTasks")) {
+		t.Fatal("ordinary tools are not background tasks")
+	}
 	a.sessions = []durable.Session{{ID: "sub1", Parent: "s1", Title: "Child · Check retries", Status: "completed"}}
 	a.snap.Tasks = append(a.snap.Tasks, durable.Task{ID: "t-sub", Kind: "tool", State: "done", Child: "sub1", Path: "delegate-hidden.txt"})
 	a.toggleSummary() // close summary to also check mutual exclusion below
@@ -67,7 +69,7 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 	if v.HasText("delegate-hidden.txt") {
 		t.Fatalf("delegate child task must not be duplicated in Tasks: %v", v.Texts())
 	}
-	// Switch back to plain Tasks state for the right-sidebar toggle step below.
+
 	a.sessions = nil
 	a.snap.Tasks = []durable.Task{{ID: "t1", Kind: "tool", State: "done", Path: "desktop/summary.go"}}
 	a.bump()
@@ -79,12 +81,12 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 	if a.summaryOpen || !a.sideOpen {
 		t.Fatal("right sidebar should close summary")
 	}
-	for _, want := range []string{testTr(a, "tabNew"), testTr(a, "searchFileOrURL"), testTr(a, "confirmOpen"), testTr(a, "tabFilesChanges"), testTr(a, "tabTerminal")} {
+	for _, want := range []string{testTr(a, "tabNew"), testTr(a, "searchFileOrURL"), testTr(a, "confirmOpen"), testTr(a, "tabFiles"), testTr(a, "review"), testTr(a, "tabTerminal")} {
 		if !v.HasText(want) {
 			t.Fatalf("right sidebar home missing %q: %v", want, v.Texts())
 		}
 	}
-	for _, gone := range []string{testTr(a, "sideChat"), testTr(a, "runDetails")} {
+	for _, gone := range []string{testTr(a, "sideChat"), testTr(a, "runDetails"), testTr(a, "tabFilesChanges")} {
 		if v.HasText(gone) {
 			t.Fatalf("right sidebar home should no longer show %q: %v", gone, v.Texts())
 		}
@@ -99,21 +101,41 @@ func TestSummaryAndRightSidebar(t *testing.T) {
 	a.openSideTab("new")
 	a.bump()
 	v.Frame()
-	if err := v.Click(testTr(a, "tabFilesChanges")); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if canonicalSideTab(a.sideTab) != "files" || !v.HasText("README.md") {
-		t.Fatal("unified files & changes tab did not open", a.sideTab, v.Texts())
-	}
-	// Switching to file list shows both the pending change and task/attachment files.
-	if err := v.Click(testTr(a, "fileList")); err != nil {
+	if err := v.Click(testTr(a, "review")); err != nil {
 		t.Fatal(err, v.Texts())
 	}
 	v.Frame()
-	for _, want := range []string{"README.md", "desktop/summary.go", "notes.txt"} {
+	if canonicalSideTab(a.sideTab) != "review" || !v.HasText("README.md") || !v.HasText("+2") {
+		t.Fatal("Review tab did not open pending diff", a.sideTab, v.Texts())
+	}
+	if v.HasText("notes.txt") {
+		t.Fatalf("Review changed-only tree should exclude attachments: %v", v.Texts())
+	}
+	a.openSideTab("new")
+	a.bump()
+	v.Frame()
+	if err := v.Click(testTr(a, "tabFiles")); err != nil {
+		t.Fatal(err, v.Texts())
+	}
+	v.Frame()
+	if canonicalSideTab(a.sideTab) != "files" {
+		t.Fatalf("Files tab did not open: %q", a.sideTab)
+	}
+	for _, want := range []string{"README.md", "summary.go", "notes.txt"} {
 		if !v.HasText(want) {
-			t.Fatalf("unified file list missing %q: %v", want, v.Texts())
+			t.Fatalf("Files workspace tree missing %q: %v", want, v.Texts())
+		}
+	}
+	if err := v.Click("notes.txt"); err != nil {
+		t.Fatal(err, v.Texts())
+	}
+	v.Frame()
+	if a.sideSelectedFile != "notes.txt" || a.sideView == nil || a.sideView.Buffer.String() != "body content" || !v.HasText("Code editor") {
+		t.Fatalf("Files preview missing attachment body: %q", a.sideSelectedFile)
+	}
+	for _, path := range []string{"README.md", "desktop/summary.go", "notes.txt"} {
+		if _, ok := v.Find(path); !ok {
+			t.Fatalf("tree row %q must stay visible alongside preview: %v", path, v.Texts())
 		}
 	}
 	// Closing the terminal tab releases the terminal session.
@@ -151,7 +173,7 @@ func TestSummarySubagentsOverflowAndToggle(t *testing.T) {
 	a.snap.Session = durable.Session{ID: "s1", Status: "completed"}
 	for i := 0; i < 8; i++ {
 		a.sessions = append(a.sessions, durable.Session{
-			ID: fmt.Sprintf("sub%d", i), Parent: "s1",
+			ID: fmt.Sprintf("sub%d", i), Parent: "s1", AgentRole: "researcher",
 			Title: fmt.Sprintf("Standalone subtask %d", i), Status: "completed",
 		})
 	}

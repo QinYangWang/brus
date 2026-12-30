@@ -115,7 +115,7 @@ func (a *app) subagentStateLabel(st subagentState) string {
 }
 
 func subagentOutputState(out durable.Entry) (subagentState, bool) {
-	c := strings.ToLower(strings.TrimSpace(out.Message.Content))
+	c := strings.ToLower(strings.TrimSpace(ai.MessageText(out.Message)))
 	if c == "" {
 		return 0, false
 	}
@@ -161,11 +161,11 @@ func (a *app) childTaskFor(childID string) *durable.Task {
 	return nil
 }
 
-func (a *app) delegateSubagentItem(call ai.Call, turn turnTrace, now time.Time) subagentItem {
+func (a *app) delegateSubagentItem(call ai.ToolCall, turn turnTrace, now time.Time) subagentItem {
 	var args struct {
 		Prompt string
 	}
-	_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+	_ = json.Unmarshal([]byte(call.RawArguments()), &args)
 	prompt := strings.TrimSpace(args.Prompt)
 	title := subagentPromptTitle(prompt, 72)
 

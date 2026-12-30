@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -17,22 +19,41 @@ import (
 )
 
 const (
-	gitStatusContentBudget = 4 << 20 // 4 MiB total diff text per status snapshot
-	gitBlobMaxBytes        = 512 << 10
-	gitTreeMaxEntries      = 5000
+	gitBlobMaxBytes         = 1 << 20
+	gitTreeMaxEntries       = 5000
+	gitStatusUntrackedLimit = 200
+)
+
+const (
+	GitStatusModified  = "M"
+	GitStatusAdded     = "A"
+	GitStatusDeleted   = "D"
+	GitStatusUntracked = "U"
+	GitStatusRenamed   = "R"
 )
 
 // GitFileChange describes one working-tree change relative to HEAD (or an
-// untracked file) together with the text needed to render its diff.
+// untracked file) together with optional diff text fetched on demand.
 type GitFileChange struct {
 	Path      string `json:"path"`
 	OrigPath  string `json:"origPath,omitempty"`
-	Status    string `json:"status"` // M, A, D, U, R
+	Status    string `json:"status"`
 	Added     int    `json:"added"`
 	Deleted   int    `json:"deleted"`
 	Original  string `json:"original,omitempty"`
 	Proposed  string `json:"proposed,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"` // diff body omitted (large or binary file)
+	Loaded    bool   `json:"loaded,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+}
+
+// WorkspaceFile carries bounded file content read safely from a workspace root.
+type WorkspaceFile struct {
+	Path      string `json:"path"`
+	Content   string `json:"content,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 }
 
 // GitStatus is the git working-tree snapshot and workspace file listing for a
@@ -54,6 +75,22 @@ type GitCommitRequest struct {
 type GitCommitResult struct {
 	CommitSHA string `json:"commitSha"`
 	Branch    string `json:"branch,omitempty"`
+}
+
+type limitedBuffer struct {
+	buf []byte
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if rem := l.max - len(l.buf); rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		l.buf = append(l.buf, p...)
+	}
+	return total, nil
 }
 
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -84,20 +121,73 @@ func gitRun(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+func gitShowBlob(ctx context.Context, dir, spec string, limit int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := gitCmd(ctx, dir, "--no-pager", "-c", "core.quotepath=false", "show", spec)
+	stdout := &limitedBuffer{max: limit}
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, errors.New(msg)
+	}
+	return stdout.buf, nil
+}
+
 func gitFileContentOK(b []byte) bool {
 	n := min(len(b), 8000)
 	return !bytes.Contains(b[:n], []byte{0})
 }
 
-func utf8Prefix(b []byte, max int) string {
-	if len(b) <= max {
+func utf8Prefix(b []byte, maxBytes int) string {
+	if len(b) <= maxBytes {
 		return string(b)
 	}
-	cut := b[:max]
+	cut := b[:maxBytes]
 	for len(cut) > 0 && !utf8.Valid(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return string(cut)
+}
+
+func cleanWorkspacePath(raw string) (string, error) {
+	p := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if p == "" || strings.ContainsRune(p, 0) {
+		return "", fmt.Errorf("invalid workspace path %q", raw)
+	}
+	if strings.HasPrefix(p, "/") || filepath.IsAbs(raw) || filepath.VolumeName(raw) != "" {
+		return "", fmt.Errorf("invalid workspace path %q", raw)
+	}
+	clean := path.Clean(p)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") || clean == ".git" || strings.HasPrefix(clean, ".git/") {
+		return "", fmt.Errorf("invalid workspace path %q", raw)
+	}
+	return clean, nil
+}
+
+func readRootBytes(rootFS *os.Root, relPath string, limit int) ([]byte, fs.FileInfo, error) {
+	f, err := rootFS.Open(filepath.FromSlash(relPath))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, info, fmt.Errorf("%s is not a regular file", relPath)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)))
+	if err != nil {
+		return nil, info, err
+	}
+	return data, info, nil
 }
 
 func (r *Runtime) gitWorkspaceRoot(workspace string) (string, error) {
@@ -112,8 +202,8 @@ func (r *Runtime) gitWorkspaceRoot(workspace string) (string, error) {
 	return root, nil
 }
 
-// WorkspaceGitStatus runs read-only git commands outside any database
-// transaction. It is safe for concurrent desktop refreshes.
+// WorkspaceGitStatus runs read-only metadata git commands outside any database
+// transaction. Diff bodies are fetched lazily via WorkspaceGitDiff.
 func (r *Runtime) WorkspaceGitStatus(ctx context.Context, workspace string) (GitStatus, error) {
 	root, err := r.gitWorkspaceRoot(workspace)
 	if err != nil {
@@ -125,10 +215,148 @@ func (r *Runtime) WorkspaceGitStatus(ctx context.Context, workspace string) (Git
 	status := GitStatus{IsRepo: true}
 	if b, err := gitRun(ctx, root, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		status.Branch = strings.TrimSpace(string(b))
+	} else if b, err := gitRun(ctx, root, "symbolic-ref", "--short", "HEAD"); err == nil {
+		status.Branch = strings.TrimSpace(string(b))
 	}
-	status.Tree = gitWorkspaceTree(ctx, root, root)
-	status.Files = gitChangedFiles(ctx, root, status.Tree)
+	files, missingOnDisk := gitChangedFiles(ctx, root)
+	tree := gitWorkspaceTree(ctx, root, root)
+	if len(missingOnDisk) > 0 {
+		live := tree[:0]
+		for _, p := range tree {
+			if !missingOnDisk[p] {
+				live = append(live, p)
+			}
+		}
+		tree = live
+	}
+	status.Tree = tree
+	status.Files = files
 	return status, nil
+}
+
+// WorkspaceGitDiff loads bounded Original/Proposed text for a single workspace path.
+func (r *Runtime) WorkspaceGitDiff(ctx context.Context, workspace, rawPath string) (GitFileChange, error) {
+	root, err := r.gitWorkspaceRoot(workspace)
+	if err != nil {
+		return GitFileChange{}, err
+	}
+	cleanPath, err := cleanWorkspacePath(rawPath)
+	if err != nil {
+		return GitFileChange{}, err
+	}
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		return GitFileChange{}, err
+	}
+	defer rootFS.Close()
+
+	repo := isGitRepo(ctx, root)
+	fc := GitFileChange{Path: cleanPath, Loaded: true}
+	if repo {
+		if entry, ok := gitFilePorcelainStatus(ctx, root, cleanPath); ok {
+			fc.Status = entry.status
+			fc.OrigPath = entry.orig
+		}
+	}
+
+	if fc.Status == "" {
+		data, _, err := readRootBytes(rootFS, cleanPath, gitBlobMaxBytes+1)
+		if err != nil {
+			return GitFileChange{}, err
+		}
+		if !gitFileContentOK(data) {
+			fc.Binary = true
+			return fc, nil
+		}
+		if len(data) > gitBlobMaxBytes {
+			fc.Truncated = true
+		}
+		text := utf8Prefix(data, gitBlobMaxBytes)
+		fc.Original = text
+		fc.Proposed = text
+		return fc, nil
+	}
+
+	var workBytes []byte
+	if fc.Status != "D" {
+		data, _, rerr := readRootBytes(rootFS, cleanPath, gitBlobMaxBytes+1)
+		if rerr == nil {
+			workBytes = data
+		} else if !errors.Is(rerr, fs.ErrNotExist) {
+			return GitFileChange{}, rerr
+		}
+	}
+
+	var origBytes []byte
+	if repo && fc.Status != "U" && fc.Status != "A" {
+		origRel := cleanPath
+		if fc.OrigPath != "" {
+			origRel = fc.OrigPath
+		}
+		if b, herr := gitShowBlob(ctx, root, "HEAD:"+origRel, gitBlobMaxBytes+1); herr == nil {
+			origBytes = b
+		}
+	}
+
+	if !gitFileContentOK(origBytes) || !gitFileContentOK(workBytes) {
+		fc.Binary = true
+		return fc, nil
+	}
+	if len(origBytes) > gitBlobMaxBytes || len(workBytes) > gitBlobMaxBytes {
+		fc.Truncated = true
+	}
+	fc.Original = utf8Prefix(origBytes, gitBlobMaxBytes)
+	fc.Proposed = utf8Prefix(workBytes, gitBlobMaxBytes)
+
+	if fc.Status != "U" {
+		if st, ok := gitFileNumstat(ctx, root, fc.Path, fc.OrigPath); ok && !st.binary {
+			fc.Added, fc.Deleted = st.added, st.deleted
+			return fc, nil
+		}
+	}
+	switch fc.Status {
+	case "U", "A":
+		fc.Added = countTextLines([]byte(fc.Proposed))
+	case "D":
+		fc.Deleted = countTextLines([]byte(fc.Original))
+	default:
+		fc.Added, fc.Deleted = lineChangeStats(fc.Original, fc.Proposed)
+	}
+	return fc, nil
+}
+
+// WorkspaceReadFile reads bounded UTF-8 file content from a workspace root.
+func (r *Runtime) WorkspaceReadFile(_ context.Context, workspace, rawPath string) (WorkspaceFile, error) {
+	root, err := r.gitWorkspaceRoot(workspace)
+	if err != nil {
+		return WorkspaceFile{}, err
+	}
+	cleanPath, err := cleanWorkspacePath(rawPath)
+	if err != nil {
+		return WorkspaceFile{}, err
+	}
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		return WorkspaceFile{}, err
+	}
+	defer rootFS.Close()
+
+	data, info, err := readRootBytes(rootFS, cleanPath, gitBlobMaxBytes+1)
+	if err != nil {
+		return WorkspaceFile{}, err
+	}
+	wf := WorkspaceFile{Path: cleanPath, Size: info.Size()}
+	if !gitFileContentOK(data) {
+		wf.Binary = true
+		return wf, nil
+	}
+	if len(data) > gitBlobMaxBytes {
+		wf.Content = utf8Prefix(data, gitBlobMaxBytes)
+		wf.Truncated = true
+		return wf, nil
+	}
+	wf.Content = string(data)
+	return wf, nil
 }
 
 // WorkspaceGitCommit stages and commits changes on the server host outside
@@ -147,12 +375,11 @@ func (r *Runtime) WorkspaceGitCommit(ctx context.Context, workspace string, req 
 	}
 	var cleanPaths []string
 	for _, p := range req.Paths {
-		p = strings.TrimSpace(filepath.ToSlash(p))
-		if p == "" {
+		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		clean := filepath.ToSlash(filepath.Clean(p))
-		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".git/") || clean == ".git" {
+		clean, err := cleanWorkspacePath(p)
+		if err != nil {
 			return GitCommitResult{}, fmt.Errorf("invalid commit path %q", p)
 		}
 		cleanPaths = append(cleanPaths, clean)
@@ -228,7 +455,7 @@ func walkWorkspaceTree(root string) []string {
 		".build": true, "vendor": true, "dist": true, ".cache": true, ".brus": true,
 	}
 	var out []string
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || len(out) >= gitTreeMaxEntries {
 			if len(out) >= gitTreeMaxEntries {
 				return filepath.SkipAll
@@ -237,7 +464,7 @@ func walkWorkspaceTree(root string) []string {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if path != root && (skipDirs[name] || strings.HasPrefix(name, ".")) {
+			if p != root && (skipDirs[name] || strings.HasPrefix(name, ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -245,7 +472,7 @@ func walkWorkspaceTree(root string) []string {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(root, p)
 		if err == nil {
 			out = append(out, filepath.ToSlash(rel))
 		}
@@ -255,127 +482,197 @@ func walkWorkspaceTree(root string) []string {
 	return out
 }
 
-func gitChangedFiles(ctx context.Context, root string, tree []string) []GitFileChange {
-	out, err := gitRun(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil {
-		return nil
-	}
+type gitPorcelainEntry struct {
+	xy     string
+	status string
+	path   string
+	orig   string
+}
+
+func parseGitPorcelainZ(out []byte) []gitPorcelainEntry {
 	tokens := strings.Split(string(out), "\x00")
-	type rawChange struct {
-		status, path, orig string
-	}
-	var raws []rawChange
+	var raws []gitPorcelainEntry
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
 		if len(t) < 4 {
 			continue
 		}
 		xy, p := t[:2], t[3:]
-		ch := rawChange{status: gitStatusLetter(xy), path: filepath.ToSlash(p)}
+		ch := gitPorcelainEntry{xy: xy, status: gitStatusLetter(xy), path: filepath.ToSlash(p)}
 		if strings.ContainsAny(xy, "RC") && i+1 < len(tokens) {
 			ch.orig = filepath.ToSlash(tokens[i+1])
 			i++
 		}
 		raws = append(raws, ch)
 	}
-	numstat := gitNumstat(ctx, root)
-	budget := gitStatusContentBudget
-	changes := make([]GitFileChange, 0, len(raws))
-	for _, raw := range raws {
-		fc := GitFileChange{Path: raw.path, OrigPath: raw.orig, Status: raw.status}
-		origRel := raw.path
-		if raw.orig != "" {
-			origRel = raw.orig
+	return raws
+}
+
+func gitFilePorcelainStatus(ctx context.Context, root, cleanPath string) (gitPorcelainEntry, bool) {
+	out, err := gitRun(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", cleanPath)
+	if err != nil {
+		return gitPorcelainEntry{}, false
+	}
+	for _, entry := range parseGitPorcelainZ(out) {
+		if entry.path != cleanPath {
+			continue
 		}
-		if st, ok := numstat[raw.path]; ok {
-			fc.Added, fc.Deleted = st[0], st[1]
-		}
-		// Deleted files still present on disk (e.g. unstaged deletion vs staged)
-		fullPath := filepath.Join(root, filepath.FromSlash(raw.path))
-		var workBytes []byte
-		if raw.status != "D" {
-			if info, err := os.Stat(fullPath); err == nil && info.Mode().IsRegular() {
-				if info.Size() > gitBlobMaxBytes {
-					fc.Truncated = true
-				} else if b, err := os.ReadFile(fullPath); err == nil {
-					workBytes = b
-				}
-			}
-		}
-		if fc.Status == "U" {
-			fc.Original = ""
-			if !fc.Truncated {
-				fc.Proposed = string(workBytes)
-				fc.Deleted = 0
-				fc.Added = countTextLines(workBytes)
-			}
-		} else {
-			// Read HEAD version of the file (before change).
-			origBytes, headErr := gitRun(ctx, root, "show", "HEAD:"+origRel)
-			if headErr != nil {
-				// Newly added file staged in index: no HEAD blob.
-				origBytes = nil
-			}
-			if len(origBytes) > gitBlobMaxBytes {
-				fc.Truncated = true
-			}
-			if !fc.Truncated {
-				if workBytes == nil && raw.status != "D" {
-					// Working tree missing (deleted on disk).
-					workBytes = nil
-				}
-				if !gitFileContentOK(origBytes) || !gitFileContentOK(workBytes) {
-					fc.Truncated = true
-				} else {
-					fc.Original = string(origBytes)
-					fc.Proposed = string(workBytes)
-					if fc.Added == 0 && fc.Deleted == 0 {
-						a, d := lineChangeStats(fc.Original, fc.Proposed)
-						fc.Added, fc.Deleted = a, d
+		if strings.Contains(entry.xy, "A") {
+			if fullOut, ferr := gitRun(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=no"); ferr == nil {
+				for _, fe := range parseGitPorcelainZ(fullOut) {
+					if fe.path == cleanPath {
+						return fe, true
 					}
 				}
 			}
 		}
-		if fc.Truncated {
-			fc.Original, fc.Proposed = "", ""
+		return entry, true
+	}
+	return gitPorcelainEntry{}, false
+}
+
+func gitChangedFiles(ctx context.Context, root string) ([]GitFileChange, map[string]bool) {
+	out, err := gitRun(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, nil
+	}
+	raws := parseGitPorcelainZ(out)
+	if len(raws) == 0 {
+		return nil, nil
+	}
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		rootFS = nil
+	} else {
+		defer rootFS.Close()
+	}
+	hasTracked := false
+	for _, raw := range raws {
+		if raw.status != "U" {
+			hasTracked = true
+			break
+		}
+	}
+	var numstat map[string]gitNumstatEntry
+	if hasTracked {
+		numstat = gitNumstat(ctx, root)
+	}
+	missing := map[string]bool{}
+	changes := make([]GitFileChange, 0, len(raws))
+	untrackedRead := 0
+	for _, raw := range raws {
+		fc := GitFileChange{Path: raw.path, OrigPath: raw.orig, Status: raw.status}
+		if fc.Status == "U" {
+			fc.Truncated = true
+			if rootFS != nil && untrackedRead < gitStatusUntrackedLimit {
+				untrackedRead++
+				if data, _, rerr := readRootBytes(rootFS, fc.Path, gitBlobMaxBytes+1); rerr == nil {
+					fc.Truncated = false
+					applyBlobLineMeta(&fc, data)
+				} else if _, serr := rootFS.Stat(filepath.FromSlash(fc.Path)); serr != nil {
+					missing[fc.Path] = true
+				}
+			} else if rootFS != nil {
+				if _, serr := rootFS.Stat(filepath.FromSlash(fc.Path)); serr != nil {
+					missing[fc.Path] = true
+				}
+			}
 		} else {
-			budget -= len(fc.Original) + len(fc.Proposed)
-			if budget < 0 {
-				fc.Original, fc.Proposed, fc.Truncated = "", "", true
+			existsOnDisk := false
+			if rootFS != nil {
+				if _, serr := rootFS.Stat(filepath.FromSlash(raw.path)); serr == nil {
+					existsOnDisk = true
+				} else {
+					missing[raw.path] = true
+				}
+				if raw.orig != "" {
+					if _, serr := rootFS.Stat(filepath.FromSlash(raw.orig)); serr != nil {
+						missing[raw.orig] = true
+					}
+				}
+			}
+			if st, ok := numstat[raw.path]; ok {
+				if st.binary {
+					fc.Binary = true
+				} else {
+					fc.Added, fc.Deleted = st.added, st.deleted
+				}
+			}
+			if fc.Status == "A" && !fc.Binary && fc.Added == 0 && fc.Deleted == 0 && rootFS != nil && existsOnDisk {
+				if data, _, rerr := readRootBytes(rootFS, fc.Path, gitBlobMaxBytes+1); rerr == nil {
+					applyBlobLineMeta(&fc, data)
+				}
 			}
 		}
 		changes = append(changes, fc)
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
-	return changes
+	return changes, missing
+}
+
+func applyBlobLineMeta(fc *GitFileChange, data []byte) {
+	if !gitFileContentOK(data) {
+		fc.Binary = true
+		return
+	}
+	if len(data) > gitBlobMaxBytes {
+		fc.Truncated = true
+		fc.Added = countTextLines([]byte(utf8Prefix(data, gitBlobMaxBytes)))
+		return
+	}
+	fc.Added = countTextLines(data)
 }
 
 func gitStatusLetter(xy string) string {
 	if xy == "??" || xy == "!!" {
-		return "U"
+		return GitStatusUntracked
 	}
 	if strings.Contains(xy, "A") {
-		return "A"
+		return GitStatusAdded
 	}
 	if strings.Contains(xy, "D") {
-		return "D"
+		return GitStatusDeleted
 	}
 	if strings.Contains(xy, "R") {
-		return "R"
+		return GitStatusRenamed
 	}
-	return "M"
+	return GitStatusModified
 }
 
-func gitNumstat(ctx context.Context, root string) map[string][2]int {
-	out := map[string][2]int{}
+type gitNumstatEntry struct {
+	added   int
+	deleted int
+	binary  bool
+}
+
+func gitNumstat(ctx context.Context, root string) map[string]gitNumstatEntry {
 	b, err := gitRun(ctx, root, "diff", "--numstat", "-z", "HEAD")
 	if err != nil {
-		// Unborn branch (no HEAD yet): diff staged changes instead.
 		b, err = gitRun(ctx, root, "diff", "--numstat", "-z", "--cached")
 		if err != nil {
-			return out
+			return map[string]gitNumstatEntry{}
 		}
 	}
+	return parseGitNumstatZ(b)
+}
+
+func gitFileNumstat(ctx context.Context, root, cleanPath, origPath string) (gitNumstatEntry, bool) {
+	args := []string{"diff", "--numstat", "-z", "HEAD", "--"}
+	if origPath != "" && origPath != cleanPath {
+		args = append(args, origPath, cleanPath)
+	} else {
+		args = append(args, cleanPath)
+	}
+	b, err := gitRun(ctx, root, args...)
+	if err != nil {
+		return gitNumstatEntry{}, false
+	}
+	st, ok := parseGitNumstatZ(b)[cleanPath]
+	return st, ok
+}
+
+func parseGitNumstatZ(b []byte) map[string]gitNumstatEntry {
+	out := map[string]gitNumstatEntry{}
 	parts := strings.Split(string(b), "\x00")
 	for i := 0; i < len(parts); i++ {
 		p := parts[i]
@@ -383,20 +680,24 @@ func gitNumstat(ctx context.Context, root string) map[string][2]int {
 		if len(fields) != 3 {
 			continue
 		}
-		add, e1 := strconv.Atoi(fields[0])
-		del, e2 := strconv.Atoi(fields[1])
-		path := fields[2]
-		if path == "" {
-			// Rename record: next two NUL tokens are src and dst.
+		filePath := fields[2]
+		if filePath == "" {
 			if i+2 < len(parts) {
-				path = parts[i+2]
+				filePath = parts[i+2]
 				i += 2
 			} else {
 				continue
 			}
 		}
+		key := filepath.ToSlash(filePath)
+		if fields[0] == "-" && fields[1] == "-" {
+			out[key] = gitNumstatEntry{binary: true}
+			continue
+		}
+		add, e1 := strconv.Atoi(fields[0])
+		del, e2 := strconv.Atoi(fields[1])
 		if e1 == nil && e2 == nil {
-			out[filepath.ToSlash(path)] = [2]int{add, del}
+			out[key] = gitNumstatEntry{added: add, deleted: del}
 		}
 	}
 	return out

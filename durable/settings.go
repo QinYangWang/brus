@@ -320,9 +320,9 @@ func settingsFromConfig(cfg Config) RuntimeSettings {
 	s.SkillsDirs = slices.Clone(cfg.SkillsDirs)
 	s.SystemPrompt = cfg.Prompt.Preamble
 	s.AppendPrompt = cfg.Prompt.Append
-	_, s.Delegate = cfg.Engine.Tools["delegate"]
-	_, s.AskUser = cfg.Engine.Tools["ask_user"]
-	_, s.ComputerUse = cfg.Engine.Tools["computer_windows"]
+	_, s.Delegate = cfg.Tools["delegate"]
+	_, s.AskUser = cfg.Tools["ask_user"]
+	_, s.ComputerUse = cfg.Tools["computer_windows"]
 	return s
 }
 
@@ -338,7 +338,7 @@ func (r *Runtime) initSettings() {
 	s := settingsFromConfig(r.cfg)
 	r.settings = cloneSettings(s)
 	r.bootSettings = cloneSettings(s)
-	r.gateFn = r.cfg.Engine.BeforeToolCall
+	r.gateFn = r.cfg.BeforeToolCall
 	r.beagleStatus = r.cfg.BeagleStatus
 	if r.beagleStatus == "" {
 		if r.gateFn != nil {
@@ -481,11 +481,11 @@ func (r *Runtime) discoverPlugins() ([]DiscoveredSkill, []DiscoveredMCPTool) {
 	}
 
 	var mcpTools []DiscoveredMCPTool
-	for name, tool := range r.cfg.Engine.Tools {
+	for name, tool := range r.tools {
 		if strings.HasPrefix(name, "mcp_") {
 			mcpTools = append(mcpTools, DiscoveredMCPTool{
 				Name:        name,
-				Description: strings.TrimSpace(tool.Schema.Description),
+				Description: strings.TrimSpace(tool.Description),
 			})
 		}
 	}

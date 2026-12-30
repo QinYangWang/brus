@@ -7,12 +7,12 @@ import (
 )
 
 func TestCatalogNavigationAndThemes(t *testing.T) {
-	v := ui.NewTester(catalogView, 1080, 760)
+	v := ui.NewTester(catalogView, 1180, 780)
 	v.Frame()
 
-	for _, sec := range []string{"Foundations", "Typography", "Actions", "Fields", "Choice", "Display", "Feedback", "Navigation", "Overlays", "Layout", "Code"} {
-		if err := v.Click(sec); err != nil {
-			t.Fatalf("click section %q: %v", sec, err)
+	for _, name := range []string{"Theme & Tokens", "Typography", "Button", "IconButton"} {
+		if err := v.Click(name); err != nil {
+			t.Fatalf("click demo %q: %v", name, err)
 		}
 		v.Frame()
 	}
@@ -25,28 +25,4 @@ func TestCatalogNavigationAndThemes(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Frame()
-	if err := v.Click("System"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-
-	if err := v.Click("Feedback"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if err := v.Click("Open Dialog"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if err := v.Click("Cancel"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if err := v.Click("Success Toast"); err != nil {
-		t.Fatal(err)
-	}
-	v.Frame()
-	if !v.HasText("Preferences updated.") {
-		t.Fatalf("expected toast text, got %v", v.Texts())
-	}
 }

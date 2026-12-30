@@ -45,6 +45,7 @@ const (
 	TaskCompleted      EventKind = "task.completed"
 	TaskRetrying       EventKind = "task.retrying"
 	TaskRecovered      EventKind = "task.recovered"
+	ChildUpdated       EventKind = "child.updated"
 	ChildStarted       EventKind = "child.started"
 	ChildCompleted     EventKind = "child.completed"
 	UsageUpdated       EventKind = "usage.updated"

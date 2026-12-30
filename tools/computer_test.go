@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/plugins/osinput"
 )
 
@@ -86,7 +85,7 @@ func TestComputerTools(t *testing.T) {
 		displayH: 720,
 	}
 	reg := Computer(mock)
-	eng := agent.Engine{Tools: reg}
+	ws := t.TempDir()
 
 	if reg["computer_windows"].Replay != agent.Safe || reg["computer_screenshot"].Replay != agent.Safe {
 		t.Fatal("read-only computer tools must use agent.Safe")
@@ -95,26 +94,24 @@ func TestComputerTools(t *testing.T) {
 		t.Fatal("computer_action must use agent.Never")
 	}
 
-	// computer_windows
-	winMsg := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "w1", Function: ai.Function{Name: "computer_windows", Arguments: "{}"}}, false)
+	winRes := reg["computer_windows"].ExecuteCall(t.Context(), ws, `{}`, nil)
 	var winResp struct {
 		DisplayWidth  float64          `json:"display_width"`
 		DisplayHeight float64          `json:"display_height"`
 		Windows       []ComputerWindow `json:"windows"`
 	}
-	if err := json.Unmarshal([]byte(winMsg.Content), &winResp); err != nil {
-		t.Fatalf("bad windows json %q: %v", winMsg.Content, err)
+	if err := json.Unmarshal([]byte(winRes.Content), &winResp); err != nil {
+		t.Fatalf("bad windows json %q: %v", winRes.Content, err)
 	}
 	if winResp.DisplayWidth != 1280 || winResp.DisplayHeight != 720 || len(winResp.Windows) != 1 || winResp.Windows[0].ID != 42 {
 		t.Fatalf("unexpected windows response: %+v", winResp)
 	}
 
-	// computer_screenshot default downscale (2560x1440 -> 1280x720)
-	shotMsg := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "s1", Function: ai.Function{Name: "computer_screenshot", Arguments: `{"window_id":42}`}}, false)
-	if mock.lastWindowID != 42 || len(shotMsg.Images) != 1 || shotMsg.Images[0].MediaType != "image/jpeg" {
+	shotMsg := reg["computer_screenshot"].ExecuteCall(t.Context(), ws, `{"window_id":42}`, nil)
+	if mock.lastWindowID != 42 || len(shotMsg.Images) != 1 || shotMsg.Images[0].MimeType != "image/jpeg" {
 		t.Fatalf("unexpected screenshot result: %+v (len=%d)", shotMsg.Content, len(shotMsg.Images))
 	}
-	rawJPG, err := base64.StdEncoding.DecodeString(shotMsg.Images[0].Base64)
+	rawJPG, err := base64.StdEncoding.DecodeString(shotMsg.Images[0].Data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,21 +130,17 @@ func TestComputerTools(t *testing.T) {
 		t.Fatalf("unexpected scale metadata: %+v", shotMeta)
 	}
 
-	// max_width clamping below 320
-	clamped := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "s2", Function: ai.Function{Name: "computer_screenshot", Arguments: `{"max_width":10}`}}, false)
-	rawClamped, _ := base64.StdEncoding.DecodeString(clamped.Images[0].Base64)
+	clamped := reg["computer_screenshot"].ExecuteCall(t.Context(), ws, `{"max_width":10}`, nil)
+	rawClamped, _ := base64.StdEncoding.DecodeString(clamped.Images[0].Data)
 	dc, _ := jpeg.Decode(bytes.NewReader(rawClamped))
 	if dc.Bounds().Dx() != 320 {
 		t.Fatalf("expected clamped width 320, got %d", dc.Bounds().Dx())
 	}
 
-	// computer_action requires approval
-	denied := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "a0", Function: ai.Function{Name: "computer_action", Arguments: `{"action":"click","x":10,"y":20}`}}, false)
-	if !strings.Contains(denied.Content, "permission denied") || len(mock.events) != 0 {
-		t.Fatalf("unapproved action must be denied: %+v events=%v", denied, mock.events)
+	if reg["computer_action"].PolicyFor(`{"action":"click","x":10,"y":20}`) != agent.Never || len(mock.events) != 0 {
+		t.Fatalf("unapproved action must stay Never: events=%v", mock.events)
 	}
 
-	// Execute all 6 actions when approved
 	for _, tc := range []struct {
 		id, args string
 	}{
@@ -158,8 +151,8 @@ func TestComputerTools(t *testing.T) {
 		{"a5", `{"action":"key","key":"c","mods":["ctrl"]}`},
 		{"a6", `{"action":"type","text":"secret-value"}`},
 	} {
-		msg := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: tc.id, Function: ai.Function{Name: "computer_action", Arguments: tc.args}}, true)
-		if strings.HasPrefix(msg.Content, "error:") {
+		msg := reg["computer_action"].ExecuteCall(t.Context(), ws, tc.args, nil)
+		if msg.IsError || strings.HasPrefix(msg.Content, "error:") {
 			t.Fatalf("action %s failed: %s", tc.id, msg.Content)
 		}
 		if tc.id == "a6" && strings.Contains(msg.Content, "secret-value") {
@@ -170,16 +163,15 @@ func TestComputerTools(t *testing.T) {
 		t.Fatalf("unexpected recorded events: %v click=%+v scroll=%+v mods=%v", mock.events, mock.lastClick, mock.lastScroll, mock.lastMods)
 	}
 
-	// Invalid actions/arguments fail cleanly
 	for _, bad := range []string{
 		`{"action":"click","x":10}`,
 		`{"action":"click","x":10,"y":20,"button":"thumb"}`,
 		`{"action":"dance"}`,
 		`{"action":"type"}`,
 	} {
-		msg := eng.Invoke(t.Context(), t.TempDir(), ai.Call{ID: "bad", Function: ai.Function{Name: "computer_action", Arguments: bad}}, true)
-		if !strings.HasPrefix(msg.Content, "error:") {
-			t.Fatalf("expected error for %s, got %s", bad, msg.Content)
+		msg := reg["computer_action"].ExecuteCall(t.Context(), ws, bad, nil)
+		if !msg.IsError || !strings.HasPrefix(msg.Content, "error:") {
+			t.Fatalf("expected error for %s, got %+v", bad, msg)
 		}
 	}
 }

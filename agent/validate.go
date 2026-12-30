@@ -34,70 +34,46 @@ func decodeArguments(raw string) (map[string]any, error) {
 	return obj, nil
 }
 
-func prepareToolArguments(tool Tool, raw string) (string, map[string]any, error) {
-	parsed, err := decodeArguments(raw)
-	if err != nil {
-		return raw, nil, err
+func jsonMarshalArguments(args map[string]any) (string, error) {
+	if args == nil {
+		args = map[string]any{}
 	}
-	if tool.PrepareArguments != nil {
-		values, err := invokeHook(tool.PrepareArguments, parsed, raw)
-		if err != nil {
-			return raw, nil, err
-		}
-		if len(values) > 0 && values[0] != nil {
-			switch v := values[0].(type) {
-			case string:
-				raw = v
-			case map[string]any:
-				if v == nil {
-					break
-				}
-				encoded, err := json.Marshal(v)
-				if err != nil {
-					return raw, nil, err
-				}
-				raw = string(encoded)
-			}
-			parsed, err = decodeArguments(raw)
-			if err != nil {
-				return raw, nil, err
-			}
-		}
-	}
-	return raw, parsed, nil
+	encoded, err := json.Marshal(args)
+	return string(encoded), err
 }
 
-func ValidateArguments(schema map[string]any, raw string) (map[string]any, error) {
-	args, err := decodeArguments(raw)
+func cloneArgumentMap(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		out[k] = v
+	}
+	return out
+}
+
+func applyPrepareArguments(tool Tool, args map[string]any) map[string]any {
+	out := cloneArgumentMap(args)
+	if tool.PrepareArguments != nil {
+		out = tool.PrepareArguments(out)
+	}
+	return out
+}
+
+func validatePreparedArguments(tool Tool, args map[string]any) (map[string]any, error) {
+	return ai.ValidateToolArguments(tool.Definition(), args)
+}
+
+func prepareToolCallArguments(tool Tool, raw string) (map[string]any, error) {
+	parsed, err := decodeArguments(raw)
 	if err != nil {
 		return nil, err
 	}
-	return ai.ValidateToolArguments(
-		ai.Tool{Function: ai.Schema{Parameters: schema}},
-		ai.ToolCall{Arguments: args},
-	)
+	return validatePreparedArguments(tool, applyPrepareArguments(tool, parsed))
 }
 
 func ValidateToolArguments(tool Tool, raw string) (map[string]any, error) {
-	_, args, err := prepareToolArguments(tool, raw)
+	args, err := prepareToolCallArguments(tool, raw)
 	if err != nil {
-		return nil, fmt.Errorf("invalid arguments for tool %q: %w", tool.Schema.Name, err)
+		return nil, fmt.Errorf("invalid arguments for tool %q: %w", tool.Name, err)
 	}
-	return validatePreparedToolArguments(tool, args)
-}
-
-func validatePreparedToolArguments(tool Tool, args map[string]any) (map[string]any, error) {
-	validated, err := ai.ValidateToolArguments(
-		ai.Tool{Function: tool.Schema},
-		ai.ToolCall{Name: tool.Schema.Name, Arguments: args},
-	)
-	if err != nil {
-		return nil, err
-	}
-	if tool.Validate != nil {
-		if err := tool.Validate(validated); err != nil {
-			return nil, err
-		}
-	}
-	return validated, nil
+	return args, nil
 }

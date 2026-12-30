@@ -13,26 +13,26 @@ import (
 type APIStreamFunc func(model Model, context TranscriptContext, options StreamOptions) *AssistantEventStream
 type APIStreamSimpleFunc func(model Model, context TranscriptContext, options SimpleStreamOptions) *AssistantEventStream
 
+// StreamFunc streams a turn with ctx controlling cancellation. The default implementation wraps ai.Stream by setting options.Context = ctx.
+type StreamFunc func(ctx context.Context, model Model, context TranscriptContext, options StreamOptions) *AssistantEventStream
+
 type APIProvider struct {
 	API          API
 	Stream       APIStreamFunc
 	StreamSimple APIStreamSimpleFunc
 }
 
-type ApiProvider = APIProvider
-
 type ProviderRegistration struct {
 	ID           string
 	Name         string
 	BaseURL      string
+	APIKey       string
 	Headers      map[string]string
 	Auth         ProviderAuth
 	Models       []Model
-	Backend      Provider
 	APIs         map[API]APIProvider
 	Stream       APIStreamFunc
 	StreamSimple APIStreamSimpleFunc
-	ChatAPIs     []API
 }
 
 type registeredAPIProvider struct {
@@ -50,8 +50,6 @@ type ModelRegistry struct {
 	credentials    CredentialStore
 	authContext    *AuthContext
 }
-
-type Models = ModelRegistry
 
 func NewModelRegistry() *ModelRegistry {
 	r := &ModelRegistry{
@@ -139,16 +137,16 @@ func (r *ModelRegistry) RegisterModels(models ...Model) error {
 	return nil
 }
 
-func (r *ModelRegistry) RegisterProvider(p ProviderRegistration, sourceID ...string) error {
+func (r *ModelRegistry) RegisterProvider(p ProviderRegistration) error {
+	return r.RegisterProviderSource(p, "")
+}
+
+func (r *ModelRegistry) RegisterProviderSource(p ProviderRegistration, sourceID string) error {
 	if strings.TrimSpace(p.ID) == "" {
 		return NewModelsError(ErrCodeModelValidation, "Provider id is required")
 	}
 	if p.Name == "" {
 		p.Name = p.ID
-	}
-	sid := ""
-	if len(sourceID) > 0 {
-		sid = sourceID[0]
 	}
 	for i := range p.Models {
 		m := p.Models[i]
@@ -171,8 +169,12 @@ func (r *ModelRegistry) RegisterProvider(p ProviderRegistration, sourceID ...str
 	defer r.mu.Unlock()
 	p.Models = nil
 	r.providers[p.ID] = p
-	r.providerSource[p.ID] = sid
+	r.providerSource[p.ID] = sourceID
 	return nil
+}
+
+func (r *ModelRegistry) RegisterCustomProvider(p ProviderRegistration) error {
+	return r.RegisterProvider(p)
 }
 
 func (r *ModelRegistry) UnregisterProviders(sourceID string) {
@@ -283,16 +285,16 @@ func (r *ModelRegistry) SetAuthContext(authCtx AuthContext) {
 	r.mu.Unlock()
 }
 
-func (r *ModelRegistry) RegisterAPIProvider(provider APIProvider, sourceID ...string) error {
+func (r *ModelRegistry) RegisterAPIProvider(provider APIProvider) error {
+	return r.RegisterAPIProviderSource(provider, "")
+}
+
+func (r *ModelRegistry) RegisterAPIProviderSource(provider APIProvider, sourceID string) error {
 	if provider.API == "" || provider.Stream == nil && provider.StreamSimple == nil {
 		return NewModelsError(ErrCodeModelValidation, "API provider requires an api and stream function")
 	}
-	sid := ""
-	if len(sourceID) > 0 {
-		sid = sourceID[0]
-	}
 	r.mu.Lock()
-	r.apiProviders[provider.API] = registeredAPIProvider{provider: provider, sourceID: sid}
+	r.apiProviders[provider.API] = registeredAPIProvider{provider: provider, sourceID: sourceID}
 	r.mu.Unlock()
 	return nil
 }
@@ -419,146 +421,46 @@ func errorEventStream(model Model, err error) *AssistantEventStream {
 	return b.stream
 }
 
-func contextWithOptionalParent(optsCtx context.Context, explicit context.Context) context.Context {
-	if explicit != nil {
-		return explicit
+func (r *ModelRegistry) Stream(model Model, transcript TranscriptContext, options StreamOptions) *AssistantEventStream {
+	if options.Context == nil {
+		options.Context = context.Background()
 	}
-	if optsCtx != nil {
-		return optsCtx
+	return r.dispatch(model, transcript, options, nil)
+}
+
+func (r *ModelRegistry) StreamSimple(model Model, transcript TranscriptContext, options SimpleStreamOptions) *AssistantEventStream {
+	opts := options.ToStreamOptions()
+	if opts.Context == nil {
+		opts.Context = context.Background()
 	}
-	return context.Background()
+	options.Context = opts.Context
+	return r.dispatch(model, transcript, opts, &options)
 }
 
-type parsedStreamCall struct {
-	ctx         context.Context
-	explicitCtx bool
-	model       Model
-	hasModel    bool
-	tc          TranscriptContext
-	streamOpts  StreamOptions
-	simpleOpts  SimpleStreamOptions
-	simple      bool
+func (r *ModelRegistry) Complete(model Model, transcript TranscriptContext, options StreamOptions) (AssistantMessage, error) {
+	return completeAssistantResult(r.Stream(model, transcript, options))
 }
 
-func parseStreamCall(simple bool, args []any) (parsedStreamCall, error) {
-	p := parsedStreamCall{simple: simple}
-	for _, arg := range args {
-		switch v := arg.(type) {
-		case nil:
-			continue
-		case context.Context:
-			p.ctx, p.explicitCtx = v, true
-		case Model:
-			p.model, p.hasModel = v, true
-		case *Model:
-			if v != nil {
-				p.model, p.hasModel = *v, true
-			}
-		case Context:
-			p.tc = NormalizeContext(v)
-		case *Context:
-			if v != nil {
-				p.tc = NormalizeContext(*v)
-			}
-		case TranscriptContext:
-			p.tc = TranscriptContext{Messages: append([]ChatMessage(nil), v.Messages...)}
-		case *TranscriptContext:
-			if v != nil {
-				p.tc = TranscriptContext{Messages: append([]ChatMessage(nil), v.Messages...)}
-			}
-		case []ChatMessage:
-			p.tc = TranscriptContext{Messages: append([]ChatMessage(nil), v...)}
-		case []Message:
-			p.tc = NormalizeContext(Context{Messages: FromLegacyMessages(v)})
-		case StreamOptions:
-			p.streamOpts = v
-			if simple {
-				p.simpleOpts = SimpleOptionsFromStream(v)
-			}
-		case *StreamOptions:
-			if v != nil {
-				p.streamOpts = *v
-				if simple {
-					p.simpleOpts = SimpleOptionsFromStream(*v)
-				}
-			}
-		case SimpleStreamOptions:
-			p.simpleOpts = v
-			p.streamOpts = v.ToStreamOptions()
-		case *SimpleStreamOptions:
-			if v != nil {
-				p.simpleOpts = *v
-				p.streamOpts = v.ToStreamOptions()
-			}
-		default:
-			return p, fmt.Errorf("unsupported stream argument %T", arg)
-		}
-	}
-	if simple {
-		if p.simpleOpts.Reasoning == "" {
-			p.simpleOpts.Reasoning = ThinkingOff
-		}
-		if p.streamOpts.APIKey == "" {
-			p.streamOpts.APIKey = p.simpleOpts.APIKey
-		}
-	}
-	p.ctx = contextWithOptionalParent(p.streamOpts.Context, func() context.Context {
-		if p.explicitCtx {
-			return p.ctx
-		}
-		return nil
-	}())
-	p.streamOpts.Context = p.ctx
-	p.simpleOpts.Context = p.ctx
-	return p, nil
+func (r *ModelRegistry) CompleteSimple(model Model, transcript TranscriptContext, options SimpleStreamOptions) (AssistantMessage, error) {
+	return completeAssistantResult(r.StreamSimple(model, transcript, options))
 }
 
-func (r *ModelRegistry) Stream(args ...any) *AssistantEventStream {
-	return r.runStream(false, args)
-}
-
-func (r *ModelRegistry) StreamSimple(args ...any) *AssistantEventStream {
-	return r.runStream(true, args)
-}
-
-func (r *ModelRegistry) Complete(args ...any) (AssistantMessage, error) {
-	p, err := parseStreamCall(false, args)
+func completeAssistantResult(stream *AssistantEventStream) (AssistantMessage, error) {
+	msg, err := stream.Result()
 	if err != nil {
-		return AssistantMessage{}, err
+		return msg, err
 	}
-	if !p.hasModel {
-		return AssistantMessage{}, errors.New("model is required")
+	switch msg.StopReason {
+	case StopError:
+		if msg.ErrorMessage != "" {
+			return msg, errors.New(msg.ErrorMessage)
+		}
+		return msg, errors.New("model stream error")
+	case StopAborted:
+		return msg, context.Canceled
+	default:
+		return msg, nil
 	}
-	s := r.dispatch(p.model, p.tc, p.streamOpts, nil)
-	return s.Result(p.ctx)
-}
-
-func (r *ModelRegistry) CompleteSimple(args ...any) (AssistantMessage, error) {
-	p, err := parseStreamCall(true, args)
-	if err != nil {
-		return AssistantMessage{}, err
-	}
-	if !p.hasModel {
-		return AssistantMessage{}, errors.New("model is required")
-	}
-	so := p.simpleOpts
-	s := r.dispatch(p.model, p.tc, p.streamOpts, &so)
-	return s.Result(p.ctx)
-}
-
-func (r *ModelRegistry) runStream(simple bool, args []any) *AssistantEventStream {
-	p, err := parseStreamCall(simple, args)
-	if err != nil {
-		return errorEventStream(Model{}, err)
-	}
-	if !p.hasModel {
-		return errorEventStream(Model{}, errors.New("model is required"))
-	}
-	if simple {
-		so := p.simpleOpts
-		return r.dispatch(p.model, p.tc, p.streamOpts, &so)
-	}
-	return r.dispatch(p.model, p.tc, p.streamOpts, nil)
 }
 
 func (r *ModelRegistry) dispatch(model Model, tc TranscriptContext, opts StreamOptions, simple *SimpleStreamOptions) *AssistantEventStream {
@@ -578,6 +480,9 @@ func (r *ModelRegistry) dispatch(model Model, tc TranscriptContext, opts StreamO
 	if hasReg {
 		if opts.BaseURL == "" {
 			opts.BaseURL = reg.BaseURL
+		}
+		if opts.APIKey == "" {
+			opts.APIKey = reg.APIKey
 		}
 		opts.Headers = MergeHeaders(reg.Headers, opts.Headers)
 		if simple != nil {
@@ -638,14 +543,11 @@ func (r *ModelRegistry) dispatch(model Model, tc TranscriptContext, opts StreamO
 		if reg.StreamSimple != nil && simple != nil {
 			return reg.StreamSimple(model, tc, *simple)
 		}
-		if reg.Stream != nil && (len(reg.ChatAPIs) == 0 || apiInList(model.API, reg.ChatAPIs)) {
+		if reg.Stream != nil {
 			if simple != nil {
 				return reg.Stream(model, tc, simple.ToStreamOptions())
 			}
 			return reg.Stream(model, tc, opts)
-		}
-		if reg.Backend != nil {
-			return streamFromLegacyProvider(model, tc, opts, reg.Backend, simple != nil)
 		}
 	}
 	if hasAPI {
@@ -655,6 +557,9 @@ func (r *ModelRegistry) dispatch(model Model, tc TranscriptContext, opts StreamO
 }
 
 func runAPIProvider(p APIProvider, model Model, tc TranscriptContext, opts StreamOptions, simple *SimpleStreamOptions) *AssistantEventStream {
+	if p.API == "" {
+		p.API = model.API
+	}
 	if model.API != p.API {
 		return errorEventStream(model, fmt.Errorf("Mismatched api: %s expected %s", model.API, p.API))
 	}
@@ -679,15 +584,6 @@ func runAPIProvider(p APIProvider, model Model, tc TranscriptContext, opts Strea
 	return p.Stream(model, tc, opts)
 }
 
-func apiInList(api API, list []API) bool {
-	for _, a := range list {
-		if a == api {
-			return true
-		}
-	}
-	return false
-}
-
 func lookupEnvValue(env map[string]string, key string) string {
 	if env != nil {
 		if v := env[key]; v != "" {
@@ -702,54 +598,29 @@ func RegisterModels(models ...Model) error { return defaultRegistry.RegisterMode
 func RegisterBuiltInAPIProviders()         { defaultRegistry.RegisterBuiltInAPIProviders() }
 func ResetAPIProviders()                   { defaultRegistry.ResetAPIProviders() }
 
-func RegisterAPIProvider(provider APIProvider, sourceID ...string) error {
-	return defaultRegistry.RegisterAPIProvider(provider, sourceID...)
+func RegisterAPIProvider(provider APIProvider) error {
+	return defaultRegistry.RegisterAPIProvider(provider)
 }
 
-func RegisterApiProvider(provider APIProvider, sourceID ...string) error {
-	return RegisterAPIProvider(provider, sourceID...)
+func RegisterAPIProviderSource(provider APIProvider, sourceID string) error {
+	return defaultRegistry.RegisterAPIProviderSource(provider, sourceID)
 }
 
 func GetAPIProvider(api API) (APIProvider, bool) { return defaultRegistry.GetAPIProvider(api) }
-func GetApiProvider(api API) (APIProvider, bool) { return GetAPIProvider(api) }
 func GetAPIProviders() []APIProvider             { return defaultRegistry.GetAPIProviders() }
-func GetApiProviders() []APIProvider             { return GetAPIProviders() }
 
 func UnregisterAPIProviders(sourceID string) { defaultRegistry.UnregisterAPIProviders(sourceID) }
-func UnregisterApiProviders(sourceID string) { UnregisterAPIProviders(sourceID) }
 
-func RegisterProvider(args ...any) error {
-	var p ProviderRegistration
-	var sourceID string
-	for _, arg := range args {
-		switch v := arg.(type) {
-		case ProviderRegistration:
-			p = v
-		case *ProviderRegistration:
-			if v != nil {
-				p = *v
-			}
-		case string:
-			if p.ID == "" {
-				p.ID = v
-			} else {
-				sourceID = v
-			}
-		case Provider:
-			p.Backend = v
-		case []Model:
-			p.Models = v
-		case map[API]APIProvider:
-			p.APIs = v
-		default:
-			return fmt.Errorf("unsupported provider registration argument %T", arg)
-		}
-	}
-	return defaultRegistry.RegisterProvider(p, sourceID)
+func RegisterProvider(p ProviderRegistration) error {
+	return defaultRegistry.RegisterProvider(p)
 }
 
-func RegisterCustomProvider(p ProviderRegistration, sourceID ...string) error {
-	return defaultRegistry.RegisterProvider(p, sourceID...)
+func RegisterProviderSource(p ProviderRegistration, sourceID string) error {
+	return defaultRegistry.RegisterProviderSource(p, sourceID)
+}
+
+func RegisterCustomProvider(p ProviderRegistration) error {
+	return defaultRegistry.RegisterCustomProvider(p)
 }
 
 func GetModel(provider, id string) *Model           { return defaultRegistry.GetModel(provider, id) }
@@ -761,11 +632,17 @@ func GetBuiltinModels(provider ...string) []Model   { return GetModels(provider.
 func GetBuiltinProviders() []string                 { return GetProviders() }
 func SetCredentialStore(store CredentialStore)      { defaultRegistry.SetCredentialStore(store) }
 
-func Stream(args ...any) *AssistantEventStream       { return defaultRegistry.Stream(args...) }
-func StreamSimple(args ...any) *AssistantEventStream { return defaultRegistry.StreamSimple(args...) }
-func Complete(args ...any) (AssistantMessage, error) { return defaultRegistry.Complete(args...) }
-func CompleteSimple(args ...any) (AssistantMessage, error) {
-	return defaultRegistry.CompleteSimple(args...)
+func Stream(model Model, context TranscriptContext, options StreamOptions) *AssistantEventStream {
+	return defaultRegistry.Stream(model, context, options)
+}
+func StreamSimple(model Model, context TranscriptContext, options SimpleStreamOptions) *AssistantEventStream {
+	return defaultRegistry.StreamSimple(model, context, options)
+}
+func Complete(model Model, context TranscriptContext, options StreamOptions) (AssistantMessage, error) {
+	return defaultRegistry.Complete(model, context, options)
+}
+func CompleteSimple(model Model, context TranscriptContext, options SimpleStreamOptions) (AssistantMessage, error) {
+	return defaultRegistry.CompleteSimple(model, context, options)
 }
 
 func builtinModelCatalog() []Model {

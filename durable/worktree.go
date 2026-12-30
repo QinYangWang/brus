@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
@@ -137,7 +136,7 @@ func (j job) beginWorktreeRun(t *sql.Tx, key, prompt, parentWorkdir string) erro
 	if _, e := t.Exec("INSERT INTO run(id,session,key,prompt,status,workdir) VALUES(?,?,?,?,'running',?)", j.Run, j.Session, key, prompt, parentWorkdir); e != nil {
 		return e
 	}
-	if e := j.entry(t, ai.Message{Role: "user", Content: prompt}, 0, ""); e != nil {
+	if e := j.entry(t, userTextMessage(prompt), 0, ""); e != nil {
 		return e
 	}
 	if e := j.event(t, "run.started", ""); e != nil {
@@ -225,7 +224,14 @@ func (s *step) toolErrorDone(t *sql.Tx, callID, msg string) error {
 	if _, err := t.Exec("UPDATE task SET state='done' WHERE id=?", s.ID); err != nil {
 		return err
 	}
-	if err := s.entry(t, ai.Message{Role: "tool", CallID: callID, Content: msg}, 0, ""); err != nil {
+	toolName := ""
+	var rawInput string
+	if err := t.QueryRow("SELECT input FROM task WHERE id=?", s.ID).Scan(&rawInput); err == nil {
+		if c, err := parseToolCall(rawInput); err == nil {
+			toolName = c.Name
+		}
+	}
+	if err := s.entry(t, toolResultMessage(callID, toolName, msg, true), 0, ""); err != nil {
 		return err
 	}
 	if err := s.event(t, "tool.failed", msg); err != nil {

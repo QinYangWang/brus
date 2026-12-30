@@ -18,7 +18,7 @@ func recallCallLabels(t *sql.Tx, sessionID string) map[string]string {
 		SELECT id,parent_id FROM entry WHERE session=? AND id=(SELECT leaf_id FROM session WHERE id=?)
 		UNION ALL SELECT e.id,e.parent_id FROM entry e JOIN chain c ON e.id=c.parent_id WHERE e.session=?)
 		SELECT coalesce(l.body,e.body) FROM chain c JOIN entry e ON c.id=e.id LEFT JOIN large_output l ON l.entry=e.id
-		WHERE json_extract(coalesce(l.body,e.body),'$.role')='assistant' AND coalesce(l.body,e.body) LIKE '%"tool_calls":%'`,
+		WHERE json_extract(coalesce(l.body,e.body),'$.role')='assistant'`,
 		sessionID, sessionID, sessionID)
 	if err != nil {
 		return labels
@@ -29,22 +29,22 @@ func recallCallLabels(t *sql.Tx, sessionID string) map[string]string {
 		if rows.Scan(&raw) != nil {
 			continue
 		}
-		var m ai.Message
-		if json.Unmarshal([]byte(raw), &m) != nil {
+		m, err := ai.UnmarshalMessage([]byte(raw))
+		if err != nil {
 			continue
 		}
-		for _, tc := range m.Calls {
-			if tc.ID == "" || tc.Function.Name == "" {
+		for _, tc := range assistantToolCalls(m) {
+			if tc.ID == "" || tc.Name == "" {
 				continue
 			}
-			lbl := tc.Function.Name
+			lbl := tc.Name
 			var arg struct {
 				Path    string `json:"path"`
 				Symbol  string `json:"symbol"`
 				Query   string `json:"query"`
 				Command string `json:"command"`
 			}
-			if json.Unmarshal([]byte(tc.Function.Arguments), &arg) == nil {
+			if json.Unmarshal([]byte(tc.RawArguments()), &arg) == nil {
 				switch {
 				case arg.Path != "" && arg.Symbol != "":
 					lbl += " " + arg.Path + "#" + arg.Symbol
@@ -63,7 +63,7 @@ func recallCallLabels(t *sql.Tx, sessionID string) map[string]string {
 }
 
 func formatRecallOrigin(role, callID string, callLabels map[string]string) string {
-	if role == "tool" {
+	if role == "toolResult" || role == "tool" {
 		if lbl := callLabels[callID]; lbl != "" {
 			return "[tool:" + lbl + "] "
 		}
@@ -94,23 +94,28 @@ func (r *Runtime) contextQuery(ctx context.Context, s step, action, q string) (s
 			callLabels := recallCallLabels(t, s.Session)
 			if strings.HasPrefix(trimmed, "#") {
 				if id, perr := strconv.ParseInt(strings.TrimPrefix(trimmed, "#"), 10, 64); perr == nil && id > 0 {
-					var role, callID, txt string
+					var raw string
 					qerr := t.QueryRow(`WITH RECURSIVE chain(id,parent_id) AS (
 						SELECT id,parent_id FROM entry WHERE session=? AND id=(SELECT leaf_id FROM session WHERE id=?)
 						UNION ALL SELECT e.id,e.parent_id FROM entry e JOIN chain c ON e.id=c.parent_id WHERE e.session=?)
-						SELECT coalesce(json_extract(coalesce(l.body,e.body),'$.role'),''),
-						       coalesce(json_extract(coalesce(l.body,e.body),'$.tool_call_id'),''),
-						       coalesce(json_extract(coalesce(l.body,e.body),'$.content'),'')
+						SELECT coalesce(l.body,e.body)
 						FROM chain c JOIN entry e ON c.id=e.id LEFT JOIN large_output l ON l.entry=e.id
-						WHERE e.id=? LIMIT 1`, s.Session, s.Session, s.Session, id).Scan(&role, &callID, &txt)
-					if qerr == sql.ErrNoRows || txt == "" {
-						out = "no matches"
-						return nil
-					}
-					if qerr != nil {
+						WHERE e.id=? LIMIT 1`, s.Session, s.Session, s.Session, id).Scan(&raw)
+					if qerr != nil && qerr != sql.ErrNoRows {
 						return qerr
 					}
-					out = fmt.Sprintf("#%d %s%s", id, formatRecallOrigin(role, callID, callLabels), clipText(txt, 4000))
+					if qerr == nil {
+						if m, err := ai.UnmarshalMessage([]byte(raw)); err == nil && ai.MessageText(m) != "" {
+							callID := ""
+							if tr, ok := ai.AsToolResult(m); ok {
+								callID = tr.ToolCallID
+							}
+							txt := ai.MessageText(m)
+							out = fmt.Sprintf("#%d %s%s", id, formatRecallOrigin(m.GetRole(), callID, callLabels), clipText(txt, 4000))
+							return nil
+						}
+					}
+					out = "no matches"
 					return nil
 				}
 			}
@@ -118,22 +123,12 @@ func (r *Runtime) contextQuery(ctx context.Context, s step, action, q string) (s
 			if terr != nil {
 				return terr
 			}
-			clauses := make([]string, len(terms))
-			args := []any{s.Session, s.Session, s.Session}
-			for i, term := range terms {
-				clauses[i] = "instr(lower(txt),lower(?))>0"
-				args = append(args, term)
-			}
-			// Search content only, never tool arguments, reasoning or image payloads.
 			rows, e := t.Query(`WITH RECURSIVE chain(id,parent_id) AS (
  SELECT id,parent_id FROM entry WHERE session=? AND id=(SELECT leaf_id FROM session WHERE id=?)
  UNION ALL SELECT e.id,e.parent_id FROM entry e JOIN chain c ON e.id=c.parent_id WHERE e.session=?)
- SELECT e.id,
-        coalesce(json_extract(coalesce(l.body,e.body),'$.role'),''),
-        coalesce(json_extract(coalesce(l.body,e.body),'$.tool_call_id'),''),
-        json_extract(coalesce(l.body,e.body),'$.content') AS txt
+ SELECT e.id, coalesce(l.body,e.body)
  FROM chain c JOIN entry e ON c.id=e.id LEFT JOIN large_output l ON l.entry=e.id
- WHERE `+strings.Join(clauses, " AND ")+` ORDER BY e.id DESC LIMIT 40`, args...)
+ ORDER BY e.id DESC`, s.Session, s.Session, s.Session)
 			if e != nil {
 				return e
 			}
@@ -146,9 +141,22 @@ func (r *Runtime) contextQuery(ctx context.Context, s step, action, q string) (s
 			var hits []recallHit
 			for rows.Next() {
 				var h recallHit
-				if err := rows.Scan(&h.id, &h.role, &h.callID, &h.txt); err != nil {
+				var raw string
+				if err := rows.Scan(&h.id, &raw); err != nil {
 					rows.Close()
 					return err
+				}
+				m, err := ai.UnmarshalMessage([]byte(raw))
+				if err != nil {
+					continue
+				}
+				h.txt = ai.MessageText(m)
+				if h.txt == "" {
+					continue
+				}
+				h.role = m.GetRole()
+				if tr, ok := ai.AsToolResult(m); ok {
+					h.callID = tr.ToolCallID
 				}
 				lowerTxt := strings.ToLower(h.txt)
 				all := true

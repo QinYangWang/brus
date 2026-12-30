@@ -305,7 +305,7 @@ func findCutPoint(entries []Entry, startIdx, endIdx, keepRecentTokens int) cutPo
 		if entries[i].Kind == "compaction" || entries[i].Kind == "branch_summary" {
 			continue
 		}
-		role := entries[i].Message.Role
+		role := messageRole(entries[i].Message)
 		if role == "user" || role == "assistant" {
 			valid = append(valid, i)
 		}
@@ -344,9 +344,9 @@ func findCutPoint(entries []Entry, startIdx, endIdx, keepRecentTokens int) cutPo
 	}
 	turnStart := -1
 	isSplit := false
-	if cutIdx >= startIdx && cutIdx < endIdx && entries[cutIdx].Message.Role != "user" {
+	if cutIdx >= startIdx && cutIdx < endIdx && messageRole(entries[cutIdx].Message) != "user" {
 		for j := cutIdx - 1; j >= startIdx; j-- {
-			if entries[j].Kind != "compaction" && entries[j].Message.Role == "user" {
+			if entries[j].Kind != "compaction" && messageRole(entries[j].Message) == "user" {
 				turnStart = j
 				isSplit = true
 				break
@@ -362,12 +362,12 @@ func findCutPoint(entries []Entry, startIdx, endIdx, keepRecentTokens int) cutPo
 
 // extractToolFileOps records cumulative read and modified file paths from
 // summarized tool calls so the model never needs to re-discover touched files.
-func extractToolFileOps(msgs []ai.Message, readSet, modSet map[string]bool) {
+func extractToolFileOps(msgs []ai.ChatMessage, readSet, modSet map[string]bool) {
 	for _, m := range msgs {
-		if m.Role != "assistant" {
+		if messageRole(m) != "assistant" {
 			continue
 		}
-		for _, tc := range m.Calls {
+		for _, tc := range assistantToolCalls(m) {
 			var a struct {
 				Path     string   `json:"path"`
 				Paths    []string `json:"paths"`
@@ -375,10 +375,10 @@ func extractToolFileOps(msgs []ai.Message, readSet, modSet map[string]bool) {
 					Path string `json:"path"`
 				} `json:"sections"`
 			}
-			if json.Unmarshal([]byte(tc.Function.Arguments), &a) != nil {
+			if json.Unmarshal([]byte(tc.RawArguments()), &a) != nil {
 				continue
 			}
-			switch tc.Function.Name {
+			switch tc.Name {
 			case "read", "code":
 				if p := strings.TrimSpace(a.Path); p != "" {
 					readSet[p] = true
@@ -558,20 +558,25 @@ func projectBranchFactsWithMeta(t *sql.Tx, sessionID string, leafID int64) (Bran
 			modifiedPaths = appendUnique(modifiedPaths, paths...)
 		}
 
-		tRows, err := t.Query(`SELECT json_extract(input,'$.function.name'), json_extract(input,'$.function.arguments')
+		tRows, err := t.Query(`SELECT input
 			FROM task WHERE run=? AND kind='tool' AND state='done' ORDER BY rowid`, runID)
 		if err == nil {
 			for tRows.Next() {
-				var name, raw sql.NullString
-				if tRows.Scan(&name, &raw) != nil {
+				var rawInput string
+				if tRows.Scan(&rawInput) != nil {
 					continue
 				}
-				switch name.String {
-				case "bash", "shell":
+				tc, perr := parseToolCall(rawInput)
+				if perr != nil {
+					continue
+				}
+				raw := tc.RawArguments()
+				switch tc.Name {
+				case "bash":
 					var a struct {
 						Command string `json:"command"`
 					}
-					if json.Unmarshal([]byte(raw.String), &a) == nil && strings.TrimSpace(a.Command) != "" {
+					if json.Unmarshal([]byte(raw), &a) == nil && strings.TrimSpace(a.Command) != "" {
 						recentCmds = appendUnique(recentCmds, "Ran: "+clipPreview(a.Command, 100))
 					}
 				case "read", "code":
@@ -582,7 +587,7 @@ func projectBranchFactsWithMeta(t *sql.Tx, sessionID string, leafID int64) (Bran
 						Symbol   string `json:"symbol"`
 						Action   string `json:"action"`
 					}
-					if json.Unmarshal([]byte(raw.String), &a) == nil {
+					if json.Unmarshal([]byte(raw), &a) == nil {
 						if a.Path != "" {
 							target := a.Path
 							if a.Symbol != "" {
@@ -726,9 +731,8 @@ func persistedStateFull(t *sql.Tx, id int64) (st BranchState, summaryMD string, 
 	if summaryMD == "" {
 		var body string
 		if t.QueryRow("SELECT coalesce(body,'') FROM entry WHERE id=?", id).Scan(&body) == nil && body != "" {
-			var m ai.Message
-			if json.Unmarshal([]byte(body), &m) == nil && m.Content != "" {
-				summaryMD = unwrapCompactionSummary(m.Content)
+			if m, err := unmarshalChatMessage([]byte(body)); err == nil && ai.MessageText(m) != "" {
+				summaryMD = unwrapCompactionSummary(ai.MessageText(m))
 			}
 		}
 	}
@@ -777,49 +781,56 @@ func compactState(st BranchState) BranchState {
 // summarizer sees structured text rather than live chat-completion tool turns.
 // Reasoning/thinking blocks are intentionally omitted, and oversized middle
 // segments condense while keeping the first 35% and last 65%.
-func buildCompactionTranscript(msgs []ai.Message, budget int) string {
+func buildCompactionTranscript(msgs []ai.ChatMessage, budget int) string {
 	callLabels := map[string]string{}
 	for _, m := range msgs {
-		for _, tc := range m.Calls {
-			if tc.ID == "" || tc.Function.Name == "" {
+		for _, tc := range assistantToolCalls(m) {
+			if tc.ID == "" || tc.Name == "" {
 				continue
 			}
-			callLabels[tc.ID] = compactionCallLabel(tc.Function.Name, tc.Function.Arguments)
+			callLabels[tc.ID] = compactionCallLabel(tc.Name, tc.RawArguments())
 		}
 	}
 	var blocks []string
 	total := 0
 	for _, m := range msgs {
-		if m.Role == "system" {
+		role := messageRole(m)
+		text := ai.MessageText(m)
+		calls := assistantToolCalls(m)
+		if role == "system" {
 			continue
 		}
 		var parts []string
-		switch m.Role {
+		switch role {
 		case "user":
-			if c := strings.TrimSpace(m.Content); c != "" {
+			if c := strings.TrimSpace(text); c != "" {
 				parts = append(parts, "[User]: "+clipMultiline(c, 2400))
 			}
 		case "assistant":
-			if c := strings.TrimSpace(m.Content); c != "" {
+			if c := strings.TrimSpace(text); c != "" {
 				parts = append(parts, "[Assistant]: "+clipMultiline(c, 2400))
 			}
-			if len(m.Calls) > 0 {
-				calls := make([]string, 0, len(m.Calls))
-				for _, tc := range m.Calls {
+			if len(calls) > 0 {
+				labels := make([]string, 0, len(calls))
+				for _, tc := range calls {
 					if lbl := callLabels[tc.ID]; lbl != "" {
-						calls = append(calls, lbl)
-					} else if tc.Function.Name != "" {
-						calls = append(calls, tc.Function.Name)
+						labels = append(labels, lbl)
+					} else if tc.Name != "" {
+						labels = append(labels, tc.Name)
 					}
 				}
-				if len(calls) > 0 {
-					parts = append(parts, "[Assistant tool calls]: "+strings.Join(calls, "; "))
+				if len(labels) > 0 {
+					parts = append(parts, "[Assistant tool calls]: "+strings.Join(labels, "; "))
 				}
 			}
-		case "tool":
-			if c := clipMultiline(m.Content, toolResultSerializeMaxRune); c != "" {
+		case "toolResult":
+			if c := clipMultiline(text, toolResultSerializeMaxRune); c != "" {
 				hdr := "[Tool result]"
-				if lbl := callLabels[m.CallID]; lbl != "" {
+				callID := ""
+				if tr, ok := ai.AsToolResult(m); ok {
+					callID = tr.ToolCallID
+				}
+				if lbl := callLabels[callID]; lbl != "" {
 					hdr = "[Tool result (" + lbl + ")]"
 				}
 				parts = append(parts, hdr+": "+c)
@@ -1187,26 +1198,27 @@ func projectCompactionSeed(t *sql.Tx, sessionID string, leafID int64) (BranchSta
 }
 
 func (r *Runtime) callCompactionSummarizer(ctx context.Context, model, promptBody string) (string, ai.Usage, bool) {
-	eng := r.engineSnapshot()
-	res, err := eng.Generate(ctx, ai.Request{
-		Model:           model,
-		Messages:        []ai.Message{{Role: "user", Content: summarizationSystemPrompt + "\n\n" + promptBody}},
-		Effort:          "low",
-		DisableTools:    true,
-		MaxOutputTokens: refinerMaxOutputTokens,
-	}, func(string) error { return nil })
-	if err != nil {
+	ep, ok := r.modelEndpoint(model)
+	if !ok {
 		return "", ai.Usage{}, false
 	}
-	// Pi guardrail: never persist a token-truncated summary as a checkpoint.
-	if res.Stop == "length" {
-		return "", res.Usage, false
+	opts := ep.Options
+	opts.MaxTokens = refinerMaxOutputTokens
+	opts.ThinkingLevel = ai.ThinkingLow
+	ep.Options = opts
+	tc := ai.NormalizeContext(ai.Context{Messages: []ai.ChatMessage{userTextMessage(summarizationSystemPrompt + "\n\n" + promptBody)}})
+	msg, err := modelEndpointMessage(ctx, ep, tc)
+	if err != nil {
+		return "", msg.Usage, false
 	}
-	text := strings.TrimSpace(res.Message.Content)
+	if msg.StopReason == ai.StopLength {
+		return "", msg.Usage, false
+	}
+	text := strings.TrimSpace(msg.Text())
 	if text == "" {
-		return "", res.Usage, false
+		return "", msg.Usage, false
 	}
-	return text, res.Usage, true
+	return text, msg.Usage, true
 }
 
 // maybeCompact implements Pi's cut-point compaction strictly OUTSIDE SQLite
@@ -1277,7 +1289,7 @@ func (r *Runtime) compactSession(ctx context.Context, sessionID, instructions st
 				return err
 			}
 		}
-		messages := make([]ai.Message, len(entries))
+		messages := make([]ai.ChatMessage, len(entries))
 		for i, e := range entries {
 			messages[i] = e.Message
 		}
@@ -1308,11 +1320,11 @@ func (r *Runtime) compactSession(ctx context.Context, sessionID, instructions st
 		}
 		return "", err
 	}
-	var msg ai.Message
-	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+	msg, err := unmarshalChatMessage([]byte(raw))
+	if err != nil {
 		return "", err
 	}
-	return unwrapCompactionSummary(msg.Content), nil
+	return unwrapCompactionSummary(ai.MessageText(msg)), nil
 }
 
 func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, instructions string) error {
@@ -1328,8 +1340,8 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 	}
 	// Defer automatic compaction while a fresh tool screenshot awaits inspection.
 	if !s.forceCompact {
-		for i := len(s.messages) - 1; i >= 0 && s.messages[i].Role == "tool"; i-- {
-			if len(s.messages[i].Images) > 0 {
+		for i := len(s.messages) - 1; i >= 0 && messageRole(s.messages[i]) == "toolResult"; i-- {
+			if hasImages(s.messages[i]) {
 				return nil
 			}
 		}
@@ -1367,7 +1379,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 		// cut point after startIdx, or summarize the entire segment if none exists.
 		lastValid := -1
 		for i := len(s.entries) - 1; i > startIdx; i-- {
-			if s.entries[i].Kind != "compaction" && (s.entries[i].Message.Role == "user" || s.entries[i].Message.Role == "assistant") {
+			if s.entries[i].Kind != "compaction" && (messageRole(s.entries[i].Message) == "user" || messageRole(s.entries[i].Message) == "assistant") {
 				lastValid = i
 				break
 			}
@@ -1377,9 +1389,9 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 			cut.firstKeptIdx = cutIdx
 			cut.turnStartIdx = -1
 			cut.isSplitTurn = false
-			if s.entries[cutIdx].Message.Role != "user" {
+			if messageRole(s.entries[cutIdx].Message) != "user" {
 				for j := cutIdx - 1; j >= startIdx; j-- {
-					if s.entries[j].Kind != "compaction" && s.entries[j].Message.Role == "user" {
+					if s.entries[j].Kind != "compaction" && messageRole(s.entries[j].Message) == "user" {
 						cut.turnStartIdx = j
 						cut.isSplitTurn = true
 						break
@@ -1397,7 +1409,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 		return nil
 	}
 
-	summarizedMsgs := make([]ai.Message, 0, cutIdx-startIdx)
+	summarizedMsgs := make([]ai.ChatMessage, 0, cutIdx-startIdx)
 	for i := startIdx; i < cutIdx; i++ {
 		if s.entries[i].Kind == "compaction" {
 			continue
@@ -1443,7 +1455,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 	if prevSummary == "" {
 		for _, e := range s.entries {
 			if e.Kind == "compaction" {
-				prevSummary = unwrapCompactionSummary(e.Message.Content)
+				prevSummary = unwrapCompactionSummary(ai.MessageText(e.Message))
 				break
 			}
 		}
@@ -1536,7 +1548,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 			var historyMD string
 			historyOK := true
 			if cut.turnStartIdx > startIdx {
-				var histMsgs []ai.Message
+				var histMsgs []ai.ChatMessage
 				for i := startIdx; i < cut.turnStartIdx; i++ {
 					if s.entries[i].Kind != "compaction" {
 						histMsgs = append(histMsgs, s.entries[i].Message)
@@ -1562,7 +1574,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 			}
 
 			if historyOK {
-				var prefixMsgs []ai.Message
+				var prefixMsgs []ai.ChatMessage
 				for i := cut.turnStartIdx; i < cutIdx; i++ {
 					if s.entries[i].Kind != "compaction" {
 						prefixMsgs = append(prefixMsgs, s.entries[i].Message)
@@ -1668,7 +1680,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 		if !curLeaf.Valid || curLeaf.Int64 != s.leafID {
 			return nil
 		}
-		entryID, err := s.entryKind(t, "compaction", ai.Message{Role: "user", Content: fullSummary}, 0, "compaction")
+		entryID, err := s.entryKind(t, "compaction", userTextMessage(fullSummary), 0, "compaction")
 		if err != nil {
 			return err
 		}
@@ -1706,12 +1718,9 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 			return err
 		}
 		s.entries = make([]Entry, 0, len(entries))
-		s.messages = make([]ai.Message, 0, len(entries))
+		s.messages = make([]ai.ChatMessage, 0, len(entries))
 		for _, v := range entries {
-			if v.RunID != s.Run && v.Message.Role == "assistant" && v.Message.Reasoning != "" && v.Message.ReasoningSignature == "" {
-				v.Message.Reasoning = ""
-				v.Message.ReasoningField = ""
-			}
+			v.Message = stripUnsignedThinking(v.Message)
 			s.entries = append(s.entries, v)
 			s.messages = append(s.messages, v.Message)
 		}
@@ -1726,7 +1735,7 @@ func (r *Runtime) maybeCompactWithInstructions(ctx context.Context, s *step, ins
 	})
 }
 
-func estimateMessageTokens(msgs []ai.Message) int {
+func estimateMessageTokens(msgs []ai.ChatMessage) int {
 	total := 0
 	for _, m := range msgs {
 		total += messageEstTokens(m)
@@ -1747,7 +1756,7 @@ func projectedCompactableTokens(t *sql.Tx, entries []Entry, compactID int64) int
 		if v.Kind == "compaction" {
 			continue
 		}
-		if firstKeptID > 0 && v.ID > 0 && v.ID < firstKeptID && len(v.Message.Images) > 0 {
+		if firstKeptID > 0 && v.ID > 0 && v.ID < firstKeptID && hasImages(v.Message) {
 			continue
 		}
 		total += entryEstTokens(v)

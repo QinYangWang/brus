@@ -98,6 +98,16 @@ func (s scoped) DeleteSession(context.Context, string) error {
 	return denied
 }
 func (s scoped) Abort(c context.Context, id string) error { return s.control(c, id, false, false) }
+func (s scoped) StopProcess(ctx context.Context, sessionID, taskID string) error {
+	if err := s.check(ctx, sessionID); err != nil {
+		return err
+	}
+	processes, ok := s.Client.(client.ProcessClient)
+	if !ok {
+		return denied
+	}
+	return processes.StopProcess(ctx, sessionID, taskID)
+}
 func (s scoped) Decide(c context.Context, id string, yes bool) error {
 	return s.control(c, id, true, yes)
 }

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/QinYangWang/brus/desktop/dogart"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/egoist/mygo/ui"
 )
 

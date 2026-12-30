@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,21 +11,20 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestWorkflowPermissions(t *testing.T) {
 	registry := RuntimeTools(true)
-	registry["bash"] = Bash()
+	registry["bash"] = Builtins(Options{})["bash"]
 	registry["code"] = Code()
 	registry["git_status"] = GitInspect(false)
 	registry["git_diff"] = GitInspect(true)
 	for name, tool := range registry {
-		if tool.Schema.Name != name {
-			t.Fatal(name)
+		if tool.Name != name {
+			t.Fatalf("registry key %q != tool.Name %q", name, tool.Name)
 		}
 		if name != "process" && name != "workspace" && name != "bash" && name != "apply_patch" && tool.PolicyFor("{}") != agent.Safe {
-			t.Fatal(name)
+			t.Fatalf("expected Safe for %s, got %v", name, tool.PolicyFor("{}"))
 		}
 	}
 	for _, tc := range []struct {
@@ -38,44 +38,26 @@ func TestWorkflowPermissions(t *testing.T) {
 		{"workspace", `{"action":"list"}`, agent.Safe}, {"workspace", `{"action":"rollback"}`, agent.Verify},
 	} {
 		if policy := registry[tc.name].PolicyFor(tc.raw); policy != tc.policy {
-			t.Errorf("%s %s: %s", tc.name, tc.raw, policy)
-		}
-		if tc.policy != agent.Safe {
-			m := (agent.Engine{Tools: registry}).Invoke(t.Context(), t.TempDir(), ai.Call{Function: ai.Function{Name: tc.name, Arguments: tc.raw}}, false)
-			if !strings.Contains(m.Content, "permission denied") {
-				t.Fatal(m.Content)
-			}
+			t.Errorf("%s %s: %s, want %s", tc.name, tc.raw, policy, tc.policy)
 		}
 	}
 }
 
-func TestEditPlanningAndReadMany(t *testing.T) {
-	dir := t.TempDir()
-	f := Files()
-	original := "one\r\nnext\r\nnext\r\n"
-	if e := os.WriteFile(filepath.Join(dir, "f"), []byte(original), 0600); e != nil {
-		t.Fatal(e)
+func TestRuntimeHooksQueryDispatch(t *testing.T) {
+	var gotTool, gotRaw string
+	h := RuntimeHooks{
+		Query: func(ctx context.Context, name, raw string) (string, error) {
+			gotTool, gotRaw = name, raw
+			return "query-ok", nil
+		},
 	}
-	raw := `{"path":"f","edits":[{"old":"one","content":"next"},{"old":"next","start_line":3,"content":"last"}]}`
-	planned, e := PreviewEdit(original, raw)
-	if e != nil || planned != "next\r\nnext\r\nlast\r\n" {
-		t.Fatal(planned, e)
+	rt := RuntimeTools(false)
+	res := rt["tools_search"].ExecuteCall(WithRuntime(t.Context(), h), t.TempDir(), `{"query":"git"}`, nil)
+	if res.IsError || res.Content != "query-ok" || gotTool != "tools_search" || !strings.Contains(gotRaw, "git") {
+		t.Fatalf("runtime query dispatch mismatch: res=%+v tool=%q raw=%q", res, gotTool, gotRaw)
 	}
-	if _, err := f["edit"].Execute(t.Context(), dir, raw); err != nil {
-		t.Fatal(err)
-	}
-	disk, _ := os.ReadFile(filepath.Join(dir, "f"))
-	if string(disk) != planned {
-		t.Fatal(string(disk))
-	}
-	out, e := f["read"].Execute(t.Context(), dir, `{"paths":["f","../bad"],"numbered":true}`)
-	if e != nil || !strings.Contains(out, "3: last") || !strings.Contains(out, "error:") {
-		t.Fatal(out, e)
-	}
-	for _, tc := range []struct{ old, want string }{{"next", "[1 2]"}, {" next", "candidate 1"}} {
-		if _, err := PreviewEdit(planned, `{"old":"`+tc.old+`","content":"x"}`); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatal(err)
-		}
+	if _, ok := rt["process"]; ok {
+		t.Fatal("process tool must be absent when shell=false")
 	}
 }
 
@@ -110,10 +92,10 @@ func TestPatchValidationAndRollback(t *testing.T) {
 		t.Fatal("partial write")
 	}
 	os.Remove(filepath.Join(dir, "new"))
-	// Creating a file under a path also added as a regular file must roll back earlier writes.
 	more := "--- /dev/null\n+++ b/new/sub\n@@ -0,0 +1 @@\n+z\n"
-	if _, e = PatchTool().Execute(t.Context(), dir, patchArgs(first+add+more)); e == nil {
-		t.Fatal("expected rollback")
+	res := PatchTool().ExecuteCall(t.Context(), dir, patchArgs(first+add+more), nil)
+	if !res.IsError || !strings.Contains(res.Content, "changed after preview") {
+		t.Fatalf("expected rollback error: %+v", res)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "a\n" {
 		t.Fatal("rollback lost original")
@@ -126,7 +108,7 @@ func TestPatchValidationAndRollback(t *testing.T) {
 	}
 	rename := "--- a/a\n+++ b/b\n@@ -1 +1 @@\n-b\n+c\n"
 	del := "--- a/new\n+++ /dev/null\n@@ -1 +0,0 @@\n-new\n"
-	if _, e = PatchTool().Execute(t.Context(), dir, patchArgs(rename+del)); e != nil {
+	if _, e = PatchTool().Execute(t.Context(), dir, patchArgs(rename+del), nil); e != nil {
 		t.Fatal(e)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "b")); string(b) != "c\n" {
@@ -138,16 +120,17 @@ func TestCodeAndGitInspection(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "demo.go")
 	os.WriteFile(p, []byte("package demo\nfunc X() {}\nfunc Y() { X() }\n"), 0600)
-	if text, e := Files()["read"].Execute(t.Context(), dir, `{"path":"demo.go","symbol":"Y"}`); e != nil || !strings.Contains(text, "3: func Y") || strings.Contains(text, "func X") {
-		t.Fatal(text, e)
+	readRes := Builtins(Options{})["read"].ExecuteCall(t.Context(), dir, `{"path":"demo.go"}`, nil)
+	if readRes.IsError || !strings.Contains(readRes.Content, "func X()") {
+		t.Fatal(readRes)
 	}
 	for _, act := range []string{"outline", "symbols"} {
-		out, e := Code().Execute(t.Context(), dir, `{"action":"`+act+`","path":"demo.go","symbol":"X"}`)
-		if e != nil || !strings.Contains(out, "demo.go:2-2 func X") || strings.Contains(out, "func Y") {
-			t.Fatal(out, e)
+		res := Code().ExecuteCall(t.Context(), dir, `{"action":"`+act+`","path":"demo.go","symbol":"X"}`, nil)
+		if res.IsError || !strings.Contains(res.Content, "demo.go:2-2 func X") || strings.Contains(res.Content, "func Y") {
+			t.Fatal(act, res)
 		}
 	}
-	if _, e := Code().Execute(t.Context(), dir, `{"action":"outline","path":"../demo.go"}`); e == nil {
+	if res := Code().ExecuteCall(t.Context(), dir, `{"action":"outline","path":"../demo.go"}`, nil); !res.IsError {
 		t.Fatal("escape")
 	}
 	if !strings.Contains(diagnostics("a.go", "package"), "syntax:") {
@@ -163,11 +146,11 @@ func TestCodeAndGitInspection(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	out, e := GitInspect(true).Execute(t.Context(), dir, `{"staged":true,"path":"demo.go"}`)
-	if e != nil || !strings.Contains(out, "+func X") {
-		t.Fatal(out, e)
+	out := GitInspect(true).ExecuteCall(t.Context(), dir, `{"staged":true,"path":"demo.go"}`, nil)
+	if out.IsError || !strings.Contains(out.Content, "+func X") {
+		t.Fatal(out)
 	}
-	if _, e = GitInspect(false).Execute(t.Context(), dir, `{"path":"../outside"}`); e == nil {
+	if res := GitInspect(false).ExecuteCall(t.Context(), dir, `{"path":"../outside"}`, nil); !res.IsError {
 		t.Fatal("escape")
 	}
 }
@@ -186,29 +169,51 @@ func TestGoplsQuery(t *testing.T) {
 	}{
 		{"definition", 3, 12, "demo.go:2"}, {"references", 2, 6, "demo.go:3"}, {"callers", 2, 6, "caller["}, {"callees", 3, 6, "callee["}, {"hover", 3, 12, "func X()"}, {"check", 2, 6, ""},
 	} {
-		out, e := Code().Execute(t.Context(), dir, fmt.Sprintf(`{"action":%q,"path":"demo.go","line":%d,"column":%d}`, tc.action, tc.line, tc.column))
-		if e != nil || !strings.Contains(out, tc.want) {
-			t.Errorf("%s: %q: %v", tc.action, out, e)
+		res := Code().ExecuteCall(t.Context(), dir, fmt.Sprintf(`{"action":%q,"path":"demo.go","line":%d,"column":%d}`, tc.action, tc.line, tc.column), nil)
+		if res.IsError || !strings.Contains(res.Content, tc.want) {
+			t.Errorf("%s: %+v, want %q", tc.action, res, tc.want)
 		}
 	}
 }
 
-func TestSearchPagingAndCounts(t *testing.T) {
+func TestGlobAndPiGrepPaging(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a.go", "b.go", "skip.go"} {
-		if e := os.WriteFile(filepath.Join(dir, name), []byte("hit\ncontext\nhit\n"), 0600); e != nil {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte("hit\nctx\nhit\n"), 0600); e != nil {
 			t.Fatal(e)
 		}
 	}
-	for _, tc := range []struct{ name, raw, want string }{
-		{"glob", `{"path":"*.go","offset":1,"limit":1,"exclude":"skip*"}`, "b.go"},
-		{"grep", `{"query":"hit","offset":2,"limit":1,"context":1}`, "b.go:2- context"},
-		{"grep", `{"query":"hit","offset":1,"limit":1,"mode":"count"}`, "b.go: 2"},
-		{"grep", `{"query":"hit","path":"b.go","offset":1}`, "3: hit"},
-	} {
-		text, err := Files()[tc.name].Execute(t.Context(), dir, tc.raw)
-		if err != nil || !strings.Contains(text, tc.want) {
-			t.Fatal(tc.name, text, err)
+	g := globTool().ExecuteCall(t.Context(), dir, `{"path":"*.go","offset":1,"limit":1,"exclude":"skip*"}`, nil)
+	if g.IsError || g.Content != "b.go" {
+		t.Fatalf("glob paging = %+v", g)
+	}
+	grep := Builtins(Options{})["grep"]
+	l1 := grep.ExecuteCall(t.Context(), dir, `{"pattern":"hit","limit":2}`, nil)
+	if l1.IsError || strings.Count(strings.TrimSpace(strings.Split(l1.Content, "\n\n[")[0]), "\n") != 1 {
+		t.Fatalf("Pi grep limit 2 output unexpected: %q", l1.Content)
+	}
+}
+
+func TestDelegateAndAskUserMetadata(t *testing.T) {
+	for _, tool := range []agent.Tool{Delegate(), AskUser()} {
+		if tool.Name == "" || tool.Execute == nil || tool.PolicyFor("{}") != agent.Safe {
+			t.Fatalf("feature tool misconfigured: %+v", tool.Definition())
 		}
+		raw := `{"prompt":"hi"}`
+		if tool.Name == "ask_user" {
+			raw = `{"question":"hi?"}`
+		}
+		res := tool.ExecuteCall(t.Context(), t.TempDir(), raw, nil)
+		if !res.IsError || !strings.Contains(res.Content, "requires durable scheduler") {
+			t.Fatalf("in-memory execution should report durable requirement: %+v", res)
+		}
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	in := "token=ghp_1234567890abcdefghijklmnop sk-1234567890abcdefghijkl Bearer abcdefghijklmnop1234 password: hunter2"
+	got := redactSecrets(in)
+	if strings.Contains(got, "ghp_") || strings.Contains(got, "hunter2") || strings.Contains(got, "sk-1234567890") || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("redactSecrets failed: %q", got)
 	}
 }

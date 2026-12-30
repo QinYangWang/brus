@@ -236,8 +236,29 @@ func NewAssistantEventStream() *AssistantEventStream {
 	return s
 }
 
-func NewAssistantMessageEventStream() *AssistantEventStream    { return NewAssistantEventStream() }
-func CreateAssistantMessageEventStream() *AssistantEventStream { return NewAssistantEventStream() }
+func NewImmediateAssistantStream(msg AssistantMessage, err error) *AssistantEventStream {
+	s := NewAssistantEventStream()
+	if err == nil {
+		if msg.StopReason == "" || msg.StopReason == StopPending {
+			msg.StopReason = StopStop
+		}
+		s.Push(StreamEvent{Type: EventDone, Reason: msg.StopReason, Message: &msg})
+		return s
+	}
+	reason := msg.StopReason
+	if reason == "" || reason == StopPending {
+		reason = StopError
+		if errors.Is(err, context.Canceled) {
+			reason = StopAborted
+		}
+	}
+	msg.StopReason = reason
+	if msg.ErrorMessage == "" {
+		msg.ErrorMessage = err.Error()
+	}
+	s.Push(StreamEvent{Type: EventError, Reason: reason, Error: &msg, Err: err})
+	return s
+}
 
 func (s *AssistantEventStream) timeMessage(m *AssistantMessage) {
 	if m == nil || m.DurationMS != nil || m.Timestamp < s.startedMS {

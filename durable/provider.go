@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 )
 
@@ -168,23 +167,6 @@ func (s *providerStore) resolve(ctx context.Context, id string) (providerRecord,
 	return providerRecord{}, errors.New("provider has been removed")
 }
 
-type storedProvider struct {
-	store *providerStore
-	id    string
-}
-
-func (p storedProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	rec, err := p.store.resolve(ctx, p.id)
-	if err != nil {
-		return ai.Result{}, err
-	}
-	provider, err := BuildProvider(rec, q.Model)
-	if err != nil {
-		return ai.Result{}, err
-	}
-	return provider.Stream(ctx, q, emit)
-}
-
 func (s *providerStore) saveLocked() error {
 	if s.path == "" {
 		return nil
@@ -242,18 +224,18 @@ func normalizeProviderBase(raw string) (string, error) {
 func fullEndpoint(base, api string) string {
 	base = strings.TrimRight(base, "/")
 	switch api {
-	case "azure", "gemini", "vertex":
+	case "azure", "gemini", "vertex", "google-generative-ai", "azure-openai-responses", "google-vertex":
 		return strings.TrimSpace(base)
 	}
-	for _, suffix := range []string{"/chat/completions", "/responses", "/messages"} {
-		if strings.HasSuffix(base, suffix) {
-			return base
-		}
+	if strings.HasSuffix(strings.Split(base, "?")[0], "/chat/completions") ||
+		strings.HasSuffix(strings.Split(base, "?")[0], "/responses") ||
+		strings.HasSuffix(strings.Split(base, "?")[0], "/messages") {
+		return base
 	}
 	switch api {
-	case "anthropic":
+	case "anthropic", "anthropic-messages":
 		return base + "/messages"
-	case "responses":
+	case "responses", "openai-responses", "openai-codex-responses":
 		return base + "/responses"
 	default:
 		return base + "/chat/completions"
@@ -386,53 +368,168 @@ func fetchGeminiModels(ctx context.Context, base, key string) ([]string, error) 
 	return ids, nil
 }
 
-// BuildProvider constructs an ai.Provider for a non-OAuth provider record.
-func BuildProvider(rec providerRecord, model string) (ai.Provider, error) {
+func nativeAPIForRecord(rec providerRecord) (ai.API, string, error) {
+	if rec.Kind == "subscription" {
+		switch rec.SubType {
+		case "chatgpt":
+			return ai.APIOpenAICodexResponses, "https://chatgpt.com/backend-api/codex", nil
+		case "claude":
+			return ai.APIAnthropicMessages, "https://api.anthropic.com/v1", nil
+		case "copilot":
+			return ai.APIOpenAICompletions, "https://api.githubcopilot.com", nil
+		}
+	}
+	base := strings.TrimRight(strings.TrimSpace(rec.BaseURL), "/")
+	switch rec.API {
+	case "chat", "openai", "openai-completions":
+		return ai.APIOpenAICompletions, base, nil
+	case "responses", "openai-responses":
+		return ai.APIOpenAIResponses, base, nil
+	case "codex", "openai-codex-responses":
+		return ai.APIOpenAICodexResponses, base, nil
+	case "anthropic", "anthropic-messages":
+		return ai.APIAnthropicMessages, base, nil
+	case "gemini", "google-generative-ai":
+		return ai.API("google-generative-ai"), base, nil
+	case "vertex", "google-vertex":
+		return ai.APIGoogleVertex, base, nil
+	case "azure", "azure-openai-responses":
+		return ai.APIAzureOpenAIResponses, strings.TrimSpace(rec.BaseURL), nil
+	default:
+		return "", "", fmt.Errorf("unsupported API protocol %q", rec.API)
+	}
+}
+
+func providerHeaders(subType string) map[string]string {
+	headers := map[string]string{}
+	switch subType {
+	case "copilot":
+		headers["Editor-Version"] = "vscode/1.99.0"
+		headers["Editor-Plugin-Version"] = "copilot/1.300.0"
+		headers["Copilot-Integration-Id"] = "vscode-chat"
+	case "chatgpt":
+		headers["OpenAI-Beta"] = "responses=experimental"
+		headers["originator"] = "codex_cli_rs"
+	}
+	return headers
+}
+
+func endpointStreamForRecord(subType string) ai.StreamFunc {
+	return func(ctx context.Context, m ai.Model, tc ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+		opts.Context = ctx
+		switch subType {
+		case "chatgpt":
+			tc.Messages = ensureLeadingSystem(tc.Messages, "You are Brus, a helpful coding agent.")
+		case "claude":
+			tc.Messages = ensureClaudeSystem(tc.Messages)
+		}
+		return ai.Stream(m, tc, opts)
+	}
+}
+
+// BuildProvider constructs a native ModelEndpoint from a provider record.
+func BuildProvider(rec providerRecord, model string) (ModelEndpoint, error) {
+	api, baseURL, err := nativeAPIForRecord(rec)
+	if err != nil {
+		return ModelEndpoint{}, err
+	}
 	secret := rec.Secret
+	headers := providerHeaders(rec.SubType)
 	if rec.Kind == "subscription" {
 		var cred subscriptionCredentials
 		if json.Unmarshal([]byte(rec.Secret), &cred) == nil && cred.AccessToken != "" {
 			secret = cred.AccessToken
 		}
+		switch rec.SubType {
+		case "claude":
+			if secret != "" && !strings.HasPrefix(secret, "oauth:") {
+				secret = "oauth:" + secret
+			}
+		case "chatgpt", "copilot":
+			// These backends use bearer tokens directly.
+		}
 	}
-	headers := map[string]string{}
-	switch rec.SubType {
-	case "copilot":
-		headers["Editor-Version"] = "vscode/1.99.0"
-		headers["Editor-Plugin-Version"] = "copilot/1.300.0"
-		headers["Copilot-Integration-Id"] = "vscode-chat"
+	var noEffort bool
+	if rec.API == "anthropic" || rec.API == "anthropic-messages" || (rec.Kind == "subscription" && rec.SubType == "claude") {
+		noEffort = true
 	}
-	base := ai.Chat{URL: fullEndpoint(rec.BaseURL, rec.API), Key: secret, Headers: headers}
-	switch rec.API {
-	case "anthropic":
-		return ai.Anthropic{Chat: base}, nil
-	case "responses":
-		return ai.Responses{Chat: base}, nil
-	case "gemini":
-		return ai.Gemini{Chat: ai.Chat{URL: strings.TrimRight(strings.TrimSpace(rec.BaseURL), "/"), Key: secret, Headers: headers}}, nil
-	case "vertex":
-		return ai.Gemini{Chat: ai.Chat{URL: strings.TrimRight(strings.TrimSpace(rec.BaseURL), "/"), Key: secret, Headers: headers}, Vertex: true}, nil
-	case "azure":
-		return ai.Azure{Chat: ai.Chat{URL: strings.TrimSpace(rec.BaseURL), Key: secret, Headers: headers}}, nil
-	default:
-		return base, nil
+	opts := ai.StreamOptions{APIKey: secret, BaseURL: baseURL, Headers: headers}
+	if noEffort {
+		opts.ThinkingLevel = ai.ThinkingOff
 	}
+	maxTokens := 16384
+	if rec.Kind == "subscription" && rec.SubType == "chatgpt" {
+		maxTokens = 0
+	}
+	return ModelEndpoint{
+		Model: ai.Model{
+			ID: model, Name: model, API: api, Provider: rec.ID, BaseURL: baseURL,
+			Input: []string{"text", "image"}, ContextWindow: 128000, MaxTokens: maxTokens, Reasoning: !noEffort,
+		},
+		Options: opts,
+		Stream:  endpointStreamForRecord(rec.SubType),
+	}, nil
 }
 
-// aliasedProvider rewrites the exposed model alias to the provider's upstream ID.
-type aliasedProvider struct {
-	providerName string
-	noEffort     bool
-	inner        ai.Provider
-	model        string
-}
-
-func (a aliasedProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	q.Model = a.model
-	if a.noEffort {
-		q.Effort = ""
+func (r *Runtime) storedEndpointForRecord(rec providerRecord, upstreamModel string) (ModelEndpoint, error) {
+	ep, err := BuildProvider(rec, upstreamModel)
+	if err != nil {
+		return ModelEndpoint{}, err
 	}
-	return a.inner.Stream(ctx, q, emit)
+	ep.Options.APIKey = ""
+	providerID := rec.ID
+	ep.Resolve = func(ctx context.Context, opts ai.StreamOptions) (ai.StreamOptions, error) {
+		opts.Headers = ai.MergeHeaders(nil, opts.Headers)
+		fresh, err := r.providers.resolve(ctx, providerID)
+		if err != nil {
+			return opts, err
+		}
+		headers := ai.MergeHeaders(providerHeaders(fresh.SubType), opts.Headers)
+		baseURL := fresh.BaseURL
+		if _, b, e := nativeAPIForRecord(fresh); e == nil {
+			baseURL = b
+		}
+		secret := fresh.Secret
+		if fresh.Kind == "subscription" {
+			var cred subscriptionCredentials
+			_ = json.Unmarshal([]byte(fresh.Secret), &cred)
+			cred, err = r.ensureSubscriptionToken(ctx, fresh, cred)
+			if err != nil {
+				return opts, err
+			}
+			switch fresh.SubType {
+			case "chatgpt":
+				secret = cred.AccessToken
+				if cred.AccountID != "" {
+					headers["chatgpt-account-id"] = cred.AccountID
+				}
+			case "claude":
+				secret = "oauth:" + cred.AccessToken
+				baseURL = "https://api.anthropic.com/v1"
+			case "copilot":
+				secret = cred.AccessToken
+				if cred.GitHubToken != "" {
+					claims := decodeJWTClaims(secret)
+					exp, _ := claims["exp"].(float64)
+					if exp == 0 || time.Now().Unix() > int64(exp)-120 {
+						if tok, _, _, exErr := exchangeCopilotToken(ctx, cred.GitHubToken); exErr == nil {
+							secret = tok
+						}
+					}
+				}
+				baseURL = "https://api.githubcopilot.com"
+			default:
+				if cred.AccessToken != "" {
+					secret = cred.AccessToken
+				}
+			}
+		}
+		opts.APIKey = secret
+		opts.BaseURL = baseURL
+		opts.Headers = headers
+		return opts, nil
+	}
+	return ep, nil
 }
 
 func (r *Runtime) hasModelLocked(name string) bool {
@@ -442,18 +539,69 @@ func (r *Runtime) hasModelLocked(name string) bool {
 func (r *Runtime) hasModel(name string) bool {
 	r.modelMu.RLock()
 	defer r.modelMu.RUnlock()
-	return r.cfg.Engine.Providers[name] != nil
+	_, ok := r.models[name]
+	return ok
 }
 
-func (r *Runtime) engineSnapshot() agent.Engine {
+func (r *Runtime) modelEndpoint(name string) (ModelEndpoint, bool) {
 	r.modelMu.RLock()
 	defer r.modelMu.RUnlock()
-	eng := r.cfg.Engine
-	eng.Providers = make(map[string]ai.Provider, len(r.cfg.Engine.Providers))
-	for k, p := range r.cfg.Engine.Providers {
-		eng.Providers[k] = p
+	ep, ok := r.models[name]
+	return ep, ok
+}
+
+func defaultEndpointStream(ctx context.Context, m ai.Model, tc ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	opts.Context = ctx
+	return ai.Stream(m, tc, opts)
+}
+
+func modelStreamOptions(ctx context.Context, ep ModelEndpoint) (ai.StreamOptions, error) {
+	opts := ep.Options
+	opts.Headers = ai.MergeHeaders(nil, ep.Options.Headers)
+	opts.Context = ctx
+	if ep.Resolve != nil {
+		var err error
+		opts, err = ep.Resolve(ctx, opts)
+		if err != nil {
+			return opts, err
+		}
 	}
-	return eng
+	opts.Context = ctx
+	if opts.Headers != nil {
+		opts.Headers = ai.MergeHeaders(nil, opts.Headers)
+	}
+	return opts, nil
+}
+
+func modelEndpointMessage(ctx context.Context, ep ModelEndpoint, tc ai.TranscriptContext) (ai.AssistantMessage, error) {
+	opts, err := modelStreamOptions(ctx, ep)
+	if err != nil {
+		return ai.AssistantMessage{}, err
+	}
+	fn := ep.Stream
+	if fn == nil {
+		fn = defaultEndpointStream
+	}
+	stream := fn(ctx, ep.Model, tc, opts)
+	if stream == nil {
+		return ai.AssistantMessage{}, errors.New("model endpoint returned nil stream")
+	}
+	for range stream.Events(ctx) {
+	}
+	msg, err := stream.Result(ctx)
+	if err != nil {
+		return msg, err
+	}
+	if msg.StopReason == ai.StopError {
+		if msg.ErrorMessage != "" {
+			return msg, errors.New(msg.ErrorMessage)
+		}
+		return msg, errors.New("model stream error")
+	}
+	if msg.StopReason == ai.StopAborted {
+		return msg, context.Canceled
+	}
+	return msg, nil
 }
 
 func (r *Runtime) rebuildProviders() {
@@ -462,7 +610,9 @@ func (r *Runtime) rebuildProviders() {
 	r.providers.mu.Lock()
 	defer r.providers.mu.Unlock()
 	for k := range r.storedModels {
-		delete(r.cfg.Engine.Providers, k)
+		delete(r.models, k)
+		delete(r.modelProviders, k)
+		delete(r.noEffortModels, k)
 	}
 	r.storedModels = map[string]bool{}
 	multiple := len(r.providers.records) > 1
@@ -472,28 +622,29 @@ func (r *Runtime) rebuildProviders() {
 			continue
 		}
 		for _, m := range models {
-			p, err := r.providerForRecord(rec)
+			noEffort := rec.API == "anthropic" || rec.API == "anthropic-messages" || (rec.Kind == "subscription" && rec.SubType == "claude")
+			ep, err := r.storedEndpointForRecord(rec, m)
 			if err != nil {
 				continue
 			}
 			alias := m
-			if multiple || (r.storedModels[m] == true) {
+			if multiple || r.storedModels[m] {
 				alias = rec.ID + "/" + m
 			}
-			if _, exists := r.cfg.Engine.Providers[alias]; exists {
+			if _, exists := r.models[alias]; exists && !r.storedModels[alias] {
 				alias = rec.ID + "/" + m
 			}
-			r.cfg.Engine.Providers[alias] = aliasedProvider{inner: p, model: m, providerName: rec.Name, noEffort: rec.API == "anthropic" || (rec.Kind == "subscription" && rec.SubType == "claude")}
+			if _, exists := r.models[alias]; exists {
+				alias = rec.ID + "/" + m
+			}
+			r.models[alias] = ep
+			r.modelProviders[alias] = rec.Name
+			if noEffort {
+				r.noEffortModels[alias] = true
+			}
 			r.storedModels[alias] = true
 		}
 	}
-}
-
-func (r *Runtime) providerForRecord(rec providerRecord) (ai.Provider, error) {
-	if rec.Kind == "subscription" && (rec.SubType == "chatgpt" || rec.SubType == "claude" || rec.SubType == "copilot") {
-		return subscriptionProviderForRecord(r, rec), nil
-	}
-	return storedProvider{r.providers, rec.ID}, nil
 }
 
 func (r *Runtime) initProviders(path string, secrets SecretStore) error {
@@ -559,7 +710,11 @@ func (r *Runtime) AddProvider(ctx context.Context, in ProviderInput) ([]Provider
 	if api == "" {
 		api = "chat"
 	}
-	if api != "chat" && api != "responses" && api != "anthropic" && api != "gemini" && api != "azure" && api != "vertex" {
+	switch api {
+	case "chat", "responses", "anthropic", "gemini", "azure", "vertex", "codex",
+		"openai", "openai-completions", "openai-responses", "openai-codex-responses",
+		"anthropic-messages", "google-generative-ai", "azure-openai-responses", "google-vertex":
+	default:
 		return nil, errors.New("unsupported API protocol")
 	}
 	base := strings.TrimSpace(in.BaseURL)
@@ -573,6 +728,7 @@ func (r *Runtime) AddProvider(ctx context.Context, in ProviderInput) ([]Provider
 	if key == "" && !strings.Contains(base, "127.0.0.1:11434") && !strings.Contains(base, "localhost:11434") {
 		return nil, errors.New("enter an API key")
 	}
+	manualModels := len(cleanModelList(in.Models)) > 0
 	models := cleanModelList(in.Models)
 	if len(models) == 0 {
 		var err error
@@ -596,6 +752,20 @@ func (r *Runtime) AddProvider(ctx context.Context, in ProviderInput) ([]Provider
 		rec.Detail = "API key · Local (no key required)"
 	}
 	rec.Models = models[:min(len(models), 200)]
+	if key != "" && !manualModels {
+		probeEP, perr := BuildProvider(rec, rec.Models[0])
+		if perr != nil {
+			return nil, perr
+		}
+		probeOpts := probeEP.Options
+		probeOpts.Context = ctx
+		probeOpts.MaxTokens = 16
+		probeOpts.ThinkingLevel = ai.ThinkingOff
+		probeTC := ai.NormalizeContext(ai.Context{Messages: []ai.ChatMessage{userTextMessage("Reply with ok")}})
+		if _, perr = ai.Complete(probeEP.Model, probeTC, probeOpts); perr != nil {
+			return nil, errors.New("model connectivity check failed: " + perr.Error())
+		}
+	}
 	if key != "" {
 		rec.SecretID = r.providers.secretKey(rec.ID)
 		if err := r.providers.storeSecret(rec.ID, []byte(key)); err != nil {

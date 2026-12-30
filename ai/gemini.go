@@ -12,11 +12,6 @@ import (
 	"time"
 )
 
-type Gemini struct {
-	Chat   Chat
-	Vertex bool
-}
-
 var geminiToolCallCounter atomic.Uint64
 
 type geminiUsageMetadata struct {
@@ -74,7 +69,6 @@ type geminiCallbacks struct {
 }
 
 type geminiDecodeResult struct {
-	Result     Result
 	StopReason StopReason
 	RawStop    string
 	Chunks     int
@@ -99,13 +93,11 @@ func mapGeminiStopReason(reason string) (StopReason, error) {
 
 func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiCallbacks) (geminiDecodeResult, error) {
 	out := geminiDecodeResult{}
-	out.Result.Message.Role = "assistant"
-	out.Result.Message.Content = ""
 	seenToolIDs := map[string]bool{}
-	var lastThoughtSig string
 	var promptBlockReason string
 	var finishSeen bool
 	var stopReason StopReason
+	toolCallCount := 0
 
 	err := forEachSSEData(src, func(data []byte) error {
 		if strings.TrimSpace(string(data)) == "[DONE]" {
@@ -148,8 +140,6 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 				Reasoning: &thoughts, TotalTokens: total,
 			}
 			CalculateCost(model, &usage)
-			out.Result.Usage = usage
-			out.Result.Tokens = total
 			if cb.onUsage != nil {
 				cb.onUsage(usage)
 			}
@@ -163,17 +153,11 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 				if part.Text != nil {
 					if part.Thought {
 						text := *part.Text
-						out.Result.Message.Reasoning += text
-						if part.ThoughtSignature != "" {
-							lastThoughtSig = part.ThoughtSignature
-							out.Result.Message.ReasoningSignature = lastThoughtSig
-						}
 						if cb.onThinking != nil {
 							cb.onThinking(text, part.ThoughtSignature)
 						}
 					} else {
 						text := *part.Text
-						out.Result.Message.Content += text
 						if cb.onText != nil {
 							cb.onText(text, part.ThoughtSignature)
 						}
@@ -181,7 +165,6 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 				}
 				if part.InlineData != nil && part.InlineData.Data != "" {
 					im := ImageContent{Type: "image", Data: part.InlineData.Data, MimeType: part.InlineData.MimeType}
-					out.Result.Message.Images = append(out.Result.Message.Images, Image{MediaType: im.MimeType, Base64: im.Data})
 					if cb.onImage != nil {
 						cb.onImage(im)
 					}
@@ -198,9 +181,7 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 					}
 					seenToolIDs[id] = true
 					rawArgs, _ := json.Marshal(args)
-					out.Result.Message.Calls = append(out.Result.Message.Calls, Call{
-						ID: id, Type: "function", Function: Function{Name: fc.Name, Arguments: string(rawArgs)},
-					})
+					toolCallCount++
 					if cb.onToolCall != nil {
 						cb.onToolCall(ToolCall{
 							Type: "toolCall", ID: id, Name: fc.Name, Arguments: cloneJSONMap(args),
@@ -219,11 +200,9 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 			stopReason = mapped
 			out.RawStop = candidate.FinishReason
 			out.StopReason = mapped
-			out.Result.Stop = legacyStopFromReason(mapped)
-			if len(out.Result.Message.Calls) > 0 && mapped == StopStop {
+			if toolCallCount > 0 && mapped == StopStop {
 				stopReason = StopToolUse
 				out.StopReason = StopToolUse
-				out.Result.Stop = "tool_calls"
 			}
 		}
 		return nil
@@ -248,21 +227,6 @@ func decodeGeminiSSE(ctx context.Context, src io.Reader, model Model, cb geminiC
 		return out, fmt.Errorf("Provider stopped with: %s", out.RawStop)
 	}
 	return out, nil
-}
-
-func legacyStopFromReason(reason StopReason) string {
-	switch reason {
-	case StopStop:
-		return "stop"
-	case StopLength:
-		return "length"
-	case StopToolUse:
-		return "tool_calls"
-	case StopAborted:
-		return "aborted"
-	default:
-		return "error"
-	}
 }
 
 func geminiEndpoint(baseURL, modelID string, vertex bool) (string, error) {
@@ -293,9 +257,9 @@ func geminiEndpoint(baseURL, modelID string, vertex bool) (string, error) {
 	return u.String(), nil
 }
 
-func geminiHeaders(chat Chat, vertex bool) map[string]string {
+func geminiHeaders(apiKey string, vertex bool) map[string]string {
 	headers := map[string]string{}
-	key := strings.TrimSpace(chat.Key)
+	key := strings.TrimSpace(apiKey)
 	if vertex {
 		if key != "" {
 			headers["Authorization"] = "Bearer " + trimOAuthPrefix(key)
@@ -307,7 +271,7 @@ func geminiHeaders(chat Chat, vertex bool) map[string]string {
 			headers["x-goog-api-key"] = key
 		}
 	}
-	return MergeHeaders(headers, chat.Headers)
+	return headers
 }
 
 func sanitizeGeminiSchemaValue(v any, isNameMap bool) any {
@@ -382,7 +346,7 @@ func convertGeminiContents(msgs []ChatMessage, model Model) []object {
 		}
 		if u, ok := AsUser(msg); ok && u != nil {
 			var parts []object
-			for _, b := range BlocksFromContent(u.Content) {
+			for _, b := range u.Content {
 				if tx, ok := asText(b); ok {
 					parts = append(parts, object{"text": tx.Text})
 				} else if im, ok := asImage(b); ok {
@@ -619,12 +583,7 @@ func buildGeminiPayloadFromParts(model Model, system string, contents []object, 
 	if len(tools) > 0 {
 		decls := make([]object, 0, len(tools))
 		for _, tool := range tools {
-			f := tool.ToolSchema()
-			params := f.Parameters
-			if params == nil {
-				params = map[string]any{"type": "object", "properties": map[string]any{}}
-			}
-			decl := object{"name": f.Name, "description": f.Description, "parametersJsonSchema": sanitizeGeminiSchemaValue(params, false)}
+			decl := object{"name": tool.Name, "description": tool.Description, "parametersJsonSchema": sanitizeGeminiSchemaValue(defaultObjectSchema(tool.Parameters), false)}
 			decls = append(decls, decl)
 		}
 		payload["tools"] = []object{{"functionDeclarations": decls}}
@@ -653,121 +612,6 @@ func applyGeminiToolChoice(payload map[string]any, tools []Tool, choice ToolChoi
 		cfg["mode"] = "AUTO"
 	}
 	payload["toolConfig"] = map[string]any{"functionCallingConfig": cfg}
-}
-
-func legacyMessagesToPiForTarget(msgs []Message, model Model) (string, []ChatMessage, []Tool) {
-	chatMsgs := make([]ChatMessage, 0, len(msgs))
-	names := map[string]string{}
-	for _, m := range msgs {
-		for _, c := range m.Calls {
-			names[c.ID] = c.Function.Name
-		}
-	}
-	now := time.Now().UnixMilli()
-	var systemParts []string
-	for _, m := range msgs {
-		switch m.Role {
-		case "system":
-			if m.Content != "" {
-				systemParts = append(systemParts, m.Content)
-			}
-		case "user":
-			blocks := []ContentBlock{}
-			if m.Content != "" {
-				blocks = append(blocks, TextBlock(m.Content))
-			}
-			for _, im := range m.Images {
-				blocks = append(blocks, NewImageContent(im.Base64, im.MediaType))
-			}
-			chatMsgs = append(chatMsgs, UserMessage{Role: "user", Content: blocks, Timestamp: now})
-		case "assistant":
-			am := AssistantMessage{Role: "assistant", API: model.API, Provider: model.Provider, Model: model.ID, StopReason: StopStop, Timestamp: now}
-			if m.Reasoning != "" || m.ReasoningSignature != "" {
-				am.Content = append(am.Content, &ThinkingContent{Type: "thinking", Thinking: m.Reasoning, ThinkingSignature: m.ReasoningSignature})
-			}
-			if m.Content != "" {
-				am.Content = append(am.Content, TextBlock(m.Content))
-			}
-			for _, c := range m.Calls {
-				parsed := ParseToolCallArguments(c.Function.Arguments)
-				tc := NewToolCall(c.ID, c.Function.Name, parsed.Arguments)
-				am.Content = append(am.Content, &tc)
-				am.StopReason = StopToolUse
-			}
-			chatMsgs = append(chatMsgs, am)
-		case "tool":
-			blocks := []ContentBlock{}
-			if m.Content != "" || len(m.Images) == 0 {
-				blocks = append(blocks, TextBlock(m.Content))
-			}
-			for _, im := range m.Images {
-				blocks = append(blocks, NewImageContent(im.Base64, im.MediaType))
-			}
-			toolName := m.ToolName
-			if toolName == "" {
-				toolName = names[m.CallID]
-			}
-			chatMsgs = append(chatMsgs, ToolResultMessage{Role: "toolResult", ToolCallID: m.CallID, ToolName: toolName, Content: blocks, IsError: m.IsError, Timestamp: now})
-		}
-	}
-	return strings.Join(systemParts, "\n\n"), chatMsgs, nil
-}
-
-func (p Gemini) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
-	base := p.Chat.URL
-	if base == "" {
-		base = "https://generativelanguage.googleapis.com/v1beta"
-	}
-	endpoint, err := geminiEndpoint(base, q.Model, p.Vertex)
-	if err != nil {
-		return Result{}, err
-	}
-	model := Model{
-		ID: q.Model, API: APIGoogleGenerativeAI, Provider: "google", Input: []string{"text", "image"}, Reasoning: true,
-		Cost: ModelCost{Input: p.Chat.Rate.Input, Output: p.Chat.Rate.Output, CacheRead: p.Chat.Rate.CacheRead, CacheWrite: p.Chat.Rate.CacheWrite},
-	}
-	if p.Vertex {
-		model.API, model.Provider = APIGoogleVertex, "google-vertex"
-	}
-	msgs := normalizeTranscript(q.Messages)
-	if q.DisableTools {
-		msgs = flattenToolMessages(msgs)
-	}
-	system, chatMsgs, _ := legacyMessagesToPiForTarget(msgs, model)
-	contents := convertGeminiContents(chatMsgs, model)
-	tools := q.Tools
-	if q.DisableTools {
-		tools = nil
-	}
-	maxTokens := q.MaxOutputTokens
-	payload := buildGeminiPayloadFromParts(model, system, contents, tools, maxTokens, q.Temperature, ThinkingLevel(q.Effort), nil, q.Effort != "", q.ToolChoice)
-	applyGeminiToolChoice(payload, tools, q.ToolChoice, q.ToolChoiceName)
-	chat := p.Chat
-	headers := geminiHeaders(chat, p.Vertex)
-	opts := StreamOptions{HTTPClient: chat.Client, MaxRetries: 2, Headers: headers}
-	res, cancel, err := postJSONStream(ctx, endpoint, payload, model, opts, headers)
-	if err != nil {
-		return Result{}, err
-	}
-	defer cancel()
-	defer res.Body.Close()
-	var callbackErr error
-	out, err := decodeGeminiSSE(ctx, res.Body, model, geminiCallbacks{
-		onText: func(text, _ string) {
-			if callbackErr == nil && emit != nil {
-				callbackErr = emit(text)
-			}
-		},
-		onThinking: func(text, _ string) {
-			if callbackErr == nil && q.Progress != nil {
-				callbackErr = q.Progress(text)
-			}
-		},
-	})
-	if err == nil && callbackErr != nil {
-		err = callbackErr
-	}
-	return out.Result, err
 }
 
 func streamGeminiPi(model Model, tc TranscriptContext, opts StreamOptions, vertex bool, simple bool) *AssistantEventStream {
@@ -822,7 +666,7 @@ func streamGeminiPi(model Model, tc TranscriptContext, opts StreamOptions, verte
 		system := GetCurrentSystemPrompt(resolved.Messages)
 		payload := buildGeminiPayloadFromParts(model, system, contents, tools, maxTokens, opts.Temperature, level, &opts.ThinkingBudgets, simple || opts.ThinkingLevel != "", opts.ToolChoice)
 		headers := MergeHeaders(model.Headers, opts.Headers)
-		authHeaders := geminiHeaders(Chat{Key: opts.APIKey}, vertex)
+		authHeaders := geminiHeaders(opts.APIKey, vertex)
 		headers = MergeHeaders(authHeaders, headers)
 		if headers["Authorization"] != "" {
 			delete(headers, "x-goog-api-key")

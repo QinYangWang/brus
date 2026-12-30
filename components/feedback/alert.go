@@ -7,102 +7,127 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type AlertVariant int
+type AlertTone int
 
 const (
-	AlertDefault AlertVariant = iota
-	AlertInfo
+	AlertInfo AlertTone = iota
 	AlertSuccess
 	AlertWarning
 	AlertDanger
 )
 
 type AlertProps struct {
-	Variant     AlertVariant
+	Tone        AlertTone
 	Title       string
 	Description string
 	Icon        *ui.SVG
-	ActionLabel string
-	OnAction    func()
-	OnClose     func()
+	Open        func() bool
+	OnDismiss   func()
 }
 
+var alertShadow = s.Shadow(s.BoxShadow{
+	Y: 1, Blur: 2,
+	Color: s.LightDark(s.RGBA(0, 0, 0, 0.04), s.RGBA(0, 0, 0, 0.24)),
+})
+
 func Alert(p AlertProps) ui.Element {
-	bg, border, fg := theme.Colors.Card, s.Palette.Border, s.Palette.Text
-	icon := p.Icon
-	switch p.Variant {
-	case AlertInfo:
-		bg, border, fg = theme.Colors.BrandSubtle, theme.Colors.BrandBorder, theme.Colors.ForegroundBrand
-		if icon == nil {
-			icon = lucide.Info
+	dismissed := ui.NewSignal(false)
+	isOpen := func() bool {
+		if p.Open != nil {
+			return p.Open()
 		}
+		return !dismissed.Get()
+	}
+	dismiss := func() {
+		if p.Open == nil {
+			dismissed.Set(true)
+		}
+		if p.OnDismiss != nil {
+			p.OnDismiss()
+		}
+	}
+	return ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			if isOpen() {
+				alertBox(p, dismiss)
+			}
+		})
+	})
+}
+
+func alertBox(p AlertProps, onDismiss func()) ui.Element {
+	icon, iconColor := p.Icon, s.Color{}
+	switch p.Tone {
 	case AlertSuccess:
-		bg, border, fg = theme.Colors.PositiveSubtle, theme.Colors.PositiveBorder, theme.Colors.ForegroundPositive
 		if icon == nil {
-			icon = lucide.CheckCircle
+			icon = lucide.Check
 		}
+		iconColor = s.LightDark(s.Hex("#00812e"), s.Hex("#52d678"))
 	case AlertWarning:
-		bg, border, fg = theme.Colors.WarningSubtle, theme.Colors.WarningBorder, theme.Colors.ForegroundWarning
 		if icon == nil {
 			icon = lucide.AlertTriangle
 		}
+		iconColor = s.LightDark(s.Hex("#af6200"), s.Hex("#ffbc36"))
 	case AlertDanger:
-		bg, border, fg = theme.Colors.DangerSubtle, theme.Colors.DangerBorder, theme.Colors.ForegroundDanger
 		if icon == nil {
-			icon = lucide.AlertCircle
+			icon = lucide.XCircle
 		}
+		iconColor = s.LightDark(s.Hex("#cd1526"), s.Hex("#ff6e6e"))
+	default:
+		if icon == nil {
+			icon = lucide.Info
+		}
+		iconColor = s.LightDark(s.Hex("#0f67e0"), s.Hex("#59a4ff"))
 	}
-	return ui.Row().Role(ui.RoleStatus).Style(
+	role := ui.RoleStatus
+	if p.Tone == AlertDanger {
+		role = ui.RoleAlert
+	}
+	return ui.Row().Role(role).Style(
 		s.Width(s.Fill),
 		s.Align(s.Start),
-		s.Gap(10),
-		s.Padding(10, 12),
-		s.Radius(theme.RadiusXL),
-		s.Background(bg),
+		s.Gap(12),
+		s.Padding(16),
+		s.Radius(14),
+		s.Background(s.LightDark(s.Hex("#ffffff"), s.Hex("#151516"))),
 		s.BorderWidth(1),
-		s.BorderColor(border),
+		s.BorderColor(s.LightDark(s.Hex("#ececec"), s.Hex("#252526"))),
+		alertShadow,
 	).Children(func() {
 		if icon != nil {
-			ui.Icon(icon).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(fg), s.Margin(1, 0, 0, 0))
+			ui.Icon(icon).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.TextColor(iconColor), s.Margin(1, 0, 0, 0))
 		}
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			if p.Title != "" {
-				ui.Text(p.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(fg))
+				ui.Text(p.Title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 			}
 			if p.Description != "" {
-				ui.Text(p.Description).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-			}
-			if p.ActionLabel != "" && p.OnAction != nil {
-				b := ui.ButtonBase().Role(ui.RoleButton).Label(p.ActionLabel).Style(
-					s.AlignSelf(s.Start),
-					s.Margin(6, 0, 0, 0),
-					s.Height(24),
-					s.Padding(0, 8),
-					s.Radius(theme.RadiusSM),
-					s.Background(theme.Colors.ComponentOnContainerStrong),
-					s.BorderWidth(1),
-					s.BorderColor(border),
-					s.Hover(s.Background(theme.Colors.ComponentHover)),
-				)
-				b.Children(func() {
-					ui.Text(p.ActionLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg))
-				})
-				b.OnClick(p.OnAction)
+				top := float32(0)
+				if p.Title != "" {
+					top = 4
+				}
+				ui.Text(p.Description).Style(s.Margin(top, 0, 0, 0), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			}
 		})
-		if p.OnClose != nil {
-			cb := ui.ButtonBase().Role(ui.RoleButton).Label("Dismiss alert").Style(
-				s.Width(22),
-				s.Height(22),
-				s.Radius(theme.RadiusSM),
+		if p.OnDismiss != nil {
+			label := "Dismiss"
+			if p.Title != "" {
+				label = "Dismiss: " + p.Title
+			}
+			cb := ui.ButtonBase().Role(ui.RoleButton).Label(label).Style(
+				s.Width(32),
+				s.Height(32),
+				s.Margin(-7, -7, -7, 0),
+				s.NoShrink(true),
+				s.Radius(theme.RadiusLG),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Hover(s.Background(theme.Colors.Component)),
 			)
 			cb.Children(func() {
-				ui.Icon(lucide.Close).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+				ui.Icon(lucide.Close).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
 			})
-			cb.OnClick(p.OnClose)
+			cb.OnClick(onDismiss)
 		}
 	})
 }

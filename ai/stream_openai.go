@@ -43,18 +43,25 @@ func streamChatCompletionsPi(model Model, tc TranscriptContext, opts StreamOptio
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		q, _ := legacyRequestForPi(model, tc, opts, simple)
-		chat := Chat{URL: chatCompletionsEndpoint(firstNonEmpty(opts.BaseURL, model.BaseURL)), Rate: Rate{Input: model.Cost.Input, Output: model.Cost.Output, CacheRead: model.Cost.CacheRead, CacheWrite: model.Cost.CacheWrite}}
-		body, err := chat.buildChatBody(q)
-		if err != nil {
-			b.fail(err)
-			return
-		}
+		endpoint := chatCompletionsEndpoint(firstNonEmpty(opts.BaseURL, model.BaseURL))
+		payload := buildChatCompletionsPayload(model, endpoint, tc, opts, simple)
 		headers := MergeHeaders(model.Headers, opts.Headers)
 		if _, ok := getHeaderFold(headers, "Authorization"); !ok && opts.APIKey != "" {
 			setHeaderFold(headers, "Authorization", "Bearer "+trimOAuthPrefix(opts.APIKey))
 		}
-		res, cancel, err := postJSONStream(ctx, chat.URL, bodyBytesToMap(body), model, opts, headers)
+		cacheKey := opts.CacheKey
+		if cacheKey == "" && opts.CacheRetention != CacheRetentionNone {
+			cacheKey = opts.SessionID
+		}
+		if cacheKey != "" {
+			if _, ok := getHeaderFold(headers, "x-session-affinity"); !ok {
+				headers["x-session-affinity"] = cacheKey
+			}
+			if _, ok := getHeaderFold(headers, "x-client-request-id"); !ok {
+				headers["x-client-request-id"] = cacheKey
+			}
+		}
+		res, cancel, err := postJSONStream(ctx, endpoint, payload, model, opts, headers)
 		if err != nil {
 			b.fail(err)
 			return
@@ -74,10 +81,13 @@ func streamChatCompletionsPi(model Model, tc TranscriptContext, opts StreamOptio
 
 func decodeNativeChat(src io.Reader, opts StreamOptions, model Model, b *assistantStreamBuilder) (StopReason, string, error) {
 	type toolDelta struct {
-		Index    int `json:"index"`
-		ID       string
-		Type     string
-		Function Function
+		Index int    `json:"index"`
+		ID    string `json:"id"`
+		Type  string `json:"type"`
+		Fn    struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
 	}
 	toolSlots := map[int]int{}
 	sawFinish := false
@@ -159,16 +169,16 @@ func decodeNativeChat(src io.Reader, opts StreamOptions, model Model, b *assista
 				}
 				idx, exists := toolSlots[td.Index]
 				if !exists {
-					idx = b.addToolCall(ToolCall{Type: "toolCall", ID: td.ID, Name: td.Function.Name})
+					idx = b.addToolCall(ToolCall{Type: "toolCall", ID: td.ID, Name: td.Fn.Name})
 					toolSlots[td.Index] = idx
-					if td.Function.Arguments != "" {
-						b.toolCallDelta(idx, td.Function.Arguments)
+					if td.Fn.Arguments != "" {
+						b.toolCallDelta(idx, td.Fn.Arguments)
 					}
 					continue
 				}
-				b.toolCallMeta(idx, td.ID, td.Function.Name)
-				if td.Function.Arguments != "" {
-					b.toolCallDelta(idx, td.Function.Arguments)
+				b.toolCallMeta(idx, td.ID, td.Fn.Name)
+				if td.Fn.Arguments != "" {
+					b.toolCallDelta(idx, td.Fn.Arguments)
 				}
 			}
 			if choice.Finish != "" {
@@ -262,17 +272,7 @@ func streamResponsesPi(model Model, tc TranscriptContext, opts StreamOptions, si
 		} else {
 			endpoint = responsesEndpoint(base)
 		}
-		q, _ := legacyRequestForPi(model, tc, opts, simple)
-		chat := Chat{URL: endpoint}
-		body, err := chat.buildGenerateBodyForModel(q, false, &model)
-		if err != nil {
-			b.fail(err)
-			return
-		}
-		payload := bodyBytesToMap(body)
-		if maxTokens, ok := payload["max_output_tokens"].(float64); ok && maxTokens > 0 && maxTokens < 16 {
-			payload["max_output_tokens"] = 16
-		}
+		payload := buildResponsesPayload(model, tc, opts, simple)
 		headers := openAIHeaders(model, opts, codex)
 		if azure {
 			headers = MergeHeaders(model.Headers, opts.Headers)

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
@@ -19,7 +18,7 @@ import (
 func TestReconnect(t *testing.T) {
 	d := t.TempDir()
 	os.WriteFile(d+"/demo", []byte("ok"), 0600)
-	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}})
+	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"w": d}, Models: map[string]durable.ModelEndpoint{"test-model": {Model: ai.Model{ID: "test-model", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream}}, Tools: tools.Builtins(tools.Options{})})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -75,7 +74,7 @@ func TestReconnect(t *testing.T) {
 }
 
 func TestScopedAPI(t *testing.T) {
-	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}})
+	r, e := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()}, Models: map[string]durable.ModelEndpoint{"test-model": {Model: ai.Model{ID: "test-model", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream}}, Tools: tools.Builtins(tools.Options{})})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -122,10 +121,10 @@ func TestWorkspaceAndSessionPermissions(t *testing.T) {
 	r, e := durable.Open(durable.Config{
 		Path:  ":memory:",
 		Roots: map[string]string{"one": t.TempDir()},
-		Engine: agent.Engine{
-			Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
-			Tools:     tools.Files(),
+		Models: map[string]durable.ModelEndpoint{
+			"test-model": {Model: ai.Model{ID: "test-model", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream},
 		},
+		Tools: tools.Builtins(tools.Options{}),
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -219,26 +218,30 @@ type askUserProvider struct {
 	sent bool
 }
 
-func (p *askUserProvider) Stream(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
+func (p *askUserProvider) stream(_ context.Context, _ ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) *ai.AssistantEventStream {
 	if !p.sent {
 		p.sent = true
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "q1", Type: "function", Function: ai.Function{Name: "ask_user", Arguments: `{"question":"Proceed?","options":["Yes","No"]}`}},
-		}}}, nil
+		return ai.NewImmediateAssistantStream(ai.AssistantMessage{
+			Role: "assistant", StopReason: ai.StopToolUse,
+			Content: []ai.ContentBlock{ai.ToolCall{Type: "toolCall", ID: "q1", Name: "ask_user", Arguments: map[string]any{"question": "Proceed?", "options": []any{"Yes", "No"}}}},
+		}, nil)
 	}
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+	return ai.NewImmediateAssistantStream(ai.AssistantMessage{
+		Role: "assistant", StopReason: ai.StopStop, Content: []ai.ContentBlock{ai.TextBlock("done")},
+	}, nil)
 }
 
 func TestQuestionPermissions(t *testing.T) {
-	reg := tools.Files()
+	askProv := &askUserProvider{}
+	reg := tools.Builtins(tools.Options{})
 	reg["ask_user"] = tools.AskUser()
 	r, e := durable.Open(durable.Config{
 		Path:  ":memory:",
 		Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()},
-		Engine: agent.Engine{
-			Providers: map[string]ai.Provider{"ask-model": &askUserProvider{}},
-			Tools:     reg,
+		Models: map[string]durable.ModelEndpoint{
+			"ask-model": {Model: ai.Model{ID: "ask-model", API: ai.APIOpenAICompletions}, Stream: askProv.stream},
 		},
+		Tools: reg,
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -288,10 +291,10 @@ func TestSetSessionModeEndpointAndScope(t *testing.T) {
 	r, e := durable.Open(durable.Config{
 		Path:  filepath.Join(t.TempDir(), "m.db"),
 		Roots: map[string]string{"w": t.TempDir()},
-		Engine: agent.Engine{
-			Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
-			Tools:     tools.Files(),
+		Models: map[string]durable.ModelEndpoint{
+			"test-model": {Model: ai.Model{ID: "test-model", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream},
 		},
+		Tools: tools.Builtins(tools.Options{}),
 	})
 	if e != nil {
 		t.Fatal(e)

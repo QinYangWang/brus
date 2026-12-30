@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestGitAndEnvSafePolicyAdversarial(t *testing.T) {
@@ -105,20 +103,15 @@ func TestGitAndEnvSafePolicyAdversarial(t *testing.T) {
 		})
 	}
 
-	tools := map[string]agent.Tool{"bash": Bash(), "shell": Shell()}
-	eng := agent.Engine{Tools: tools}
-	for name, tool := range tools {
+	for _, opts := range []Options{{}, {WorkspaceRoot: ws}} {
+		tool := Builtins(opts)["bash"]
 		for _, cmd := range gitCases {
 			raw, err := json.Marshal(map[string]any{"command": cmd})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if p := tool.PolicyFor(string(raw)); p == agent.Safe {
-				t.Fatalf("%s PolicyFor Safe for %s", name, cmd)
-			}
-			msg := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: name, Arguments: string(raw)}}, false)
-			if !strings.Contains(msg.Content, "permission denied") {
-				t.Fatalf("%s unapproved %q not denied: %q", name, cmd, msg.Content)
+				t.Fatalf("bash PolicyFor Safe for %s", cmd)
 			}
 		}
 	}
@@ -205,16 +198,11 @@ func TestSymlinkWorkdirContainment(t *testing.T) {
 		t.Fatalf("symlink target inside workspace should be Safe, got %v", got)
 	}
 
-	tools := map[string]agent.Tool{"bash": Bash(), "shell": Shell()}
-	eng := agent.Engine{Tools: tools}
-	for name, tool := range tools {
+	for _, opts := range []Options{{}, {WorkspaceRoot: ws}} {
+		tool := Builtins(opts)["bash"]
 		raw, _ := json.Marshal(map[string]any{"command": "cat secret.txt", "workdir": outLink})
 		if p := tool.PolicyFor(string(raw)); p == agent.Safe {
-			t.Fatalf("%s PolicyFor Safe for symlink workdir outside workspace", name)
-		}
-		msg := eng.Invoke(t.Context(), ws, ai.Call{Function: ai.Function{Name: name, Arguments: string(raw)}}, false)
-		if strings.Contains(msg.Content, "secret") {
-			t.Fatalf("%s leaked outside secret content: %q", name, msg.Content)
+			t.Fatalf("bash PolicyFor Safe for symlink workdir outside workspace")
 		}
 	}
 }
@@ -228,22 +216,15 @@ func TestRelativeSymlinkWorkdirWithoutWorkspaceRootNeverSafe(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(ws, "escape-link")); err != nil {
 		t.Fatal(err)
 	}
-	toolsMap := Core(CoreOptions{PiBuiltins: true})
-	bashTool, ok := toolsMap["bash"]
-	if !ok {
-		t.Fatal("missing bash tool")
-	}
+	b := Builtins(Options{})["bash"]
 	for _, wd := range []string{"escape-link", "./escape-link"} {
 		for _, field := range []string{"workdir", "cwd"} {
 			raw, _ := json.Marshal(map[string]string{"command": "cat secret.txt", field: wd})
-			if p := bashTool.PolicyFor(string(raw)); p == agent.Safe {
+			if p := b.PolicyFor(string(raw)); p == agent.Safe {
 				t.Fatalf("PolicyFor(%s=%q) = safe, want non-safe", field, wd)
 			}
-			eng := agent.Engine{Tools: toolsMap}
-			call := ai.Call{ID: "c1", Type: "function", Function: ai.Function{Name: "bash", Arguments: string(raw)}}
-			res := eng.Invoke(t.Context(), ws, call, false)
-			if !strings.Contains(res.Content, "permission denied") {
-				t.Fatalf("expected permission denied for %s=%q, got %q", field, wd, res.Content)
+			if b.SandboxWrite(string(raw)) {
+				t.Fatalf("SandboxWrite(%s=%q) = true, want false", field, wd)
 			}
 		}
 	}

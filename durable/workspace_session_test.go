@@ -2,16 +2,14 @@ package durable
 
 import (
 	"context"
+	"github.com/QinYangWang/brus/ai"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/internal/testutil"
-	"github.com/QinYangWang/brus/tools"
 )
 
 func TestAddWorkspacePersistsAcrossRestart(t *testing.T) {
@@ -29,11 +27,7 @@ func TestAddWorkspacePersistsAcrossRestart(t *testing.T) {
 	makeCfg := func() Config {
 		return Config{
 			Path:  dbPath,
-			Roots: map[string]string{"local": initialDir},
-			Engine: agent.Engine{
-				Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
-				Tools:     tools.Files(),
-			},
+			Roots: map[string]string{"local": initialDir}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}, Tools: testFileTools(),
 		}
 	}
 
@@ -111,11 +105,7 @@ func TestOpenEmptyRootsAndAddWorkspaceRestart(t *testing.T) {
 	makeCfg := func() Config {
 		return Config{
 			Path:  dbPath,
-			Roots: map[string]string{},
-			Engine: agent.Engine{
-				Providers: map[string]ai.Provider{"test-model": testutil.Offline{}},
-				Tools:     tools.Files(),
-			},
+			Roots: map[string]string{}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}, Tools: testFileTools(),
 		}
 	}
 	r, err := Open(makeCfg())
@@ -156,7 +146,7 @@ func TestOpenEmptyRootsAndAddWorkspaceRestart(t *testing.T) {
 func TestRenameAndDeleteSession(t *testing.T) {
 	c := config(t)
 	h := hold{started: make(chan struct{})}
-	c.Engine.Providers["hold-model"] = h
+	c.Models["hold-model"] = streamEndpoint(h.Stream)
 	r := start(t, c)
 	defer r.Close()
 	ctx := t.Context()
@@ -234,14 +224,10 @@ func TestRemoveWorkspaceKeepsLocalFilesAndPersists(t *testing.T) {
 	makeCfg := func() Config {
 		return Config{
 			Path:  dbPath,
-			Roots: map[string]string{},
-			Engine: agent.Engine{
-				Providers: map[string]ai.Provider{
-					"test-model": testutil.Offline{},
-					"hold-model": h,
-				},
-				Tools: tools.Files(),
-			},
+			Roots: map[string]string{}, Models: map[string]ModelEndpoint{
+				"test-model": streamEndpoint((testutil.Offline{}).Stream),
+				"hold-model": streamEndpoint(h.Stream),
+			}, Tools: testFileTools(),
 		}
 	}
 
@@ -343,25 +329,32 @@ func TestRemoveWorkspaceKeepsLocalFilesAndPersists(t *testing.T) {
 }
 
 type scriptedToolProvider struct {
-	call ai.Call
+	call ai.ToolCall
 	sent bool
 }
 
-func (p *scriptedToolProvider) Stream(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
-	if !p.sent {
-		p.sent = true
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{p.call}}}, nil
-	}
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
+func (p *scriptedToolProvider) Stream(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			if !p.sent {
+				p.sent = true
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{p.call}, StopReason: ai.StopToolUse}, nil
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
-func TestEditReplaceAllAndDynamicShellModes(t *testing.T) {
-	// 1. edit with replace_all through durable checkpoint preview.
+func TestEditMultipleEditsAndDynamicShellModes(t *testing.T) {
+	// 1. edit with multiple replacements through durable checkpoint preview.
 	c := config(t)
 	os.WriteFile(filepath.Join(c.Roots["w"], "a.txt"), []byte("foo 1\nfoo 2\n"), 0o600)
-	c.Engine.Providers["script"] = &scriptedToolProvider{
-		call: ai.Call{ID: "e1", Type: "function", Function: ai.Function{Name: "edit", Arguments: `{"path":"a.txt","old":"foo","content":"bar","replace_all":true}`}},
-	}
+	c.Models["script"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("e1", "edit", `{"path":"a.txt","edits":[{"oldText":"foo 1","newText":"bar 1"},{"oldText":"foo 2","newText":"bar 2"}]}`),
+	}).Stream)
 	r := start(t, c)
 	defer r.Close()
 	ctx := t.Context()
@@ -375,24 +368,23 @@ func TestEditReplaceAllAndDynamicShellModes(t *testing.T) {
 	wait(t, r, id, "completed")
 	data, err := os.ReadFile(filepath.Join(c.Roots["w"], "a.txt"))
 	if err != nil || string(data) != "bar 1\nbar 2\n" {
-		t.Fatalf("edit replace_all result = %q, err=%v", data, err)
+		t.Fatalf("edit multiple replacements result = %q, err=%v", data, err)
 	}
 
 	// 2. Dynamic Classify + SandboxWrite policy on a shell-like tool.
 	c2 := config(t)
-	c2.Engine.Tools["shell"] = tools.Shell()
-	c2.Engine.Providers["ro"] = &scriptedToolProvider{
-		call: ai.Call{ID: "s1", Type: "function", Function: ai.Function{Name: "shell", Arguments: `{"command":"printf ok"}`}},
-	}
-	c2.Engine.Providers["mut_ask"] = &scriptedToolProvider{
-		call: ai.Call{ID: "s2", Type: "function", Function: ai.Function{Name: "shell", Arguments: `{"command":"touch created.txt"}`}},
-	}
-	c2.Engine.Providers["mut_write"] = &scriptedToolProvider{
-		call: ai.Call{ID: "s3", Type: "function", Function: ai.Function{Name: "shell", Arguments: `{"command":"touch auto.txt"}`}},
-	}
-	c2.Engine.Providers["danger_write"] = &scriptedToolProvider{
-		call: ai.Call{ID: "s4", Type: "function", Function: ai.Function{Name: "shell", Arguments: `{"command":"curl https://example.com"}`}},
-	}
+	c2.Models["ro"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("s1", "bash", `{"command":"printf ok"}`),
+	}).Stream)
+	c2.Models["mut_ask"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("s2", "bash", `{"command":"touch created.txt"}`),
+	}).Stream)
+	c2.Models["mut_write"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("s3", "bash", `{"command":"touch auto.txt"}`),
+	}).Stream)
+	c2.Models["danger_write"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("s4", "bash", `{"command":"curl https://example.com"}`),
+	}).Stream)
 	r2 := start(t, c2)
 	defer r2.Close()
 

@@ -125,24 +125,22 @@ func Computer(b ComputerBackend) map[string]agent.Tool {
 	}
 	return map[string]agent.Tool{
 		"computer_windows": {
-			Schema: ai.Schema{
-				Name:        "computer_windows",
-				Description: "List capturable desktop windows and the main display logical size",
-				Parameters: map[string]any{
-					"type":                 "object",
-					"properties":           map[string]any{},
-					"additionalProperties": false,
-				},
+			Name:        "computer_windows",
+			Description: "List capturable desktop windows and the main display logical size",
+			Parameters: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
 			},
 			Replay: agent.Safe,
-			Execute: func(ctx context.Context, _, _ string) (string, error) {
+			Execute: func(ctx context.Context, _, _ string, _ func(string)) (agent.ToolResult, error) {
 				dw, dh, err := b.MainDisplaySize()
 				if err != nil {
-					return "", err
+					return agent.ToolResult{}, err
 				}
 				wins, err := b.Windows(ctx)
 				if err != nil {
-					return "", err
+					return agent.ToolResult{}, err
 				}
 				raw, err := json.Marshal(map[string]any{
 					"display_width":  dw,
@@ -150,26 +148,24 @@ func Computer(b ComputerBackend) map[string]agent.Tool {
 					"windows":        wins,
 				})
 				if err != nil {
-					return "", err
+					return agent.ToolResult{}, err
 				}
-				return string(raw), nil
+				return agent.ToolResult{Content: string(raw)}, nil
 			},
 		},
 		"computer_screenshot": {
-			Schema: ai.Schema{
-				Name:        "computer_screenshot",
-				Description: "Capture a screenshot of the main display (window_id=0) or a specific window and return it as a JPEG image with coordinate scaling metadata",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"window_id": map[string]any{"type": "integer", "description": "Optional window ID from computer_windows; 0 captures the main display"},
-						"max_width": map[string]any{"type": "integer", "description": "Maximum image width in pixels (default 1280, clamped to 320..2560)"},
-					},
-					"additionalProperties": false,
+			Name:        "computer_screenshot",
+			Description: "Capture a screenshot of the main display (window_id=0) or a specific window and return it as a JPEG image with coordinate scaling metadata",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"window_id": map[string]any{"type": "integer", "description": "Optional window ID from computer_windows; 0 captures the main display"},
+					"max_width": map[string]any{"type": "integer", "description": "Maximum image width in pixels (default 1280, clamped to 320..2560)"},
 				},
+				"additionalProperties": false,
 			},
 			Replay: agent.Safe,
-			ExecuteRich: func(ctx context.Context, _, raw string, _ ai.Emit) (agent.ToolResult, error) {
+			Execute: func(ctx context.Context, _, raw string, _ func(string)) (agent.ToolResult, error) {
 				var args struct {
 					WindowID uint64 `json:"window_id"`
 					MaxWidth int    `json:"max_width"`
@@ -216,42 +212,37 @@ func Computer(b ComputerBackend) map[string]agent.Tool {
 					return agent.ToolResult{}, err
 				}
 				return agent.ToolResult{
-					Text: string(meta),
-					Images: []ai.Image{{
-						MediaType: "image/jpeg",
-						Base64:    base64.StdEncoding.EncodeToString(buf.Bytes()),
-					}},
+					Content: string(meta),
+					Images:  []ai.ImageContent{ai.NewImageContent(base64.StdEncoding.EncodeToString(buf.Bytes()), "image/jpeg")},
 				}, nil
 			},
 		},
 		"computer_action": {
-			Schema: ai.Schema{
-				Name:        "computer_action",
-				Description: "Perform one synthetic mouse or keyboard action using logical display coordinates. Requires explicit approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"action": map[string]any{"type": "string", "enum": []string{"move", "click", "drag", "scroll", "key", "type"}},
-						"x":      map[string]any{"type": "number"},
-						"y":      map[string]any{"type": "number"},
-						"to_x":   map[string]any{"type": "number"},
-						"to_y":   map[string]any{"type": "number"},
-						"steps":  map[string]any{"type": "integer"},
-						"button": map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}},
-						"clicks": map[string]any{"type": "integer"},
-						"dx":     map[string]any{"type": "integer"},
-						"dy":     map[string]any{"type": "integer"},
-						"pixels": map[string]any{"type": "boolean"},
-						"key":    map[string]any{"type": "string"},
-						"mods":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"text":   map[string]any{"type": "string"},
-					},
-					"required":             []string{"action"},
-					"additionalProperties": false,
+			Name:        "computer_action",
+			Description: "Perform one synthetic mouse or keyboard action using logical display coordinates. Requires explicit approval.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{"type": "string", "enum": []string{"move", "click", "drag", "scroll", "key", "type"}},
+					"x":      map[string]any{"type": "number"},
+					"y":      map[string]any{"type": "number"},
+					"to_x":   map[string]any{"type": "number"},
+					"to_y":   map[string]any{"type": "number"},
+					"steps":  map[string]any{"type": "integer"},
+					"button": map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}},
+					"clicks": map[string]any{"type": "integer"},
+					"dx":     map[string]any{"type": "integer"},
+					"dy":     map[string]any{"type": "integer"},
+					"pixels": map[string]any{"type": "boolean"},
+					"key":    map[string]any{"type": "string"},
+					"mods":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"text":   map[string]any{"type": "string"},
 				},
+				"required":             []string{"action"},
+				"additionalProperties": false,
 			},
 			Replay: agent.Never,
-			Execute: func(_ context.Context, _, raw string) (string, error) {
+			Execute: func(_ context.Context, _, raw string, _ func(string)) (agent.ToolResult, error) {
 				var args struct {
 					Action string   `json:"action"`
 					X      *float64 `json:"x"`
@@ -269,75 +260,74 @@ func Computer(b ComputerBackend) map[string]agent.Tool {
 					Text   string   `json:"text"`
 				}
 				if err := json.Unmarshal([]byte(raw), &args); err != nil {
-					return "", err
+					return agent.ToolResult{}, err
 				}
 				action := strings.ToLower(strings.TrimSpace(args.Action))
 				resp := map[string]any{"ok": true, "action": action}
 				switch action {
 				case "move":
 					if args.X == nil || args.Y == nil {
-						return "", errors.New("move requires x and y")
+						return agent.ToolResult{}, errors.New("move requires x and y")
 					}
 					if err := b.Move(*args.X, *args.Y); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 				case "click":
 					if args.X == nil || args.Y == nil {
-						return "", errors.New("click requires x and y")
+						return agent.ToolResult{}, errors.New("click requires x and y")
 					}
 					btn, err := osinput.ParseButton(args.Button)
 					if err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 					mods, err := osinput.ParseMods(args.Mods)
 					if err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 					if err := b.Click(*args.X, *args.Y, osinput.ClickOptions{Button: btn, Count: args.Clicks, Mods: mods}); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 				case "drag":
 					if args.X == nil || args.Y == nil || args.ToX == nil || args.ToY == nil {
-						return "", errors.New("drag requires x, y, to_x, and to_y")
+						return agent.ToolResult{}, errors.New("drag requires x, y, to_x, and to_y")
 					}
 					if err := b.Drag(*args.X, *args.Y, *args.ToX, *args.ToY, args.Steps); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 				case "scroll":
 					if args.X == nil || args.Y == nil {
-						return "", errors.New("scroll requires x and y")
+						return agent.ToolResult{}, errors.New("scroll requires x and y")
 					}
 					if err := b.Scroll(*args.X, *args.Y, args.DX, args.DY, osinput.ScrollOptions{Pixels: args.Pixels}); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 				case "key":
 					if strings.TrimSpace(args.Key) == "" {
-						return "", errors.New("key requires key")
+						return agent.ToolResult{}, errors.New("key requires key")
 					}
 					mods, err := osinput.ParseMods(args.Mods)
 					if err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 					if err := b.KeyTap(args.Key, mods); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
 				case "type":
 					if args.Text == "" {
-						return "", errors.New("type requires text")
+						return agent.ToolResult{}, errors.New("type requires text")
 					}
 					if err := b.Type(args.Text); err != nil {
-						return "", err
+						return agent.ToolResult{}, err
 					}
-					// Avoid echoing typed text in tool outputs or logs.
 					resp["length"] = len([]rune(args.Text))
 				default:
-					return "", fmt.Errorf("unsupported action %q", args.Action)
+					return agent.ToolResult{}, fmt.Errorf("unsupported action %q", args.Action)
 				}
-				b, err := json.Marshal(resp)
+				out, err := json.Marshal(resp)
 				if err != nil {
-					return "", err
+					return agent.ToolResult{}, err
 				}
-				return string(b), nil
+				return agent.ToolResult{Content: string(out)}, nil
 			},
 		},
 	}

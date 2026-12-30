@@ -1,7 +1,7 @@
 package ai
 
 import (
-	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 )
@@ -16,27 +16,46 @@ func preparedTranscriptForModel(tc TranscriptContext, model Model) TranscriptCon
 	return TranscriptContext{Messages: TransformMessages(resolved.Messages, model)}
 }
 
-func legacyRequestForPi(model Model, tc TranscriptContext, opts StreamOptions, simple bool) (Request, TranscriptContext) {
-	prepared := preparedTranscriptForModel(tc, model)
-	opts2 := opts
-	if simple {
-		level := opts.ThinkingLevel
-		if level == "" {
-			level = ThinkingOff
+func classifyStreamError(raw string) error {
+	msg := strings.ToLower(raw)
+	if strings.Contains(msg, "429") || strings.Contains(msg, "rate limit") || strings.Contains(msg, "too many requests") || strings.Contains(msg, "usage limit") || strings.Contains(msg, "quota") {
+		return errors.New("model HTTP 429: rate limit or quota reached")
+	}
+	for _, pat := range []string{
+		"context_length",
+		"context length",
+		"maximum context",
+		"context window",
+		"too many tokens",
+		"prompt is too long",
+		"prompt too long",
+		"prompt exceeds max",
+		"exceeded model token limit",
+		"token limit exceeded",
+		"request_too_large",
+		"decoded body exceeds",
+		"exceeds the available context size",
+		"maximum prompt length",
+		"reduce the length of the messages",
+		"input is too long",
+		"input token count",
+		"range of input length should be",
+		"model_context_window_exceeded",
+	} {
+		if strings.Contains(msg, pat) {
+			return errors.New("model context length exceeded")
 		}
-		opts2.ThinkingLevel = ClampThinkingLevel(model, level)
 	}
-	q := LegacyRequestFromContext(prepared, model, opts2)
-	if opts.ToolChoice != "" {
-		q.ToolChoice = opts.ToolChoice
+	if strings.Contains(msg, "tool") && (strings.Contains(msg, "required") || strings.Contains(msg, "without") || strings.Contains(msg, "not allowed") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "mismatch") || strings.Contains(msg, "invalid")) {
+		return errors.New("model rejected tool history")
 	}
-	return q, prepared
-}
-
-func bodyBytesToMap(data []byte) map[string]any {
-	m := map[string]any{}
-	_ = json.Unmarshal(data, &m)
-	return m
+	if (strings.Contains(msg, "reasoning_content") || strings.Contains(msg, "thinking")) && (strings.Contains(msg, "missing") || strings.Contains(msg, "required") || strings.Contains(msg, "invalid")) {
+		return errors.New("model rejected reasoning history")
+	}
+	if strings.Contains(msg, "500") || strings.Contains(msg, "502") || strings.Contains(msg, "503") || strings.Contains(msg, "504") || strings.Contains(msg, "overloaded") || strings.Contains(msg, "unavailable") || strings.Contains(msg, "internal_error") || strings.Contains(msg, "server_error") || strings.Contains(msg, "timeout") || strings.Contains(msg, "bad gateway") || strings.Contains(msg, "temporarily") {
+		return errors.New("model stream error (transient)")
+	}
+	return errors.New("invalid model stream")
 }
 
 func getHeaderFold(headers map[string]string, key string) (string, bool) {

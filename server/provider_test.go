@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
@@ -18,6 +18,11 @@ import (
 
 func TestProviderEndpointsRequireOwnerAndNeverReturnSecrets(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "provider-model"}}})
 	}))
 	defer upstream.Close()
@@ -25,7 +30,7 @@ func TestProviderEndpointsRequireOwnerAndNeverReturnSecrets(t *testing.T) {
 	r, err := durable.Open(durable.Config{
 		Path: ":memory:", Roots: map[string]string{"w": t.TempDir()}, Workers: 0,
 		Secrets: durable.NewMemorySecretStore(),
-		Engine:  agent.Engine{Providers: map[string]ai.Provider{"builtin": testutil.Offline{}}},
+		Models:  map[string]durable.ModelEndpoint{"builtin": {Model: ai.Model{ID: "builtin", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +142,7 @@ func TestSettingsEndpointsOwnerOnly(t *testing.T) {
 	r, err := durable.Open(durable.Config{
 		Path:   ":memory:",
 		Roots:  map[string]string{"w": t.TempDir()},
-		Engine: agent.Engine{Providers: map[string]ai.Provider{"builtin": testutil.Offline{}}},
+		Models: map[string]durable.ModelEndpoint{"builtin": {Model: ai.Model{ID: "builtin", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream}},
 	})
 	if err != nil {
 		t.Fatal(err)

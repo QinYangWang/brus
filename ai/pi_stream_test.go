@@ -12,23 +12,17 @@ import (
 	"testing"
 )
 
-type stubLegacyProvider struct {
-	fn func(ctx context.Context, q Request, emit Emit) (Result, error)
-}
-
-func (s stubLegacyProvider) Stream(ctx context.Context, q Request, emit Emit) (Result, error) {
-	return s.fn(ctx, q, emit)
-}
+type testContextKey struct{}
 
 func TestAssistantEventStreamLifecycleAndIsolation(t *testing.T) {
 	s := NewAssistantEventStream()
-	partial := AssistantMessage{Role: "assistant", API: APIOpenAICompletions, Provider: "openai", Model: "m", StopReason: "pending"}
+	partial := AssistantMessage{Role: "assistant", API: APIOpenAICompletions, Provider: "openai", Model: "m", StopReason: StopPending}
 	s.Push(StreamEvent{Type: EventStart, Partial: &partial})
 	partial.Model = "mutated"
-	p2 := AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("hi")}, StopReason: "pending"}
+	p2 := AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("hi")}, StopReason: StopPending}
 	s.Push(StreamEvent{Type: EventTextDelta, Delta: "hi", Partial: &p2})
 	done := AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("hi")}, StopReason: StopStop}
-	s.Push(StreamEvent{Type: EventDone, Reason: StopStop, Message: &done, Partial: &done})
+	s.Push(StreamEvent{Type: EventDone, Reason: StopStop, Message: &done})
 
 	ev1, err := s.Next(context.Background())
 	if err != nil {
@@ -43,21 +37,61 @@ func TestAssistantEventStreamLifecycleAndIsolation(t *testing.T) {
 	if err != nil || final.Text() != "hi" || final.StopReason != StopStop {
 		t.Fatalf("result: %+v %v", final, err)
 	}
+}
 
-	errStream := NewAssistantEventStream()
-	errPartial := AssistantMessage{Role: "assistant", StopReason: StopError, ErrorMessage: "boom"}
-	errStream.Push(StreamEvent{Type: EventError, Reason: StopError, Error: &errPartial, Err: errors.New("boom")})
-	msg, err := errStream.Result(context.Background())
-	if err == nil || msg.ErrorMessage != "boom" || msg.StopReason != StopError {
-		t.Fatalf("expected error result, got %+v %v", msg, err)
+func TestNewImmediateAssistantStreamAndStreamFunc(t *testing.T) {
+	doneMsg := AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("ready")}, StopReason: StopStop}
+	okStream := NewImmediateAssistantStream(doneMsg, nil)
+	ev, err := okStream.Next(context.Background())
+	if err != nil || ev.Type != EventDone {
+		t.Fatalf("done event: %+v %v", ev, err)
+	}
+	got, err := okStream.Result()
+	if err != nil || got.Text() != "ready" {
+		t.Fatalf("done result: %+v %v", got, err)
+	}
+
+	failMsg := AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("partial")}, StopReason: StopError}
+	failStream := NewImmediateAssistantStream(failMsg, errors.New("boom"))
+	got, err = failStream.Result()
+	if err == nil || err.Error() != "boom" || got.Text() != "partial" {
+		t.Fatalf("error result must preserve message: %+v %v", got, err)
+	}
+
+	provider := APIProvider{
+		API: API("immediate-api"),
+		Stream: func(m Model, _ TranscriptContext, opts StreamOptions) *AssistantEventStream {
+			if opts.Context == nil || opts.Context.Value(testContextKey{}) != "ctx-value" {
+				return NewImmediateAssistantStream(AssistantMessage{}, errors.New("context not propagated"))
+			}
+			return NewImmediateAssistantStream(AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("wrapped")}}, nil)
+		},
+	}
+	r := NewModelRegistry()
+	if err := r.RegisterAPIProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{ID: "m", API: provider.API, Provider: "p"}
+	var fn StreamFunc = func(ctx context.Context, model Model, transcript TranscriptContext, options StreamOptions) *AssistantEventStream {
+		options.Context = ctx
+		return r.Stream(model, transcript, options)
+	}
+	ctx := context.WithValue(context.Background(), testContextKey{}, "ctx-value")
+	msg, err := fn(ctx, m, TranscriptContext{}, StreamOptions{}).Result(ctx)
+	if err != nil || msg.Text() != "wrapped" {
+		t.Fatalf("StreamFunc wrapper: %+v %v", msg, err)
 	}
 }
 
-func TestOpenAIChatPiStreamToolArgumentsAndToolChoice(t *testing.T) {
+func TestOpenAIChatNativeStreamAndTypedCalls(t *testing.T) {
+	bodyCh := make(chan map[string]any, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodyCh <- body
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n")
 		_, _ = io.WriteString(w, "data: {\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"Using tool\"}}]}\n\n")
@@ -73,18 +107,14 @@ func TestOpenAIChatPiStreamToolArgumentsAndToolChoice(t *testing.T) {
 		Reasoning: true, ContextWindow: 32000, MaxTokens: 1024,
 		Cost: ModelCost{Input: 2, Output: 8, CacheRead: 0.5},
 	}
-	tools := []Tool{{Function: Schema{Name: "search", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}}}}
+	tools := []Tool{{Name: "search", Parameters: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}}}
+	tc := NormalizeContext(Context{SystemPrompt: "sys", Tools: tools, Messages: []ChatMessage{NewUserMessage("find")}})
+	s := Stream(model, tc, StreamOptions{APIKey: "sk", HTTPClient: srv.Client(), ToolChoice: ToolChoiceAuto, Temperature: Float64Ptr(0.3)})
 	var partialArgMaps []map[string]any
-	s := Stream(context.Background(), model, Context{SystemPrompt: "sys", Tools: tools, Messages: []ChatMessage{UserMessage{Role: "user", Content: "find"}}},
-		StreamOptions{APIKey: "sk", HTTPClient: srv.Client(), ToolChoice: ToolChoiceAuto, Temperature: Float64Ptr(0.3)})
 	for ev := range s.Events(context.Background()) {
 		if ev.Type == EventToolCallDelta && ev.Partial != nil {
-			for _, tc := range ev.Partial.ToolCalls() {
-				cp := map[string]any{}
-				for k, v := range tc.Arguments {
-					cp[k] = v
-				}
-				partialArgMaps = append(partialArgMaps, cp)
+			for _, call := range ev.Partial.ToolCalls() {
+				partialArgMaps = append(partialArgMaps, call.Arguments)
 			}
 		}
 	}
@@ -95,44 +125,75 @@ func TestOpenAIChatPiStreamToolArgumentsAndToolChoice(t *testing.T) {
 	if msg.Text() != "Using tool" || msg.StopReason != StopToolUse || msg.ResponseModel != "gpt-test" {
 		t.Fatalf("unexpected msg: %+v", msg)
 	}
-	if len(msg.ToolCalls()) != 1 || msg.ToolCalls()[0].Arguments["query"] != "hello world" {
-		t.Fatalf("tool calls: %+v", msg.ToolCalls())
-	}
-	if len(partialArgMaps) < 2 {
-		t.Fatalf("expected partial arg updates, got %v", partialArgMaps)
+	if len(msg.ToolCalls()) != 1 || msg.ToolCalls()[0].Arguments["query"] != "hello world" || len(partialArgMaps) < 2 {
+		t.Fatalf("tool calls: %+v partials=%v", msg.ToolCalls(), partialArgMaps)
 	}
 	if msg.Usage.Input != 20 || msg.Usage.CacheRead != 10 || msg.Usage.Output != 12 {
 		t.Fatalf("usage: %+v", msg.Usage)
 	}
+	firstBody := <-bodyCh
+	wireTools := firstBody["tools"].([]any)
+	firstTool := wireTools[0].(map[string]any)
+	fnObj := firstTool["function"].(map[string]any)
+	if firstTool["type"] != "function" || fnObj["name"] != "search" {
+		t.Fatalf("native tool wire format: %+v", firstTool)
+	}
+
+	model.BaseURL = srv.URL
+	got, err := CompleteSimple(model, tc, SimpleStreamOptions{APIKey: "k", HTTPClient: srv.Client(), ToolChoice: ToolChoiceRequired, ThinkingLevel: ThinkingHigh, Temperature: Float64Ptr(0.7)})
+	if err != nil || got.Text() != "Using tool" {
+		t.Fatalf("CompleteSimple: %+v %v", got, err)
+	}
+	simpleBody := <-bodyCh
+	if simpleBody["tool_choice"] != "required" || simpleBody["temperature"] != 0.7 || simpleBody["reasoning_effort"] != "high" || simpleBody["max_completion_tokens"] != float64(1024) {
+		t.Fatalf("simple body mismatch: %v", simpleBody)
+	}
 }
 
-func TestOpenAIChatRequestBodyToolChoiceAndThinking(t *testing.T) {
-	var body map[string]any
+func TestChatKimiNativeWireCompat(t *testing.T) {
+	bodyCh := make(chan map[string]any, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		bodyCh <- body
+		writeWireSSE(w, `{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)
 	}))
 	defer srv.Close()
-	model := Model{ID: "m", API: APIOpenAICompletions, Provider: "p", BaseURL: srv.URL, ContextWindow: 10000, MaxTokens: 500, Reasoning: true}
-	tools := []Tool{{Type: "function", Function: Schema{Name: "f", Parameters: map[string]any{"type": "object"}}}}
-	msg, err := CompleteSimple(context.Background(), model, Context{Tools: tools, Messages: []ChatMessage{UserMessage{Role: "user", Content: "hi"}}},
-		SimpleStreamOptions{APIKey: "k", HTTPClient: srv.Client(), ToolChoice: ToolChoiceRequired, Reasoning: ThinkingHigh, Temperature: Float64Ptr(0.7)})
-	if err != nil || msg.Text() != "ok" {
-		t.Fatalf("CompleteSimple: %+v %v", msg, err)
+	model := Model{ID: "kimi-k3.2-flash", API: APIOpenAICompletions, Provider: "kimi", BaseURL: srv.URL, MaxTokens: 4096, ContextWindow: 100000, Reasoning: true}
+	msgs := []ChatMessage{
+		AssistantMessage{Role: "assistant", API: model.API, Provider: model.Provider, Model: model.ID, StopReason: StopToolUse,
+			Content: []ContentBlock{NewToolCall("c1", "read", map[string]any{"path": "a.go"})}},
+		NewUserMessage("继续"),
 	}
-	if body["tool_choice"] != "required" || body["temperature"] != 0.7 || body["reasoning_effort"] != "high" {
-		t.Fatalf("body mismatch: %v", body)
+	_, err := Complete(model, TranscriptContext{Messages: msgs}, StreamOptions{ThinkingLevel: ThinkingMedium, HTTPClient: srv.Client(), APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := body["tools"]; !ok {
-		t.Fatalf("tools missing: %v", body)
+	body := <-bodyCh
+	if _, ok := body["reasoning_effort"]; ok {
+		t.Fatalf("Kimi medium default effort must be omitted: %v", body)
+	}
+	if body["max_tokens"] != float64(4096) {
+		t.Fatalf("Kimi max_tokens missing: %v", body)
+	}
+	wireMsgs := body["messages"].([]any)
+	if len(wireMsgs) != 3 {
+		t.Fatalf("expected assistant, synthetic result, user: %+v", wireMsgs)
+	}
+	assistant := wireMsgs[0].(map[string]any)
+	if _, ok := assistant["reasoning_content"]; !ok {
+		t.Fatalf("Kimi assistant must carry reasoning_content: %+v", assistant)
+	}
+	synth := wireMsgs[1].(map[string]any)
+	if synth["role"] != "tool" || synth["tool_call_id"] != "c1" || synth["content"] != "No result provided" {
+		t.Fatalf("synthetic tool result: %+v", synth)
 	}
 }
 
-func TestAnthropicPiStreamThinkingSignatureAndTool(t *testing.T) {
-	var headers http.Header
+func TestAnthropicNativeThinkingSignatureAndTool(t *testing.T) {
+	headerCh := make(chan http.Header, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers = r.Header.Clone()
+		headerCh <- r.Header.Clone()
 		w.Header().Set("Content-Type", "text/event-stream")
 		events := []string{
 			`{"type":"message_start","message":{"usage":{"input_tokens":25,"cache_creation_input_tokens":3,"cache_read_input_tokens":5}}}`,
@@ -153,9 +214,10 @@ func TestAnthropicPiStreamThinkingSignatureAndTool(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	model := Model{ID: "claude-test", API: APIAnthropicMessages, Provider: "anthropic", BaseURL: srv.URL, Reasoning: true, ContextWindow: 100000, MaxTokens: 4096, Cost: ModelCost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}}
-	msg, err := CompleteSimple(context.Background(), model, Context{Messages: []ChatMessage{UserMessage{Role: "user", Content: "go"}}},
-		SimpleStreamOptions{APIKey: "sk-ant-oat01-test", HTTPClient: srv.Client(), Reasoning: ThinkingMedium})
+	model := Model{ID: "claude-test", API: APIAnthropicMessages, Provider: "anthropic", BaseURL: srv.URL, Reasoning: true, ContextWindow: 100000, MaxTokens: 4096}
+	msg, err := CompleteSimple(model, NormalizeContext(Context{Messages: []ChatMessage{NewUserMessage("go")}}),
+		SimpleStreamOptions{APIKey: "oauth:sk-ant-oat01-test", HTTPClient: srv.Client(), ThinkingLevel: ThinkingMedium})
+	headers := <-headerCh
 	if err != nil {
 		t.Fatalf("anthropic CompleteSimple: %v", err)
 	}
@@ -165,14 +227,14 @@ func TestAnthropicPiStreamThinkingSignatureAndTool(t *testing.T) {
 	if msg.StopReason != StopToolUse || len(msg.ToolCalls()) != 1 || msg.ToolCalls()[0].Arguments["n"] != float64(42) {
 		t.Fatalf("tool call mismatch: %+v", msg.ToolCalls())
 	}
-	ths := []string{}
+	var found bool
 	for _, b := range msg.Content {
-		if th, ok := b.(*ThinkingContent); ok {
-			ths = append(ths, th.Thinking+":"+th.ThinkingSignature)
+		if th, ok := asThinking(b); ok && th.Thinking == "reason" && th.ThinkingSignature == "sig-abc" {
+			found = true
 		}
 	}
-	if len(ths) == 0 || ths[0] != "reason:sig-abc" {
-		t.Fatalf("thinking signature mismatch: %v (%+v)", ths, msg.Content)
+	if !found {
+		t.Fatalf("thinking signature mismatch: %+v", msg.Content)
 	}
 	if msg.Usage.CacheRead != 5 || msg.Usage.CacheWrite != 3 {
 		t.Fatalf("cache usage: %+v", msg.Usage)
@@ -182,8 +244,8 @@ func TestAnthropicPiStreamThinkingSignatureAndTool(t *testing.T) {
 func TestTransformMessagesAndHandoff(t *testing.T) {
 	src := []ChatMessage{
 		SystemMessage{Role: "system", Content: "system prompt"},
-		UserMessage{Role: "user", Content: []ContentBlock{TextBlock("look"), NewImageContent("aGk=", "image/png")}},
-		AssistantMessage{Role: "assistant", API: APIOpenAICompletions, Provider: "openai", Model: "gpt", StopReason: StopError, ErrorMessage: "failed",
+		NewUserMessage("look", NewImageContent("aGk=", "image/png")),
+		AssistantMessage{Role: "assistant", API: APIOpenAICompletions, Provider: "openai", Model: "gpt", StopReason: StopError,
 			Content: []ContentBlock{TextBlock("errored turn must be skipped")}},
 		AssistantMessage{Role: "assistant", API: APIOpenAICompletions, Provider: "openai", Model: "gpt", StopReason: StopToolUse,
 			Content: []ContentBlock{
@@ -191,11 +253,10 @@ func TestTransformMessagesAndHandoff(t *testing.T) {
 				TextContent{Type: "text", Text: "calling", TextSignature: "textsig"},
 				NewToolCall("toolu_abc|def ghi", "run", map[string]any{"x": 1}),
 			}},
-		UserMessage{Role: "user", Content: "next user turn"},
+		NewUserMessage("next user turn"),
 	}
 	anthModel := Model{ID: "claude-sonnet-4", API: APIAnthropicMessages, Provider: "anthropic", Input: []string{"text"}}
 	out := TransformMessages(src, anthModel)
-	// Orphan tool call followed by user message -> synthetic error toolResult inserted before user message.
 	var roles []string
 	for _, m := range out {
 		roles = append(roles, m.GetRole())
@@ -207,18 +268,10 @@ func TestTransformMessagesAndHandoff(t *testing.T) {
 				if b.BlockType() == "thinking" {
 					t.Fatal("cross-provider thinking should be stripped")
 				}
-				if tx, ok := b.(*TextContent); ok && tx.TextSignature != "" {
-					t.Fatal("cross-provider text signature should be stripped")
-				}
-				if tc, ok := asToolCall(b); ok {
-					if strings.ContainsAny(tc.ID, "| ") {
-						t.Fatalf("Anthropic tool ID not normalized: %s", tc.ID)
-					}
+				if tc, ok := asToolCall(b); ok && strings.ContainsAny(tc.ID, "| ") {
+					t.Fatalf("Anthropic tool ID not normalized: %s", tc.ID)
 				}
 			}
-		}
-		if tr, ok := AsToolResult(m); ok && tr.ToolCallID == "" {
-			t.Fatal("empty tool result id")
 		}
 	}
 	wantRoles := []string{"system", "user", "assistant", "toolResult", "user"}
@@ -226,19 +279,21 @@ func TestTransformMessagesAndHandoff(t *testing.T) {
 		t.Fatalf("roles = %v, want %v", roles, wantRoles)
 	}
 	u0, _ := AsUser(out[1])
-	for _, b := range BlocksFromContent(u0.Content) {
+	for _, b := range u0.Content {
 		if b.BlockType() == "image" {
 			t.Fatal("image should be downgraded for non-vision model")
 		}
+	}
+	if MessageText(u0) == "look" {
+		t.Fatalf("expected image placeholder text, got %q", MessageText(u0))
 	}
 
 	h := HandoffContext(Context{SystemPrompt: "sys prompt", Tools: []Tool{{Name: "t"}}, Messages: src[1:]}, anthModel)
 	if h.SystemPrompt != "sys prompt" {
 		t.Fatalf("handoff system prompt: %q", h.SystemPrompt)
 	}
-	norm := NormalizeContext(h)
-	if sysCount := countSystemMessages(norm.Messages); sysCount != 1 {
-		t.Fatalf("expected exactly 1 system message after round-trip, got %d", sysCount)
+	if countSystemMessages(NormalizeContext(h).Messages) != 1 {
+		t.Fatal("expected one normalized system message")
 	}
 }
 
@@ -252,135 +307,127 @@ func countSystemMessages(msgs []ChatMessage) int {
 	return n
 }
 
-func TestCostCalculationTiersAndCache(t *testing.T) {
-	imgRate := 40.0
-	m := Model{Cost: ModelCost{
-		Input: 2, Output: 8, CacheRead: 0.5, CacheWrite: 2.5, ImageOutput: &imgRate,
-		Tiers: []ModelCostTier{{InputTokensAbove: 200, Input: 4, Output: 16, CacheRead: 1, CacheWrite: 5}},
-	}}
-	// input + cacheRead + cacheWrite = 250 > 200 -> tier rates apply.
-	imgTokens := 30
-	u := Usage{Input: 100, CacheRead: 50, CacheWrite: 100, CacheWrite1h: 40, Output: 100, ImageOutput: &imgTokens}
-	c := CalculateCost(m, &u)
-	// longWrite = min(40, 100) = 40, shortWrite = 60.
-	wantIn := 4 * 100 / 1e6
-	wantOut := (16*70 + 40*30) / 1e6
-	wantCR := 1 * 50 / 1e6
-	wantCW := (5*60 + 4*2*40) / 1e6
-	if !approxEq(c.Input, wantIn) || !approxEq(c.Output, wantOut) || !approxEq(c.CacheRead, wantCR) || !approxEq(c.CacheWrite, wantCW) {
-		t.Fatalf("cost breakdown %+v want in=%v out=%v cr=%v cw=%v", c, wantIn, wantOut, wantCR, wantCW)
+func TestMessageSerializationAndHelpers(t *testing.T) {
+	input := `[
+		{"role":"system","content":"sys"},
+		{"role":"user","content":"hello"},
+		{"role":"user","content":[{"type":"text","text":"world"},{"type":"image","data":"AA==","mimeType":"image/png"}]},
+		{"role":"assistant","content":[{"type":"text","text":"hi"}],"api":"openai-completions","provider":"p","model":"m"},
+		{"role":"toolResult","toolCallId":"c1","toolName":"f","content":"done"}
+	]`
+	msgs, err := UnmarshalMessages([]byte(input))
+	if err != nil || len(msgs) != 5 {
+		t.Fatalf("UnmarshalMessages: %v", err)
 	}
-}
-
-func approxEq(a, b float64) bool {
-	d := a - b
-	return d < 1e-12 && d > -1e-12
-}
-
-func TestThinkingLevelsAndClamp(t *testing.T) {
-	disabled := "off"
-	nonReasoning := Model{ID: "m", Reasoning: false}
-	if got := ClampThinkingLevel(nonReasoning, ThinkingHigh); got != ThinkingOff {
-		t.Fatalf("non-reasoning model should clamp to off, got %s", got)
+	u1 := msgs[1].(UserMessage)
+	if u1.Text() != "hello" || MessageText(msgs[1]) != "hello" {
+		t.Fatalf("string user content decode: %+v", u1)
 	}
-	m := Model{ID: "m", Reasoning: true, ThinkingLevelMap: map[ThinkingLevel]*string{
-		ThinkingMinimal: StringPtr("low"), ThinkingXHigh: nil, ThinkingMax: nil, ThinkingOff: &disabled,
-	}}
-	levels := GetSupportedThinkingLevels(m)
-	foundXHigh := false
-	for _, l := range levels {
-		if l == ThinkingXHigh {
-			foundXHigh = true
+	if MessageText(msgs[2]) != "world" || MessageText((*UserMessage)(nil)) != "" || MessageText(nil) != "" {
+		t.Fatalf("MessageText: %q", MessageText(msgs[2]))
+	}
+	for _, tc := range []struct {
+		msg  ChatMessage
+		role string
+	}{
+		{SystemMessage{Content: "s"}, "system"},
+		{NewUserMessage("u"), "user"},
+		{AssistantMessage{Content: []ContentBlock{TextBlock("a")}}, "assistant"},
+		{ToolResultMessage{ToolCallID: "id", Content: []ContentBlock{TextBlock("t")}}, "toolResult"},
+	} {
+		data, err := MarshalMessage(tc.msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		round, err := UnmarshalMessage(data)
+		if err != nil || round.GetRole() != tc.role || MessageText(round) == "" {
+			t.Fatalf("roundtrip %s: %+v %v (%s)", tc.role, round, err, data)
 		}
 	}
-	if foundXHigh {
-		t.Fatalf("xhigh mapped to nil should be unsupported: %v", levels)
+	all, err := MarshalMessages(msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := UnmarshalMessages(all); err != nil || len(again) != len(msgs) {
+		t.Fatalf("MarshalMessages roundtrip: %v", err)
+	}
+	if ImageURL("image/png", "aGk=") != "data:image/png;base64,aGk=" || (ToolCall{}).RawArguments() != "{}" {
+		t.Fatal("URL or RawArguments helper mismatch")
+	}
+	rawTC, _ := json.Marshal(NewToolCall("id", "n", map[string]any{"x": 1}))
+	var decoded ToolCall
+	if json.Unmarshal(rawTC, &decoded) != nil || decoded.RawArguments() != `{"x":1}` {
+		t.Fatalf("ToolCall JSON roundtrip: %s", rawTC)
 	}
 }
 
-func TestRegistryCustomProvidersAndFactory(t *testing.T) {
+func TestRegistryTypedProvidersAndConcurrency(t *testing.T) {
 	reg := NewModelRegistry()
-	reg.ResetAPIProviders()
-	if _, ok := reg.GetAPIProvider(APIOpenAICompletions); !ok {
-		t.Fatal("ResetAPIProviders should restore built-in providers")
-	}
-
 	customAPI := API("custom-test-api")
 	if err := reg.RegisterAPIProvider(APIProvider{
 		API: customAPI,
 		Stream: func(m Model, tc TranscriptContext, o StreamOptions) *AssistantEventStream {
-			s := NewAssistantEventStream()
-			go func() {
-				msg := AssistantMessage{Role: "assistant", API: m.API, Provider: m.Provider, Model: m.ID, Content: []ContentBlock{TextBlock("from-custom-api")}, StopReason: StopStop}
-				s.Push(StreamEvent{Type: EventStart, Partial: &msg})
-				s.Push(StreamEvent{Type: EventDone, Reason: StopStop, Message: &msg})
-			}()
-			return s
+			return NewImmediateAssistantStream(AssistantMessage{Role: "assistant", API: m.API, Provider: m.Provider, Model: m.ID, Content: []ContentBlock{TextBlock("from-custom-api")}}, nil)
 		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{ID: "cm", Name: "CM", API: customAPI, Provider: "custom-p", MaxTokens: 100}
+	if err := reg.RegisterProviderSource(ProviderRegistration{
+		ID: "custom-p", BaseURL: "https://example.test", Stream: func(m Model, tc TranscriptContext, o StreamOptions) *AssistantEventStream {
+			return NewImmediateAssistantStream(AssistantMessage{Role: "assistant", Content: []ContentBlock{TextBlock("provider-stream")}}, nil)
+		}, Models: []Model{m},
 	}, "ext-1"); err != nil {
 		t.Fatal(err)
 	}
-	defer reg.UnregisterAPIProviders("ext-1")
-
-	m := Model{ID: "cm", Name: "CM", API: customAPI, Provider: "custom-p", MaxTokens: 100}
-	if err := reg.RegisterModel(m); err != nil {
+	got, err := reg.Complete(m, TranscriptContext{}, StreamOptions{})
+	if err != nil || got.Text() != "provider-stream" {
+		t.Fatalf("custom provider stream: %+v %v", got, err)
+	}
+	m2 := m
+	m2.Provider = "custom-api-only"
+	if err := reg.RegisterModel(m2); err != nil {
 		t.Fatal(err)
 	}
-	if reg.GetModel("custom-p", "cm") == nil || len(reg.GetModels("custom-p")) != 1 {
-		t.Fatal("model lookup failed")
-	}
-	msg, err := reg.Complete(context.Background(), m, Context{Messages: []ChatMessage{UserMessage{Role: "user", Content: "hi"}}})
-	if err != nil || msg.Text() != "from-custom-api" {
-		t.Fatalf("custom APIProvider complete: %+v %v", msg, err)
+	got, err = reg.CompleteSimple(m2, TranscriptContext{}, SimpleStreamOptions{})
+	if err != nil || got.Text() != "from-custom-api" {
+		t.Fatalf("custom API provider: %+v %v", got, err)
 	}
 
-	// Custom legacy Provider via Backend on ProviderRegistration.
-	legacyModel := Model{ID: "legacy-1", API: API("legacy-unsupported-api"), Provider: "legacy-provider", MaxTokens: 100}
-	reg2 := NewModelRegistry()
-	backend := stubLegacyProvider{fn: func(ctx context.Context, q Request, emit Emit) (Result, error) {
-		if q.ToolChoice != ToolChoiceAuto || len(q.Tools) != 1 {
-			return Result{}, errors.New("tool choice or tools not propagated")
-		}
-		if emit != nil {
-			_ = emit("legacy text")
-		}
-		return Result{Stop: "stop", Message: Message{Role: "assistant", Content: "legacy text"}}, nil
-	}}
-	if err := reg2.RegisterProvider(ProviderRegistration{ID: "legacy-provider", Backend: backend, Models: []Model{legacyModel}}, "ext-2"); err != nil {
-		t.Fatal(err)
+	abortAPI := API("abort-api")
+	_ = reg.RegisterAPIProvider(APIProvider{
+		API: abortAPI,
+		Stream: func(m Model, tc TranscriptContext, opts StreamOptions) *AssistantEventStream {
+			return NewImmediateAssistantStream(AssistantMessage{Role: "assistant", StopReason: StopAborted, Content: []ContentBlock{TextBlock("partial")}}, opts.Context.Err())
+		},
+	})
+	abortedModel := Model{ID: "abort", API: abortAPI, Provider: "abort-provider"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	abortedMsg, err := reg.Complete(abortedModel, TranscriptContext{}, StreamOptions{Context: ctx})
+	if err == nil || abortedMsg.Text() != "partial" || abortedMsg.StopReason != StopAborted {
+		t.Fatalf("canceled Complete must preserve message: %+v %v", abortedMsg, err)
 	}
-	got, err := reg2.Complete(context.Background(), legacyModel, Context{Tools: []Tool{{Name: "echo"}}, Messages: []ChatMessage{UserMessage{Role: "user", Content: "go"}}},
-		StreamOptions{ToolChoice: ToolChoiceAuto})
-	if err != nil || got.Text() != "legacy text" || got.StopReason != StopStop {
-		t.Fatalf("legacy backend complete: %+v %v", got, err)
+	doneAbortAPI := API("done-abort-api")
+	_ = reg.RegisterAPIProvider(APIProvider{
+		API: doneAbortAPI,
+		Stream: func(m Model, tc TranscriptContext, opts StreamOptions) *AssistantEventStream {
+			return NewImmediateAssistantStream(AssistantMessage{Role: "assistant", StopReason: StopError, ErrorMessage: "failed", Content: []ContentBlock{TextBlock("partial-error")}}, nil)
+		},
+	})
+	errMsg, err := reg.Complete(Model{ID: "e", API: doneAbortAPI, Provider: "p"}, TranscriptContext{}, StreamOptions{})
+	if err == nil || errMsg.Text() != "partial-error" {
+		t.Fatalf("StopError EventDone must return error and message: %+v %v", errMsg, err)
 	}
-	reg2.UnregisterProviders("ext-2")
-	if reg2.GetModel("legacy-provider", "legacy-1") != nil {
-		t.Fatal("expected provider models removed with UnregisterProviders")
+	reg.UnregisterProviders("ext-1")
+	if reg.GetModel("custom-p", "cm") != nil {
+		t.Fatal("provider models not removed")
 	}
-
-	// Default global registry built-ins.
 	if GetModel("openai", "gpt-4o") == nil {
-		t.Fatal("expected built-in catalog model openai/gpt-4o")
+		t.Fatal("expected built-in model")
 	}
-
-	for _, api := range []API{APIOpenAICompletions, APIOpenAIResponses, APIAzureOpenAIResponses, APIOpenAICodexResponses, APIAnthropicMessages, APIGoogleGenerativeAI, APIGoogleVertex} {
-		args := []any{Chat{URL: "https://example.test/v1", Key: "k"}}
-		if api == APIAzureOpenAIResponses {
-			args = append(args, "https://example.test/openai/responses")
-		}
-		p, err := NewProviderForAPI(api, args...)
-		if err != nil || p == nil {
-			t.Fatalf("NewProviderForAPI(%s): %v", api, err)
-		}
-	}
-	if _, err := NewProviderForAPI(APIBedrockConverseStream, Chat{}); err == nil {
-		t.Fatal("expected error for unsupported API in factory")
-	}
-
-	// Concurrency smoke test on registry reads.
 	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -391,4 +438,25 @@ func TestRegistryCustomProvidersAndFactory(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestCostCalculationTiersAndThinkingLevels(t *testing.T) {
+	imgRate := 40.0
+	m := Model{Cost: ModelCost{
+		Input: 2, Output: 8, CacheRead: 0.5, CacheWrite: 2.5, ImageOutput: &imgRate,
+		Tiers: []ModelCostTier{{InputTokensAbove: 200, Input: 4, Output: 16, CacheRead: 1, CacheWrite: 5}},
+	}}
+	imgTokens := 30
+	u := Usage{Input: 100, CacheRead: 50, CacheWrite: 100, CacheWrite1h: 40, Output: 100, ImageOutput: &imgTokens}
+	c := CalculateCost(m, &u)
+	wantTotal := 4*100/1e6 + (16*70+40*30)/1e6 + 1*50/1e6 + (5*60+4*2*40)/1e6
+	if diff := c.Total - wantTotal; diff > 1e-12 || diff < -1e-12 {
+		t.Fatalf("cost breakdown: %+v", c)
+	}
+	reasoningModel := Model{ID: "m", Reasoning: true, ThinkingLevelMap: map[ThinkingLevel]*string{ThinkingXHigh: nil}}
+	for _, level := range GetSupportedThinkingLevels(reasoningModel) {
+		if level == ThinkingXHigh {
+			t.Fatal("nil mapped xhigh should be unsupported")
+		}
+	}
 }

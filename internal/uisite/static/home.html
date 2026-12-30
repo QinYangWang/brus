@@ -1,0 +1,59 @@
+{{template "head" .}}
+<body data-page="home">
+<div class="app">
+{{template "sidebar" .}}
+<div class="main">
+{{template "topbar" .}}
+<main class="content">
+  <section class="hero">
+    <div class="hero-badge">MyGo Native UI · Live WebAssembly</div>
+    <h1>Brus UI Components</h1>
+    <p class="lead">One unified component library for the Brus coding agent. Every demo on this site runs the exact same pure-Go components rendered on GPU in WebAssembly — interactive, theme-aware and production-tested.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="./{{.FirstSlug}}/">Explore components →</a>
+      <span class="inline-code-cmd"><span>go run ./cmd/brus-ui</span><button class="copy-btn" type="button" data-copy="heroCmd">Copy</button></span>
+      <span id="heroCmd" style="display:none">go run ./cmd/brus-ui</span>
+    </div>
+  </section>
+
+  <h2 class="section-h2" style="margin-top:8px">Live agent interface</h2>
+  <div class="preview-card">
+    <div class="preview-bar">
+      <span class="preview-bar-left"><span class="live-dot"></span>Conversation + PromptInput</span>
+      <span class="preview-links"><a href="./conversation-flow/" >Component docs</a><a href="./mygo/?demo=conversation-flow&scroll=1" target="_blank">Open fullscreen ↗</a></span>
+    </div>
+    <iframe class="demo-iframe" src="./mygo/?demo=conversation-flow" style="height:580px" title="Live Conversation demo" loading="eager"></iframe>
+  </div>
+
+  <div class="grid-2">
+    <div class="preview-card">
+      <div class="preview-bar">
+        <span class="preview-bar-left"><span class="live-dot"></span>Button</span>
+        <span class="preview-links"><a href="./button/">Details</a></span>
+      </div>
+      <iframe class="demo-iframe" src="./mygo/?demo=button" style="height:340px" title="Live Button demo" loading="lazy"></iframe>
+    </div>
+    <div class="preview-card">
+      <div class="preview-bar">
+        <span class="preview-bar-left"><span class="live-dot"></span>PromptInput</span>
+        <span class="preview-links"><a href="./prompt-input/">Details</a></span>
+      </div>
+      <iframe class="demo-iframe" src="./mygo/?demo=prompt-input" style="height:340px" title="Live PromptInput demo" loading="lazy"></iframe>
+    </div>
+  </div>
+
+  {{range .NavGroups}}
+  <h2 class="section-h2">{{.Category}}</h2>
+  <div class="cat-grid">
+    {{range .Cards}}
+    <a class="comp-card" href="{{$.RootRel}}{{.Slug}}/">
+      <div class="comp-card-title">{{.Name}}</div>
+      <div class="comp-card-desc">{{.Summary}}</div>
+    </a>
+    {{end}}
+  </div>
+  {{end}}
+</main>
+</div>
+</div>
+{{template "scripts" .}}

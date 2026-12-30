@@ -1,0 +1,121 @@
+{{define "head"}}<!doctype html>
+<html lang="en" data-root="{{.RootRel}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<meta name="description" content="{{.Description}}">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f1f1f'/%3E%3Ctext x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3EB%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var m=localStorage.getItem('brus-ui-theme')||'system';var d=m==='dark'||(m==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';document.documentElement.dataset.mode=m}catch(e){}})()</script>
+<link rel="stylesheet" href="{{.RootRel}}styles.css">
+</head>
+{{end}}
+
+{{define "themeSwitch"}}<div class="theme-seg">
+  <button type="button" data-theme-mode="system">System</button>
+  <button type="button" data-theme-mode="light">Light</button>
+  <button type="button" data-theme-mode="dark">Dark</button>
+</div>{{end}}
+
+{{define "sidebar"}}
+<aside class="sidebar">
+  <a class="brand" href="{{.RootRel}}">
+    <span class="brand-logo">B</span>
+    <span>Brus</span>
+    <span class="brand-badge">UI Kit</span>
+  </a>
+  <div class="search-wrap">
+    <input class="search" type="search" placeholder="Search components…  ( / )" data-nav-search aria-label="Search components">
+  </div>
+  <nav class="nav-scroll" aria-label="Components">
+    {{range .NavGroups}}
+    <div data-nav-group>
+      <div class="nav-group-title">{{.Category}}</div>
+      {{range .Items}}
+      <a class="nav-link{{if .Active}} active{{end}}" href="{{$.RootRel}}{{.Slug}}/" data-nav-item data-nav-slug="{{.Slug}}">{{.Name}}</a>
+      {{end}}
+    </div>
+    {{end}}
+  </nav>
+  <div class="sidebar-foot">
+    <a href="{{.RootRel}}llms.txt" target="_blank">llms.txt</a>
+    <a href="https://github.com/QinYangWang/brus" target="_blank" rel="noreferrer">GitHub ↗</a>
+  </div>
+</aside>
+{{end}}
+
+{{define "topbar"}}
+<header class="topbar">
+  <div class="topbar-left">
+    <button class="btn mobile-menu" type="button" data-mobile-menu>Menu</button>
+    <span>Brus Components</span>
+    <span>/</span>
+    <strong>{{.TopbarLabel}}</strong>
+  </div>
+  <div class="topbar-actions">
+    {{template "themeSwitch" .}}
+    <a class="btn" href="https://github.com/QinYangWang/brus" target="_blank" rel="noreferrer">GitHub</a>
+  </div>
+</header>
+{{end}}
+
+{{define "scripts"}}
+<script src="{{.RootRel}}catalog.js"></script>
+<script src="{{.RootRel}}site.js"></script>
+{{if .ReloadPath}}<script>
+(function(){
+  var last = null;
+  var es = new EventSource({{.ReloadPath}});
+  es.addEventListener('message', function(e){
+    try {
+      var m = JSON.parse(e.data);
+      if (m.type === 'built') {
+        if (last !== null && last !== m.id) location.reload();
+        last = m.id;
+      }
+    } catch (_) {}
+  });
+})();
+</script>{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "apiTables"}}
+{{if .API}}
+<h2 class="section-h2">API Reference</h2>
+{{range .API}}
+<div class="api-block">
+  <div class="api-head">
+    <span class="api-name">{{.Name}}</span>
+    <a class="api-src" href="{{.SourceURL}}" target="_blank" rel="noreferrer">{{.PkgPath}} · line {{.Line}} ↗</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th style="width:180px">Field</th><th style="width:220px">Type</th><th>Values / Notes</th></tr></thead>
+      <tbody>
+      {{range .Fields}}
+      <tr>
+        <td class="field">{{.Name}}</td>
+        <td class="type">{{.Type}}</td>
+        <td>
+          {{if .Values}}<div class="pill-vals">{{range .Values}}<span class="pill-val">{{.}}</span>{{end}}</div>{{end}}
+          {{if .Doc}}<div class="muted" style="margin-top:4px">{{.Doc}}</div>{{end}}
+          {{if not .Values}}{{if not .Doc}}<span class="muted">—</span>{{end}}{{end}}
+        </td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}
+{{end}}
+{{end}}
+
+{{define "pager"}}
+<div class="pager">
+  {{if .Prev}}<a class="pager-card" href="{{.RootRel}}{{.Prev.Slug}}/" data-pager-slug="{{.Prev.Slug}}"><div class="pager-label">← Previous</div><div class="pager-title">{{.Prev.Name}}</div></a>{{else}}<div></div>{{end}}
+  {{if .Next}}<a class="pager-card next" href="{{.RootRel}}{{.Next.Slug}}/" data-pager-slug="{{.Next.Slug}}"><div class="pager-label">Next →</div><div class="pager-title">{{.Next.Name}}</div></a>{{end}}
+</div>
+{{end}}

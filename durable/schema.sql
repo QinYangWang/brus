@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS retry(task TEXT PRIMARY KEY REFERENCES task,wake INTE
 CREATE TABLE IF NOT EXISTS branch_state(entry_id INTEGER PRIMARY KEY REFERENCES entry(id),session TEXT NOT NULL REFERENCES session(id),goal TEXT NOT NULL DEFAULT '',facts_json TEXT NOT NULL DEFAULT '[]',done_json TEXT NOT NULL DEFAULT '[]',active_json TEXT NOT NULL DEFAULT '[]',todo_json TEXT NOT NULL DEFAULT '[]',dead_ends_json TEXT NOT NULL DEFAULT '[]',first_kept_entry_id INTEGER NOT NULL DEFAULT 0,tokens_before INTEGER NOT NULL DEFAULT 0,summary_md TEXT NOT NULL DEFAULT '',read_files_json TEXT NOT NULL DEFAULT '[]',modified_files_json TEXT NOT NULL DEFAULT '[]',created INTEGER DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS patch(task TEXT PRIMARY KEY REFERENCES task, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS process(task TEXT PRIMARY KEY REFERENCES task, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '');
-PRAGMA user_version=6;
+PRAGMA user_version=7;
 CREATE TABLE IF NOT EXISTS steering(session TEXT REFERENCES session,key TEXT,run TEXT REFERENCES run,prompt TEXT,images TEXT NOT NULL DEFAULT '',consumed INTEGER DEFAULT 0,PRIMARY KEY(session,key));
 CREATE INDEX IF NOT EXISTS run_history ON run(session);
 CREATE INDEX IF NOT EXISTS run_tasks ON task(run);

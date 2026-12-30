@@ -28,10 +28,10 @@ func verboseState() BranchState {
 func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 	raw, _ := json.Marshal(verboseState())
 	prompt := strings.Repeat("保留全部输入", 2000) + " FINAL-MARKER"
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
-		if q.DisableTools {
-			if q.MaxOutputTokens != refinerMaxOutputTokens || q.Effort != "low" || len(q.Messages) != 1 || len(q.Messages[0].Content) > 64<<10 || strings.Contains(q.Messages[0].Content, "old-reasoning") || !strings.Contains(q.Messages[0].Content, "<conversation>") {
-				t.Errorf("refiner invalid: maxOut=%d effort=%q msgs=%d len=%d", q.MaxOutputTokens, q.Effort, len(q.Messages), len(q.Messages[0].Content))
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
+			if opts.MaxTokens != refinerMaxOutputTokens || string(opts.ThinkingLevel) != "low" || len(q.Messages) != 1 || len(ai.MessageText(q.Messages[0])) > 64<<10 || strings.Contains(ai.MessageText(q.Messages[0]), "old-reasoning") || !strings.Contains(ai.MessageText(q.Messages[0]), "<conversation>") {
+				t.Errorf("refiner invalid: maxOut=%d effort=%q msgs=%d len=%d", opts.MaxTokens, string(opts.ThinkingLevel), len(q.Messages), len(ai.MessageText(q.Messages[0])))
 			}
 			res := workflowDone(string(raw))
 			res.Usage = ai.Usage{Input: 100, Output: 50, CachedInput: 10}
@@ -39,16 +39,16 @@ func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 		}
 		var prompts, summaries int
 		for _, m := range q.Messages {
-			if m.Content == prompt {
+			if ai.MessageText(m) == prompt {
 				prompts++
-				if len(m.Images) != 1 {
+				if len(messageImages(m)) != 1 {
 					t.Error("lost image")
 				}
 			}
-			if isCompactionSummaryContent(m.Content) {
+			if isCompactionSummaryContent(ai.MessageText(m)) {
 				summaries++
-				if len(m.Content) > maxCompactionBytes || !utf8.ValidString(m.Content) || !strings.HasSuffix(m.Content, "</summary>") || !strings.Contains(m.Content, "4-39") {
-					t.Errorf("invalid summary len=%d content=%q", len(m.Content), m.Content)
+				if len(ai.MessageText(m)) > maxCompactionBytes || !utf8.ValidString(ai.MessageText(m)) || !strings.HasSuffix(ai.MessageText(m), "</summary>") || !strings.Contains(ai.MessageText(m), "4-39") {
+					t.Errorf("invalid summary len=%d content=%q", len(ai.MessageText(m)), ai.MessageText(m))
 				}
 			}
 		}
@@ -58,7 +58,7 @@ func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 		switch n {
 		case 0, 2:
 			res := workflowCall("context", `{"action":"compact"}`)
-			res.Message.Reasoning = strings.Repeat("old-reasoning", 1000)
+			res = withThinking(res, strings.Repeat("old-reasoning", 1000))
 			return res
 		case 4:
 			return workflowCall("read", `{"path":"demo"}`)
@@ -78,7 +78,7 @@ func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.Schedule(t.Context(), id, Submission{Key: "1", Prompt: prompt, Images: []ai.Image{{MediaType: "image/png", Base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}}}); err != nil {
+	if _, err = r.Schedule(t.Context(), id, Submission{Key: "1", Prompt: prompt, Images: []ai.ImageContent{ai.ImageContent{Type: "image", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", MimeType: "image/png"}}}); err != nil {
 		t.Fatal(err)
 	}
 	snap := wait(t, r, id, "completed")
@@ -110,22 +110,22 @@ func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 }
 
 func TestHistoryCountsReasoningAndPreservesLargeToolResult(t *testing.T) {
-	if estimateTokens([]Entry{{Message: ai.Message{Reasoning: strings.Repeat("x", 4000), ReasoningSignature: strings.Repeat("y", 800)}}}) < 1200 {
+	if estimateTokens([]Entry{{Message: ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.ThinkingContent{Type: "thinking", Thinking: strings.Repeat("x", 4000), ThinkingSignature: strings.Repeat("y", 800)}}, StopReason: ai.StopStop}}}) < 1200 {
 		t.Fatal("missing replay fields")
 	}
 	big := "first" + strings.Repeat("细节", 2700) + "last"
-	c := workflowConfig(t, func(n int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		switch n {
 		case 0:
 			return workflowCall("read", `{"path":"demo"}`)
 		case 1:
-			if !q.DisableTools {
+			if !(len(ai.GetCurrentTools(q.Messages)) == 0) {
 				t.Error("expected compaction")
 			}
 			return workflowDone("malformed JSON")
 		default:
 			for i, m := range q.Messages {
-				if m.Role == "tool" && strings.HasPrefix(m.Content, "first") && strings.HasSuffix(m.Content, "last") && strings.Contains(m.Content, "context recall #") && len(m.Content) < 1100 && utf8.ValidString(m.Content) && i > 0 && len(q.Messages[i-1].Calls) == 1 && q.Messages[i-1].Calls[0].ID == m.CallID {
+				if m.GetRole() == "toolResult" && strings.HasPrefix(ai.MessageText(m), "first") && strings.HasSuffix(ai.MessageText(m), "last") && strings.Contains(ai.MessageText(m), "context recall #") && len(ai.MessageText(m)) < 1100 && utf8.ValidString(ai.MessageText(m)) && i > 0 && len(assistantToolCalls(q.Messages[i-1])) == 1 && assistantToolCalls(q.Messages[i-1])[0].ID == toolCallID(m) {
 					return workflowDone("ok")
 				}
 			}
@@ -141,7 +141,7 @@ func TestHistoryCountsReasoningAndPreservesLargeToolResult(t *testing.T) {
 	defer r.Close()
 	id, _ := submitWorkflow(t, r, "read")
 	snap := wait(t, r, id, "completed")
-	if snap.Entries[2].Message.Content != big {
+	if ai.MessageText(snap.Entries[2].Message) != big {
 		t.Fatal("stored result changed")
 	}
 }
@@ -152,14 +152,14 @@ func TestHistoryBudgetReplay(t *testing.T) {
 	replay := func(threshold int) int {
 		t.Helper()
 		var bytesSent, turns int
-		c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
+		c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 			for _, m := range q.Messages {
-				bytesSent += len(m.Content) + len(m.Reasoning)
-				for _, call := range m.Calls {
-					bytesSent += len(call.Function.Arguments)
+				bytesSent += len(ai.MessageText(m)) + len(thinkingText(m))
+				for _, call := range assistantToolCalls(m) {
+					bytesSent += len(call.RawArguments())
 				}
 			}
-			if q.DisableTools {
+			if len(ai.GetCurrentTools(q.Messages)) == 0 {
 				return workflowDone(`{"facts":["found config"]}`)
 			}
 			turns++
@@ -191,10 +191,10 @@ func TestHistoryBudgetReplay(t *testing.T) {
 }
 
 func TestLegacyCompactionReplayDoesNotRewriteHistory(t *testing.T) {
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		for _, m := range q.Messages {
-			if isCompactionSummaryContent(m.Content) {
-				if len(m.Content) > maxCompactionBytes || !strings.Contains(m.Content, "recent fact") {
+			if isCompactionSummaryContent(ai.MessageText(m)) {
+				if len(ai.MessageText(m)) > maxCompactionBytes || !strings.Contains(ai.MessageText(m), "recent fact") {
 					t.Error("legacy state not bounded or lost recent facts")
 				}
 				return workflowDone("ok")
@@ -213,7 +213,7 @@ func TestLegacyCompactionReplayDoesNotRewriteHistory(t *testing.T) {
 		if _, err := tx.Exec("INSERT INTO run(id,session,key,status,finished) VALUES('legacy',?,'initial','completed',unixepoch())", id); err != nil {
 			return err
 		}
-		anchor, err := (job{Session: id, Run: "legacy"}).entryKind(tx, "compaction", ai.Message{Role: "user", Content: legacy}, 0, "compaction")
+		anchor, err := (job{Session: id, Run: "legacy"}).entryKind(tx, "compaction", ai.NewUserMessage(legacy), 0, "compaction")
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func TestLegacyCompactionReplayDoesNotRewriteHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := wait(t, r, id, "completed")
-	if snap.Entries[0].Message.Content != legacy {
+	if ai.MessageText(snap.Entries[0].Message) != legacy {
 		t.Error("legacy history overwritten")
 	}
 }
@@ -239,24 +239,24 @@ func TestPriorRunUnsignedReasoningStripped(t *testing.T) {
 	turn := 0
 	var run1Turn2SawReasoning bool
 	var run2SawOldReasoning bool
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		turn++
 		switch turn {
 		case 1:
 			res := workflowCall("read", `{"path":"demo"}`)
-			res.Message.Reasoning = "RUN1-EPHEMERAL-THINKING"
-			res.Message.ReasoningField = "reasoning_content"
+			res = withThinking(res, "RUN1-EPHEMERAL-THINKING")
+
 			return res
 		case 2:
 			for _, m := range q.Messages {
-				if strings.Contains(m.Reasoning, "RUN1-EPHEMERAL-THINKING") {
+				if strings.Contains(thinkingText(m), "RUN1-EPHEMERAL-THINKING") {
 					run1Turn2SawReasoning = true
 				}
 			}
 			return workflowDone("run1 complete")
 		default:
 			for _, m := range q.Messages {
-				if strings.Contains(m.Reasoning, "RUN1-EPHEMERAL-THINKING") {
+				if strings.Contains(thinkingText(m), "RUN1-EPHEMERAL-THINKING") {
 					run2SawOldReasoning = true
 				}
 			}
@@ -281,10 +281,10 @@ func TestPriorRunUnsignedReasoningStripped(t *testing.T) {
 
 func TestCompactionDedupAndTailStripsReasoningAndClipsProse(t *testing.T) {
 	turn := 0
-	var postMsgs []ai.Message
+	var postMsgs []ai.ChatMessage
 	verboseAssistant := strings.Repeat("Verbose explanation sentence. ", 60) // ~1800 bytes
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
-		if q.DisableTools {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			return workflowDone(`{"goal":"tight summary","facts":["Key symbol Foo=1"],"done":["Fixed bug"]}`)
 		}
 		turn++
@@ -295,10 +295,10 @@ func TestCompactionDedupAndTailStripsReasoningAndClipsProse(t *testing.T) {
 			return workflowCall("read", `{"path":"demo"}`)
 		case 3:
 			res := workflowDone(verboseAssistant)
-			res.Message.Reasoning = strings.Repeat("tail-thought ", 100)
+			res = withThinking(res, strings.Repeat("tail-thought ", 100))
 			return res
 		case 4:
-			postMsgs = append([]ai.Message(nil), q.Messages...)
+			postMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 			return workflowDone("after")
 		default:
 			return workflowDone("done")
@@ -324,14 +324,14 @@ func TestCompactionDedupAndTailStripsReasoningAndClipsProse(t *testing.T) {
 	summaryIdx := -1
 	assistantIdx := -1
 	for i, m := range postMsgs {
-		if isCompactionSummaryContent(m.Content) {
-			summary = m.Content
+		if isCompactionSummaryContent(ai.MessageText(m)) {
+			summary = ai.MessageText(m)
 			summaryIdx = i
 		}
-		if strings.Contains(m.Reasoning, "tail-thought") {
+		if strings.Contains(thinkingText(m), "tail-thought") {
 			t.Fatal("kept tail from prior run leaked unsigned reasoning")
 		}
-		if m.Role == "assistant" && strings.Contains(m.Content, "Verbose explanation sentence.") {
+		if m.GetRole() == "assistant" && strings.Contains(ai.MessageText(m), "Verbose explanation sentence.") {
 			assistantIdx = i
 		}
 	}
@@ -353,14 +353,14 @@ func TestCompactionPreservesGoalOnContinuationPrompt(t *testing.T) {
 	const origGoal = "Remove brus-ship and translate comments"
 	turn := 0
 	var summary string
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
-		if q.DisableTools {
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			return workflowDone(`{"goal":"继续","facts":["checked durable/flow.go"],"done":["started audit"]}`)
 		}
 		turn++
 		for _, m := range q.Messages {
-			if isCompactionSummaryContent(m.Content) {
-				summary = m.Content
+			if isCompactionSummaryContent(ai.MessageText(m)) {
+				summary = ai.MessageText(m)
 			}
 		}
 		if turn == 2 {
@@ -405,26 +405,16 @@ func TestPreCompactionTailKeepsAtomicMultiCallTurn(t *testing.T) {
 		}
 	}
 	turn := 0
-	var postMsgs []ai.Message
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-		if q.DisableTools {
+	var postMsgs []ai.ChatMessage
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			return workflowDone(`{"facts":["inspected f1, f2, f3"]}`), nil
 		}
 		turn++
 		if turn == 1 {
-			return ai.Result{
-				Stop: "tool_calls",
-				Message: ai.Message{
-					Role: "assistant",
-					Calls: []ai.Call{
-						{ID: "c1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"f1.go"}`}},
-						{ID: "c2", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"f2.go"}`}},
-						{ID: "c3", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"f3.go"}`}},
-					},
-				},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"f1.go"}`), callBlock("c2", "read", `{"path":"f2.go"}`), callBlock("c3", "read", `{"path":"f3.go"}`)}, StopReason: ai.StopToolUse}, nil
 		}
-		postMsgs = append([]ai.Message(nil), q.Messages...)
+		postMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 		return workflowDone("done"), nil
 	})
 	r := start(t, c)
@@ -440,10 +430,10 @@ func TestPreCompactionTailKeepsAtomicMultiCallTurn(t *testing.T) {
 	toolCount := 0
 	sawAssistant := false
 	for _, m := range postMsgs {
-		if m.Role == "assistant" && len(m.Calls) == 3 {
+		if m.GetRole() == "assistant" && len(assistantToolCalls(m)) == 3 {
 			sawAssistant = true
 		}
-		if m.Role == "tool" {
+		if m.GetRole() == "toolResult" {
 			toolCount++
 		}
 	}
@@ -453,14 +443,12 @@ func TestPreCompactionTailKeepsAtomicMultiCallTurn(t *testing.T) {
 }
 
 func TestCompactionWholeSegmentAndMarkdownFallback(t *testing.T) {
-	var msgs []ai.Message
-	msgs = append(msgs, ai.Message{Role: "user", Content: "EARLY-GOAL-MARKER refactor delivery module"})
+	var msgs []ai.ChatMessage
+	msgs = append(msgs, ai.NewUserMessage("EARLY-GOAL-MARKER refactor delivery module"))
 	for i := range 80 {
-		msgs = append(msgs,
-			ai.Message{Role: "assistant", Content: fmt.Sprintf("Middle step %d %s", i, strings.Repeat("detail ", 120))},
-		)
+		msgs = append(msgs, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock(fmt.Sprintf("Middle step %d %s", i, strings.Repeat("detail ", 120)))}, StopReason: ai.StopStop})
 	}
-	msgs = append(msgs, ai.Message{Role: "assistant", Content: "LATE-PROGRESS-MARKER finished durable/flow.go"})
+	msgs = append(msgs, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("LATE-PROGRESS-MARKER finished durable/flow.go")}, StopReason: ai.StopStop})
 	tr := buildCompactionTranscript(msgs, maxCompactionExcerpt)
 	if !strings.Contains(tr, "EARLY-GOAL-MARKER") || !strings.Contains(tr, "LATE-PROGRESS-MARKER") || !strings.Contains(tr, "[middle turns condensed]") {
 		t.Fatalf("whole-segment transcript lost start/end/marker: len=%d", len(tr))
@@ -478,15 +466,15 @@ Remove brus-ship and translate comments
 `
 	var refinerPrompt, postSummary string
 	turn := 0
-	c := workflowConfig(t, func(_ int, q ai.Request) ai.Result {
-		if q.DisableTools {
-			refinerPrompt = q.Messages[0].Content
+	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
+			refinerPrompt = ai.MessageText(q.Messages[0])
 			return workflowDone(md)
 		}
 		turn++
 		for _, m := range q.Messages {
-			if isCompactionSummaryContent(m.Content) {
-				postSummary = m.Content
+			if isCompactionSummaryContent(ai.MessageText(m)) {
+				postSummary = ai.MessageText(m)
 			}
 		}
 		if turn == 1 {

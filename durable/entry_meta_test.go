@@ -1,6 +1,8 @@
 package durable
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestSnapshotEntryCarriesRunTiming(t *testing.T) {
 	c := config(t)

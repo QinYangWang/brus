@@ -11,10 +11,7 @@ import (
 
 func (r *Runtime) beginCommand(t *sql.Tx, j job, v Submission) error {
 	name := "bash"
-	if _, ok := r.cfg.Engine.Tools[name]; !ok {
-		name = "shell"
-	}
-	tool, ok := r.cfg.Engine.Tools[name]
+	tool, ok := r.tools[name]
 	if !ok {
 		return errors.New("shell tool unavailable")
 	}
@@ -27,8 +24,8 @@ func (r *Runtime) beginCommand(t *sql.Tx, j job, v Submission) error {
 	if _, err := t.Exec("INSERT INTO workspace_command(run,include_output) VALUES(?,?)", j.Run, v.Command == "include"); err != nil {
 		return err
 	}
-	args, _ := json.Marshal(map[string]string{"command": v.Prompt})
-	call := ai.Call{ID: "command:" + j.Run, Type: "function", Function: ai.Function{Name: name, Arguments: string(args)}}
+	call := ai.ToolCall{Type: "toolCall", ID: "command:" + j.Run, Name: name, Arguments: map[string]any{"command": v.Prompt}}
+	rawArgs := call.RawArguments()
 	b, _ := json.Marshal(call)
 	if err := j.event(t, "run.started", ""); err != nil {
 		return err
@@ -36,7 +33,7 @@ func (r *Runtime) beginCommand(t *sql.Tx, j job, v Submission) error {
 	if err := j.event(t, "tool.requested", string(b)); err != nil {
 		return err
 	}
-	return j.queue(t, "tool", string(b), tool.PolicyFor(string(args)))
+	return j.queue(t, "tool", string(b), tool.PolicyFor(rawArgs))
 }
 
 func (j job) finishCommand(t *sql.Tx, out string) error {
@@ -53,7 +50,7 @@ func (j job) finishCommand(t *sql.Tx, out string) error {
 		if shellCommandNotExecuted(out) {
 			label = "[Workspace shell, command not executed]"
 		}
-		msg := ai.Message{Role: "user", Content: label + "\n$ " + prompt + "\n" + out}
+		msg := userTextMessage(label + "\n$ " + prompt + "\n" + out)
 		if _, err := j.entryKind(t, "command", msg, 0, ""); err != nil {
 			return err
 		}

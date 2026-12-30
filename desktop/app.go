@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/QinYangWang/brus/components/layout"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
-	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -28,7 +28,7 @@ type Target struct {
 
 type app struct {
 	composerState
-	promptState dcomp.PromptState
+	promptState components.PromptState
 	prov        providersUIState
 	rt          runtimeSettingsState
 	plugins     pluginsState
@@ -41,10 +41,6 @@ type app struct {
 	conversationState
 	draftStore     draftsState
 	restoringDraft bool
-	findOpen       bool
-	findQuery      string
-	findIndex      int
-	jumpToTurn     func(int)
 	window         *mygo.Window
 	files          []attachment
 	images         []imageAttachment
@@ -62,117 +58,118 @@ type app struct {
 	connection                 string
 	liveToolOut                map[string]string
 
-	c                   client.Client
-	dispatch            func(func())
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	info                durable.Info
-	sessions            []durable.Session
-	snap                durable.Snapshot
-	listScroll          *ui.ScrollState
-	sidebarScroll       *ui.ScrollState
-	input, notice, host string
-	workspace, model    int
-	busy                bool
-	summaryOpen         bool
-	sideOpen            bool
-	sideTabs            []string
-	sideTab, sideQuery  string
-	sideURL             string
-	sideView            *editor.State
-	sideShowFileList    bool
-	sideSelectedFile    string
-	sideDiffPath        string
-	sideFileDiff        *editor.DiffState
-	sideFileCode        *editor.State
-	sideFileOrig        string
-	sideFileProposed    string
-	sideGit             *durable.GitStatus
-	sideGitAutoKey      string
-	sideGitLoading      bool
-	sideGitBusy         bool
-	sideGitErr          string
-	sideGitNotice       string
-	sideTreeAll         bool
-	sideTreeCollapsed   map[string]bool
-	sideCommitMsgSig    *ui.Signal[string]
-	sideTerms           map[string]*dcomp.TerminalSession
-	newTerminal         func(dir string) (*dcomp.TerminalSession, error)
-	promptFocus         bool
-	epoch               int
-	collapsedProjects   map[string]bool
-	pinnedProjects      []string
-	sessionSort         int // 0: recent, 1: name
-	sessionFilter       int // 0: all, 1: running, 2: waiting
-	archivedSessions    []string
-	pinnedSessions      []string
-	createProjOpen      bool
-	newProjName         string
-	newProjPath         string
-	newProjTarget       int
-	newProjError        string
-	newProjBusy         bool
-	newProjPicking      bool
-	removeProjOpen      bool
-	removeProjName      string
-	removeProjError     string
-	removeProjBusy      bool
-	renameOpen          bool
-	renameSessionID     string
-	renameTitle         string
-	renameError         string
-	renameBusy          bool
-	questionInput       string
-	questionSelected    map[string]bool
-	questionTaskID      string
+	c                      client.Client
+	dispatch               func(func())
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	info                   durable.Info
+	sessions               []durable.Session
+	snap                   durable.Snapshot
+	listScroll             *ui.ScrollState
+	sidebarScroll          *ui.ScrollState
+	input, notice, host    string
+	workspace, model       int
+	busy                   bool
+	summaryOpen            bool
+	sideOpen               bool
+	sideTabs               []string
+	sideTab, sideQuery     string
+	sideURL                string
+	sideView               *editor.State
+	sideSelectedFile       string
+	sideDiffPath           string
+	sideFileDiff           *editor.DiffState
+	sideFileCode           *editor.State
+	sideFileOrig           string
+	sideFileProposed       string
+	sideGit                *durable.GitStatus
+	sideGitDiffs           map[string]durable.GitFileChange
+	sideGitAutoKey         string
+	sideGitScope           [2]string
+	sideGitGeneration      int
+	sideGitLoading         bool
+	sideGitPending         bool
+	sideGitBusy            bool
+	sideGitErr             string
+	sideGitNotice          string
+	sideGitSeq             int
+	sideTreeSeq            int
+	sideDiffReqSeq         int
+	sideFileReqSeq         int
+	sideDiffLoading        bool
+	sideDiffBinary         bool
+	sideWorkspaceCollapsed map[string]bool
+	sideReviewCollapsed    map[string]bool
+	sideCommitMsgSig       *ui.Signal[string]
+	sideTerms              map[string]*components.TerminalSession
+	newTerminal            func(dir string) (*components.TerminalSession, error)
+	promptFocus            bool
+	epoch                  int
+	collapsedProjects      map[string]bool
+	pinnedProjects         []string
+	sessionSort            int // 0: recent, 1: name
+	sessionFilter          int // 0: all, 1: running, 2: waiting
+	archivedSessions       []string
+	pinnedSessions         []string
+	createProjOpen         bool
+	newProjName            string
+	newProjPath            string
+	newProjTarget          int
+	newProjError           string
+	newProjBusy            bool
+	newProjPicking         bool
+	removeProjOpen         bool
+	removeProjName         string
+	removeProjError        string
+	removeProjBusy         bool
+	renameOpen             bool
+	renameSessionID        string
+	renameTitle            string
+	renameError            string
+	renameBusy             bool
+	questionInput          string
+	questionSelected       map[string]bool
+	questionTaskID         string
 
 	// MyGo 1.0 retained-mode signals (lazily initialized by init()).
-	rev                  *ui.Signal[int]
-	inputSig             *ui.Signal[string]
-	modeSig              *ui.Signal[int]
-	effortSig            *ui.Signal[int]
-	themeSig             *ui.Signal[int]
-	langSig              *ui.Signal[int]
-	panelSig             *ui.Signal[int]
-	openSig              *ui.Signal[bool]
-	querySig             *ui.Signal[string]
-	projectFilterSig     *ui.Signal[string]
-	shortcutFilterSig    *ui.Signal[string]
-	sideQuerySig         *ui.Signal[string]
-	partialSig           *ui.Signal[string]
-	thinkingSig          *ui.Signal[string]
-	thinkingActiveSig    *ui.Signal[bool]
-	liveToolSigs         map[string]*ui.Signal[string]
-	streamDoneSig        *ui.Signal[bool]
-	hiddenSig            *ui.Signal[bool]
-	createProjOpenSig    *ui.Signal[bool]
-	newProjNameSig       *ui.Signal[string]
-	newProjPathSig       *ui.Signal[string]
-	removeProjOpenSig    *ui.Signal[bool]
-	renameOpenSig        *ui.Signal[bool]
-	renameTitleSig       *ui.Signal[string]
-	questionInputSig     *ui.Signal[string]
-	findOpenSig          *ui.Signal[bool]
-	findQuerySig         *ui.Signal[string]
-	findIndexSig         *ui.Signal[int]
-	composerFocusSig     *ui.Signal[int]
-	summaryTasksOpen     *ui.Signal[bool]
-	summarySubagentsOpen *ui.Signal[bool]
-	subagentCapsuleOpen  *ui.Signal[bool]
-	subagentClock        *ui.Signal[int64]
-	signalsBound         bool
+	rev                   *ui.Signal[int]
+	inputSig              *ui.Signal[string]
+	modeSig               *ui.Signal[int]
+	effortSig             *ui.Signal[int]
+	themeSig              *ui.Signal[int]
+	langSig               *ui.Signal[int]
+	panelSig              *ui.Signal[int]
+	openSig               *ui.Signal[bool]
+	querySig              *ui.Signal[string]
+	projectFilterSig      *ui.Signal[string]
+	shortcutFilterSig     *ui.Signal[string]
+	sideQuerySig          *ui.Signal[string]
+	sideWorkspaceQuerySig *ui.Signal[string]
+	sideReviewQuerySig    *ui.Signal[string]
+	partialSig            *ui.Signal[string]
+	thinkingSig           *ui.Signal[string]
+	thinkingActiveSig     *ui.Signal[bool]
+	liveToolSigs          map[string]*ui.Signal[string]
+	streamDoneSig         *ui.Signal[bool]
+	hiddenSig             *ui.Signal[bool]
+	createProjOpenSig     *ui.Signal[bool]
+	newProjNameSig        *ui.Signal[string]
+	newProjPathSig        *ui.Signal[string]
+	removeProjOpenSig     *ui.Signal[bool]
+	renameOpenSig         *ui.Signal[bool]
+	renameTitleSig        *ui.Signal[string]
+	questionInputSig      *ui.Signal[string]
+	composerFocusSig      *ui.Signal[int]
+	summaryTasksOpen      *ui.Signal[bool]
+	summarySubagentsOpen  *ui.Signal[bool]
+	subagentCapsuleOpen   *ui.Signal[bool]
+	subagentClock         *ui.Signal[int64]
+	signalsBound          bool
 
 	turnsCache        []turnTrace
 	turnsCacheRev     int
 	turnsCachePartial string
 	turnsCacheValid   bool
-	findCache         []conversationMatch
-	findCacheByKey    map[string]int
-	findCacheRev      int
-	findCacheQuery    string
-	findCachePartial  string
-	findCacheLive     string
-	findCacheValid    bool
 }
 
 func (a *app) init() {
@@ -205,9 +202,6 @@ func (a *app) init() {
 	a.renameOpenSig = ui.NewSignal(a.renameOpen)
 	a.renameTitleSig = ui.NewSignal(a.renameTitle)
 	a.questionInputSig = ui.NewSignal(a.questionInput)
-	a.findOpenSig = ui.NewSignal(a.findOpen)
-	a.findQuerySig = ui.NewSignal(a.findQuery)
-	a.findIndexSig = ui.NewSignal(a.findIndex)
 	a.composerFocusSig = ui.NewSignal(0)
 	a.summaryTasksOpen = ui.NewSignal(true)
 	a.summarySubagentsOpen = ui.NewSignal(true)
@@ -271,14 +265,10 @@ func (a *app) syncState() {
 	setSig(a.renameOpenSig, a.renameOpen)
 	setSig(a.renameTitleSig, a.renameTitle)
 	setSig(a.questionInputSig, a.questionInput)
-	setSig(a.findOpenSig, a.findOpen)
-	setSig(a.findQuerySig, a.findQuery)
-	setSig(a.findIndexSig, a.findIndex)
 	a.prov.sync()
 	setSig(a.avatarOpenSig, a.avatarOpen)
 	a.syncSquad()
 	a.turnsCacheValid = false
-	a.findCacheValid = false
 	a.rev.Set(a.rev.Peek() + 1)
 }
 
@@ -347,15 +337,6 @@ func (a *app) bindSignals() {
 		if !a.restoringDraft {
 			a.rememberDraft(a.currentDraftLocation())
 		}
-	})
-	ui.Watch(a.findQuerySig.Get, func(v, prev string) {
-		if v == prev {
-			return
-		}
-		a.findQuery = v
-		a.findIndex = 0
-		setSig(a.findIndexSig, 0)
-		a.onFindQueryChanged()
 	})
 	ui.Watch(a.modeSig.Get, func(v, _ int) { a.mode = v })
 	ui.Watch(a.effortSig.Get, func(v, prev int) {
@@ -475,10 +456,10 @@ func (a *app) loadRequestSession(id, prompt string, action func(context.Context,
 		return
 	}
 	a.init()
-	var imgs []ai.Image
+	var imgs []ai.ImageContent
 	if prompt != "" {
 		for _, im := range a.images {
-			imgs = append(imgs, ai.Image{MediaType: http.DetectContentType(im.data), Base64: base64.StdEncoding.EncodeToString(im.data)})
+			imgs = append(imgs, ai.ImageContent{Type: "image", MimeType: http.DetectContentType(im.data), Data: base64.StdEncoding.EncodeToString(im.data)})
 		}
 	}
 	hasPrompt := prompt != ""
@@ -582,16 +563,17 @@ func (a *app) loadRequestSession(id, prompt string, action func(context.Context,
 		}
 		freshDraftRestored := false
 		refresh := func() (int64, error) {
-			sessions, e := backend.List(ctx)
-			if e != nil {
-				return 0, e
-			}
 			var snap durable.Snapshot
+			var e error
 			if id != "" {
 				snap, e = backend.Snapshot(ctx, id, 0)
 				if e != nil {
 					return 0, e
 				}
+			}
+			sessions, e := backend.List(ctx)
+			if e != nil {
+				return 0, e
 			}
 			seq := snap.Sequence
 			openChange := snap.Approval != "" && snap.Change != nil && snap.Approval == snap.Change.Task
@@ -620,15 +602,24 @@ func (a *app) loadRequestSession(id, prompt string, action func(context.Context,
 				a.liveToolOut = nil
 				a.connection = "Connected"
 				a.busy = false
-				if openChange && (prevChangeTask != snap.Change.Task || canonicalSideTab(a.sideTab) != "files") {
+				if openChange && (prevChangeTask != snap.Change.Task || canonicalSideTab(a.sideTab) != "review") {
 					a.sideOpen = true
 					a.summaryOpen = false
-					a.sideShowFileList = false
-					a.sideSelectedFile = ""
-					a.setSideTab("files")
+					a.sideDiffPath = ""
+					a.sideFileDiff = nil
+					a.sideFileCode = nil
+					a.sideDiffBinary = false
+					a.sideDiffLoading = false
+					a.sideDiffReqSeq++
+					a.setSideTab("review")
 				}
 				if a.workspace >= len(info.Workspaces) {
 					a.workspace = 0
+				}
+				if snap.Session.Workspace != "" {
+					if wi := slices.Index(info.Workspaces, snap.Session.Workspace); wi >= 0 {
+						a.workspace = wi
+					}
 				}
 				if !freshDraftRestored && id == "" && snap.Session.ID == "" {
 					freshDraftRestored = true
@@ -714,11 +705,15 @@ func (a *app) loadRequestSession(id, prompt string, action func(context.Context,
 					}
 					return true
 				})
-			case "submission.queue_updated", "submission.steered", "submission.queued", "child.started", "child.completed", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "session.profile", "question.asked", "question.answered", "worktree.created":
+			case "submission.queue_updated", "submission.steered", "submission.queued", "child.started", "child.updated", "child.completed", "process.started", "process.completed", "process.stopped", "process.timed_out", "process.failed", "process.interrupted", "message.started", "message.completed", "run.started", "run.completed", "run.cancelled", "run.failed", "tool.completed", "tool.failed", "approval.requested", "tool.unknown", "approval.resolved", "session.renamed", "session.profile", "question.asked", "question.answered", "worktree.created":
 				var err error
 				seq, err = refresh()
 				if err != nil {
 					return err
+				}
+				switch v.Type {
+				case "tool.completed", "approval.resolved", "run.completed", "run.cancelled", "run.failed", "worktree.created", "child.completed", "process.completed", "process.stopped", "process.timed_out", "process.failed", "process.interrupted":
+					update(a.invalidateWorkspaceGit)
 				}
 			}
 			if v.Kind() == durable.RunFailed {

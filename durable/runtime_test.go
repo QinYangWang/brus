@@ -6,8 +6,9 @@ import (
 	"errors"
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
+
 	"github.com/QinYangWang/brus/internal/testutil"
-	"github.com/QinYangWang/brus/tools"
+
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -20,7 +21,7 @@ func config(t *testing.T) Config {
 	if e := os.WriteFile(filepath.Join(d, "demo"), []byte("hello"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	return Config{Path: filepath.Join(t.TempDir(), "test.db"), Roots: map[string]string{"w": d}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}}
+	return Config{Path: filepath.Join(t.TempDir(), "test.db"), Roots: map[string]string{"w": d}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}, Tools: testFileTools()}
 }
 func start(t *testing.T, c Config) *Runtime {
 	r, e := Open(c)
@@ -83,7 +84,7 @@ func TestConformance(t *testing.T) {
 		}
 		s := wait(t, r, id, "completed")
 		wait(t, r, id2, "completed")
-		if len(s.Entries) != 4 || s.Entries[2].Message.Content != "hello" {
+		if len(s.Entries) != 4 || ai.MessageText(s.Entries[2].Message) != "hello" {
 			t.Fatal(s)
 		}
 		events, e := r.Events(ctx, id, s.Sequence-1)
@@ -149,24 +150,21 @@ func TestInterruptedRunningToolRecovery(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var calls atomic.Int32
-		c.Engine.Tools["guarded_probe"] = agent.Tool{
-			Schema: ai.Schema{Name: "guarded_probe", Parameters: map[string]any{"type": "object"}},
-			Replay: tc.policy,
-			Execute: func(context.Context, string, string) (string, error) {
+		c.Tools["guarded_probe"] = agent.Tool{
+			Name: "guarded_probe", Parameters: map[string]any{"type": "object"},
+			Replay: tc.policy, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 				if calls.Add(1) == 1 {
 					close(started)
 				}
 				<-release
-				return "probe output", nil
+				return toolResultFromText("probe output", nil)
 			},
 		}
-		c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-			if req.Messages[len(req.Messages)-1].Role == "tool" {
+		c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+			if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 				return workflowDone("model handled tool"), nil
 			}
-			return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{
-				ID: "probe-call", Type: "function", Function: ai.Function{Name: "guarded_probe", Arguments: "{}"},
-			}}}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("probe-call", "guarded_probe", "{}")}, StopReason: ai.StopToolUse}, nil
 		})
 		r := start(t, c)
 		id, err := r.Create(t.Context(), Session{Workspace: "w", Model: "test-model", Mode: "trust"})
@@ -189,11 +187,11 @@ func TestInterruptedRunningToolRecovery(t *testing.T) {
 		s := wait(t, r, id, tc.want)
 		switch tc.policy {
 		case agent.Safe:
-			if calls.Load() != 2 || s.Entries[len(s.Entries)-1].Message.Content != "model handled tool" {
+			if calls.Load() != 2 || ai.MessageText(s.Entries[len(s.Entries)-1].Message) != "model handled tool" {
 				t.Fatalf("safe replay calls=%d entries=%+v", calls.Load(), s.Entries)
 			}
 		case agent.Never:
-			if calls.Load() != 1 || s.Entries[len(s.Entries)-1].Message.Content != "model handled tool" {
+			if calls.Load() != 1 || ai.MessageText(s.Entries[len(s.Entries)-1].Message) != "model handled tool" {
 				t.Fatalf("never replay calls=%d entries=%+v", calls.Load(), s.Entries)
 			}
 		case agent.Verify:
@@ -214,10 +212,17 @@ func TestInterruptedRunningToolRecovery(t *testing.T) {
 
 type hold struct{ started chan struct{} }
 
-func (h hold) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	close(h.started)
-	<-ctx.Done()
-	return ai.Result{}, ctx.Err()
+func (h hold) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			close(h.started)
+			<-ctx.Done()
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 type thinkingProvider struct {
@@ -225,26 +230,44 @@ type thinkingProvider struct {
 	release    chan struct{}
 }
 
-func (p thinkingProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	if err := q.Progress("short thought"); err != nil {
-		return ai.Result{}, err
-	}
-	close(p.progressed)
-	select {
-	case <-p.release:
-	case <-ctx.Done():
-		return ai.Result{}, ctx.Err()
-	}
-	if err := emit("ok"); err != nil {
-		return ai.Result{}, err
-	}
-	return ai.Result{Message: ai.Message{Role: "assistant", Content: "ok"}, Stop: "stop"}, nil
+func (p thinkingProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			emit := func(d string) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				streamOut.Push(ai.StreamEvent{Type: ai.EventTextDelta, Delta: d})
+				return ctx.Err()
+			}
+			progressEmit := func(d string) error {
+				streamOut.Push(ai.StreamEvent{Type: ai.EventThinkingDelta, Delta: d})
+				return ctx.Err()
+			}
+			if err := progressEmit("short thought"); err != nil {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, err
+			}
+			close(p.progressed)
+			select {
+			case <-p.release:
+			case <-ctx.Done():
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
+			}
+			if err := emit("ok"); err != nil {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, err
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("ok")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestThinkingFlushesBeforeModelCompletes(t *testing.T) {
 	p := thinkingProvider{progressed: make(chan struct{}), release: make(chan struct{})}
 	c := config(t)
-	c.Engine.Providers["test-model"] = p
+	c.Models["test-model"] = streamEndpoint(p.Stream)
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -284,22 +307,26 @@ func TestThinkingFlushesBeforeModelCompletes(t *testing.T) {
 
 type callOnceProvider struct{ called bool }
 
-func (p *callOnceProvider) Stream(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
-	if !p.called {
-		p.called = true
-		return ai.Result{
-			Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "call-stream-1", Function: ai.Function{Name: "stream_echo", Arguments: "{}"}}}},
-			Stop:    "tool_calls",
-		}, nil
-	}
-	return ai.Result{Message: ai.Message{Role: "assistant", Content: "all done"}, Stop: "stop"}, nil
+func (p *callOnceProvider) Stream(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			if !p.called {
+				p.called = true
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("call-stream-1", "stream_echo", "{}")}, StopReason: ai.StopToolUse}, nil
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("all done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestSnapshotReconstructsLiveThinkingAndToolOutput(t *testing.T) {
 	// 1. Live thinking reconstructed in Snapshot.PartialThinking while running.
 	p := thinkingProvider{progressed: make(chan struct{}), release: make(chan struct{})}
 	c := config(t)
-	c.Engine.Providers["test-model"] = p
+	c.Models["test-model"] = streamEndpoint(p.Stream)
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -333,17 +360,21 @@ func TestSnapshotReconstructsLiveThinkingAndToolOutput(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	c2 := config(t)
-	c2.Engine.Providers["test-model"] = &callOnceProvider{}
-	c2.Engine.Tools["stream_echo"] = agent.Tool{
-		Schema: ai.Schema{Name: "stream_echo", Description: "echo", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Safe,
-		Stream: func(_ context.Context, _, _ string, emit ai.Emit) (string, error) {
+	c2.Models["test-model"] = streamEndpoint((&callOnceProvider{}).Stream)
+	c2.Tools["stream_echo"] = agent.Tool{
+		Name: "stream_echo", Description: "echo", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, __nativeEmit3 func(string)) (agent.ToolResult, error) {
+			emit := func(s string) error {
+				__nativeEmit3(s)
+				return nil
+			}
+
 			if err := emit("live chunk 1\n"); err != nil {
-				return "", err
+				return toolResultFromText("", err)
 			}
 			close(started)
 			<-release
-			return "final output", nil
+			return toolResultFromText("final output", nil)
 		},
 	}
 	r2 := start(t, c2)
@@ -374,7 +405,7 @@ func TestSnapshotReconstructsLiveThinkingAndToolOutput(t *testing.T) {
 func TestCancel(t *testing.T) {
 	c := config(t)
 	h := hold{make(chan struct{})}
-	c.Engine.Providers["test-model"] = h
+	c.Models["test-model"] = streamEndpoint(h.Stream)
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)

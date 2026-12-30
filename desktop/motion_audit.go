@@ -91,7 +91,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 	a := &app{host: "Local", chosen: true, lang: 2, Verbose: false}
 	a.snap.Session = durable.Session{ID: "audit-s1", Status: "running", Run: "audit-r1", Model: "audit-model"}
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "audit-r1", Status: "running", Created: now - 1, Message: ai.Message{Role: "user", Content: "Help me debug streaming render jitter"}},
+		{ID: 1, RunID: "audit-r1", Status: "running", Created: now - 1, Message: ai.NewUserMessage("Help me debug streaming render jitter")},
 	}
 	a.init()
 
@@ -262,10 +262,10 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			}
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 2, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.Message{
-					Role:      "assistant",
-					Reasoning: "**Locate root cause**\n\n- Check `ui.Dynamic` remounts\n- Check collapse height\n- Check live switch\n- Confirm scroll anchor",
-					Calls:     []ai.Call{{ID: "c1", Function: ai.Function{Name: "bash", Arguments: `{"command":"go test ./..."}`}}},
+				Message: ai.AssistantMessage{
+					Role:       "assistant",
+					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Locate root cause**\n\n- Check `ui.Dynamic` remounts\n- Check collapse height\n- Check live switch\n- Confirm scroll anchor"), ai.ToolCall{Type: "toolCall", ID: "c1", Name: "bash", Arguments: map[string]any{"command": "go test ./..."}}},
+					StopReason: ai.StopToolUse,
 				},
 			})
 			a.syncState()
@@ -300,7 +300,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			a.snap.Tasks = nil
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 3, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.Message{Role: "tool", CallID: "c1", Content: "PASS ok 0.8s"},
+				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "bash", Content: []ai.ContentBlock{ai.TextBlock("PASS ok 0.8s")}},
 			})
 			a.syncState()
 		}
@@ -328,10 +328,10 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			}
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 4, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.Message{
-					Role:      "assistant",
-					Reasoning: "**Verify phase two**\n\n- Read `desktop/trace.go`\n- Verify keyed `ui.For`\n- Confirm no remount flicker",
-					Calls:     []ai.Call{{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"desktop/trace.go"}`}}},
+				Message: ai.AssistantMessage{
+					Role:       "assistant",
+					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Verify phase two**\n\n- Read `desktop/trace.go`\n- Verify keyed `ui.For`\n- Confirm no remount flicker"), ai.ToolCall{Type: "toolCall", ID: "c2", Name: "read", Arguments: map[string]any{"path": "desktop/trace.go"}}},
+					StopReason: ai.StopToolUse,
 				},
 			})
 			a.syncState()
@@ -344,7 +344,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			a.snap.Tasks = nil
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 5, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.Message{Role: "tool", CallID: "c2", Content: "package desktop"},
+				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c2", ToolName: "read", Content: []ai.ContentBlock{ai.TextBlock("package desktop")}},
 			})
 			a.syncState()
 		}
@@ -377,7 +377,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			a.snap.PartialThinking = ""
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 6, RunID: "audit-r1", Status: "completed", Created: now - 1, Finished: now,
-				Message: ai.Message{Role: "assistant", Content: "### Fix summary\n\n- Use keyed ui.For\n- Stable slots without remounts\n- Reasoning and answer stream in place"},
+				Message: ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("### Fix summary\n\n- Use keyed ui.For\n- Stable slots without remounts\n- Reasoning and answer stream in place")}, StopReason: ai.StopStop},
 			})
 			a.syncState()
 		}

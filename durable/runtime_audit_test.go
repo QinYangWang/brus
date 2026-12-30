@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/QinYangWang/brus/ai"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +15,6 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/tools"
 )
 
 func TestSafeToolCrashReplayClearsStaleProgress(t *testing.T) {
@@ -25,28 +24,32 @@ func TestSafeToolCrashReplayClearsStaleProgress(t *testing.T) {
 	secondStarted := make(chan struct{})
 	releaseSecond := make(chan struct{})
 	var toolCalls atomic.Int32
-	c.Engine.Tools["safe_probe"] = agent.Tool{
-		Schema: ai.Schema{Name: "safe_probe", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Safe,
-		Stream: func(_ context.Context, _, _ string, send ai.Emit) (string, error) {
+	c.Tools["safe_probe"] = agent.Tool{
+		Name: "safe_probe", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, __nativeEmit3 func(string)) (agent.ToolResult, error) {
+			send := func(s string) error {
+				__nativeEmit3(s)
+				return nil
+			}
+
 			if toolCalls.Add(1) == 1 {
 				if err := send("stale-tool-chunk"); err != nil {
-					return "", err
+					return toolResultFromText("", err)
 				}
 				close(firstStarted)
 				<-releaseFirst
-				return "discarded result", nil
+				return toolResultFromText("discarded result", nil)
 			}
 			if err := send("fresh-tool-chunk"); err != nil {
-				return "", err
+				return toolResultFromText("", err)
 			}
 			close(secondStarted)
 			<-releaseSecond
-			return "safe result 2", nil
+			return toolResultFromText("safe result 2", nil)
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("model saw safe replay"), nil
 		}
 		return workflowCall("safe_probe", `{}`), nil
@@ -95,17 +98,17 @@ func TestSafeToolCrashReplayClearsStaleProgress(t *testing.T) {
 	}
 	toolResults, assistantTurns := 0, 0
 	for _, entry := range done.Entries {
-		switch entry.Message.Role {
-		case "tool":
+		switch entry.Message.GetRole() {
+		case "toolResult":
 			toolResults++
-			if entry.Message.Content != "safe result 2" || strings.Contains(entry.Message.Content, "stale-tool-chunk") {
+			if ai.MessageText(entry.Message) != "safe result 2" || strings.Contains(ai.MessageText(entry.Message), "stale-tool-chunk") {
 				t.Fatalf("bad replayed tool result: %+v", entry.Message)
 			}
 		case "assistant":
 			assistantTurns++
 		}
 	}
-	if toolResults != 1 || assistantTurns != 2 || done.Entries[len(done.Entries)-1].Message.Content != "model saw safe replay" {
+	if toolResults != 1 || assistantTurns != 2 || ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "model saw safe replay" {
 		t.Fatalf("duplicate state after replay: toolResults=%d assistantTurns=%d entries=%+v", toolResults, assistantTurns, done.Entries)
 	}
 	seq := done.Sequence
@@ -126,34 +129,48 @@ func TestModelStreamCrashRetriesWithoutLosingInputs(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	var calls atomic.Int32
 	var sawSteerOnRetry, sawInboxTooEarly, sawQueuedLater atomic.Bool
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, emit ai.Emit) (ai.Result, error) {
-		n := calls.Add(1)
-		hasContent := func(text string) bool {
-			for _, m := range req.Messages {
-				if strings.Contains(m.Content, text) {
-					return true
+	c.Models["test-model"] = streamEndpoint(func(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+		streamOut := ai.NewAssistantEventStream()
+		go func() {
+			__msg, __err := func() (ai.AssistantMessage, error) {
+				emit := func(d string) error {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					streamOut.Push(ai.StreamEvent{Type: ai.EventTextDelta, Delta: d})
+					return ctx.Err()
 				}
-			}
-			return false
-		}
-		switch n {
-		case 1:
-			if err := emit(strings.Repeat("x", 5000)); err != nil {
-				return ai.Result{}, err
-			}
-			close(firstStarted)
-			<-releaseFirst
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "uncommitted assistant answer"}}, nil
-		case 2:
-			sawSteerOnRetry.Store(hasContent("steer during run"))
-			sawInboxTooEarly.Store(hasContent("queued after recovery"))
-			return workflowDone("recovered first answer"), nil
-		case 3:
-			sawQueuedLater.Store(hasContent("queued after recovery"))
-			return workflowDone("recovered second answer"), nil
-		default:
-			return ai.Result{}, errors.New("unexpected extra model call")
-		}
+				n := calls.Add(1)
+				hasContent := func(text string) bool {
+					for _, m := range req.Messages {
+						if strings.Contains(ai.MessageText(m), text) {
+							return true
+						}
+					}
+					return false
+				}
+				switch n {
+				case 1:
+					if err := emit(strings.Repeat("x", 5000)); err != nil {
+						return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, err
+					}
+					close(firstStarted)
+					<-releaseFirst
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("uncommitted assistant answer")}, StopReason: ai.StopStop}, nil
+				case 2:
+					sawSteerOnRetry.Store(hasContent("steer during run"))
+					sawInboxTooEarly.Store(hasContent("queued after recovery"))
+					return workflowDone("recovered first answer"), nil
+				case 3:
+					sawQueuedLater.Store(hasContent("queued after recovery"))
+					return workflowDone("recovered second answer"), nil
+				default:
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("unexpected extra model call")
+				}
+			}()
+			finishAssistantStream(streamOut, __msg, __err)
+		}()
+		return streamOut
 	})
 	r := start(t, c)
 	id := session(t, r)
@@ -192,10 +209,10 @@ func TestModelStreamCrashRetriesWithoutLosingInputs(t *testing.T) {
 		}
 		first, second := 0, 0
 		for _, entry := range snap.Entries {
-			if entry.Message.Content == "recovered first answer" {
+			if ai.MessageText(entry.Message) == "recovered first answer" {
 				first++
 			}
-			if entry.Message.Content == "recovered second answer" {
+			if ai.MessageText(entry.Message) == "recovered second answer" {
 				second++
 			}
 		}
@@ -208,12 +225,12 @@ func TestModelStreamCrashRetriesWithoutLosingInputs(t *testing.T) {
 	userPrompts := map[string]int{}
 	assistantCount := 0
 	for _, entry := range snap.Entries {
-		if entry.Message.Role == "user" {
-			userPrompts[entry.Message.Content]++
+		if entry.Message.GetRole() == "user" {
+			userPrompts[ai.MessageText(entry.Message)]++
 		}
-		if entry.Message.Role == "assistant" {
+		if entry.Message.GetRole() == "assistant" {
 			assistantCount++
-			if strings.Contains(entry.Message.Content, "uncommitted assistant answer") || strings.Contains(entry.Message.Content, strings.Repeat("x", 100)) {
+			if strings.Contains(ai.MessageText(entry.Message), "uncommitted assistant answer") || strings.Contains(ai.MessageText(entry.Message), strings.Repeat("x", 100)) {
 				t.Fatalf("interrupted model output entered transcript: %+v", entry.Message)
 			}
 		}
@@ -238,16 +255,15 @@ func TestModelStreamCrashRetriesWithoutLosingInputs(t *testing.T) {
 func TestPersistedToolPolicyChangePreventsReplay(t *testing.T) {
 	c := config(t)
 	var calls atomic.Int32
-	c.Engine.Tools["policy_shift"] = agent.Tool{
-		Schema: ai.Schema{Name: "policy_shift", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Never,
-		Execute: func(context.Context, string, string) (string, error) {
+	c.Tools["policy_shift"] = agent.Tool{
+		Name: "policy_shift", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			calls.Add(1)
-			return "should not run", nil
+			return toolResultFromText("should not run", nil)
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("policy change handled"), nil
 		}
 		return workflowCall("policy_shift", `{}`), nil
@@ -261,12 +277,12 @@ func TestPersistedToolPolicyChangePreventsReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.tx(context.Background(), func(tx *sql.Tx) error {
-		call, _ := json.Marshal(ai.Call{ID: "shift-call", Type: "function", Function: ai.Function{Name: "policy_shift", Arguments: "{}"}})
+		call, _ := json.Marshal(callBlock("shift-call", "policy_shift", "{}"))
 		j := job{Run: runID, Session: id}
 		if _, err := tx.Exec("UPDATE task SET state='cancelled' WHERE run=? AND kind='model' AND state='pending'", runID); err != nil {
 			return err
 		}
-		if err := j.entry(tx, ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "shift-call", Type: "function", Function: ai.Function{Name: "policy_shift", Arguments: "{}"}}}}, 0, "tool_calls"); err != nil {
+		if err := j.entry(tx, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("shift-call", "policy_shift", "{}")}, StopReason: ai.StopToolUse}, 0, "tool_calls"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO task(id,run,kind,input,policy,state,attempt) VALUES('shift-tool',?,'tool',?,'safe','running',1)", runID, string(call)); err != nil {
@@ -282,7 +298,7 @@ func TestPersistedToolPolicyChangePreventsReplay(t *testing.T) {
 	r = start(t, c)
 	defer r.Close()
 	snap := wait(t, r, id, "completed")
-	if calls.Load() != 0 || snap.Entries[len(snap.Entries)-1].Message.Content != "policy change handled" {
+	if calls.Load() != 0 || ai.MessageText(snap.Entries[len(snap.Entries)-1].Message) != "policy change handled" {
 		t.Fatalf("unsafe current policy replayed: calls=%d entries=%+v", calls.Load(), snap.Entries)
 	}
 }
@@ -292,16 +308,15 @@ func TestCommittedToolResultNotReexecutedOnModelCrash(t *testing.T) {
 	secondModelStarted := make(chan struct{})
 	releaseModel := make(chan struct{})
 	var toolCalls atomic.Int32
-	c.Engine.Tools["once_effect"] = agent.Tool{
-		Schema: ai.Schema{Name: "once_effect", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Never,
-		Execute: func(context.Context, string, string) (string, error) {
+	c.Tools["once_effect"] = agent.Tool{
+		Name: "once_effect", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			toolCalls.Add(1)
-			return "committed effect result", nil
+			return toolResultFromText("committed effect result", nil)
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 			select {
 			case <-secondModelStarted:
 			default:
@@ -336,14 +351,14 @@ func TestCommittedToolResultNotReexecutedOnModelCrash(t *testing.T) {
 	r = start(t, c)
 	defer r.Close()
 	done := wait(t, r, id, "completed")
-	if toolCalls.Load() != 1 || done.Entries[len(done.Entries)-1].Message.Content != "final after committed result" {
+	if toolCalls.Load() != 1 || ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "final after committed result" {
 		t.Fatalf("tool calls=%d entries=%+v", toolCalls.Load(), done.Entries)
 	}
 	toolResults := 0
 	for _, entry := range done.Entries {
-		if entry.Message.Role == "tool" {
+		if entry.Message.GetRole() == "toolResult" {
 			toolResults++
-			if entry.Message.Content != "committed effect result" {
+			if ai.MessageText(entry.Message) != "committed effect result" {
 				t.Fatalf("unexpected recorded tool result: %+v", entry.Message)
 			}
 		}
@@ -359,26 +374,25 @@ func TestConcurrentSafeWorkersExecuteEachCallOnce(t *testing.T) {
 	c := config(t)
 	c.Workers = 8
 	const count = 8
-	c.Engine.Tools["safe_once"] = agent.Tool{
-		Schema: ai.Schema{Name: "safe_once", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Safe,
-		Execute: func(_ context.Context, _, raw string) (string, error) {
+	c.Tools["safe_once"] = agent.Tool{
+		Name: "safe_once", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Safe, Execute: func(_ context.Context, _ string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			mu.Lock()
 			runs[raw]++
 			mu.Unlock()
 			time.Sleep(20 * time.Millisecond)
-			return raw, nil
+			return toolResultFromText(raw, nil)
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("parallel tools done"), nil
 		}
-		var calls []ai.Call
+		var calls []ai.ToolCall
 		for i := 0; i < count; i++ {
-			calls = append(calls, ai.Call{ID: fmt.Sprintf("call-%d", i), Type: "function", Function: ai.Function{Name: "safe_once", Arguments: fmt.Sprintf(`{"i":%d}`, i)}})
+			calls = append(calls, callBlock(fmt.Sprintf("call-%d", i), "safe_once", fmt.Sprintf(`{"i":%d}`, i)))
 		}
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: calls}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: toolCallBlocks(calls), StopReason: ai.StopToolUse}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -389,7 +403,7 @@ func TestConcurrentSafeWorkersExecuteEachCallOnce(t *testing.T) {
 	done := wait(t, r, id, "completed")
 	mu.Lock()
 	defer mu.Unlock()
-	if len(runs) != count || done.Entries[len(done.Entries)-1].Message.Content != "parallel tools done" {
+	if len(runs) != count || ai.MessageText(done.Entries[len(done.Entries)-1].Message) != "parallel tools done" {
 		t.Fatalf("runs=%v", runs)
 	}
 	for k, n := range runs {
@@ -402,25 +416,25 @@ func TestConcurrentSafeWorkersExecuteEachCallOnce(t *testing.T) {
 func TestAbortRecursiveIdempotentAndCancelsProcesses(t *testing.T) {
 	c := config(t)
 	c.Workers = 6
-	c.Engine.Tools["bash"] = tools.Bash()
-	c.Engine.Tools["output"] = agent.Tool{Schema: ai.Schema{Name: "output"}}
-	c.Engine.Tools["delegate"] = agent.Tool{Schema: ai.Schema{Name: "delegate"}}
+	c.Tools["bash"] = testBashTool()
+	c.Tools["output"] = agent.Tool{Name: "output"}
+	c.Tools["delegate"] = agent.Tool{Name: "delegate"}
 	childModelStarted := make(chan struct{})
-	c.Engine.Providers["test-model"] = funcProvider(func(ctx context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		for _, m := range req.Messages {
-			if m.Role == "user" && m.Content == "child block" {
+			if m.GetRole() == "user" && ai.MessageText(m) == "child block" {
 				select {
 				case <-childModelStarted:
 				default:
 					close(childModelStarted)
 				}
 				<-ctx.Done()
-				return ai.Result{}, ctx.Err()
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, ctx.Err()
 			}
 		}
 		last := req.Messages[len(req.Messages)-1]
-		if last.Role == "tool" {
-			if strings.HasPrefix(last.Content, "started job id=") {
+		if last.GetRole() == "toolResult" {
+			if strings.HasPrefix(ai.MessageText(last), "started job id=") {
 				return workflowCall("delegate", `{"prompt":"child block","background":true,"role":"researcher"}`), nil
 			}
 			return workflowDone("parent waiting for background work"), nil
@@ -578,13 +592,13 @@ func TestQueuedInputConcurrentTakeAndInternalIsolation(t *testing.T) {
 
 func TestCommandNonzeroExitCompletesWithOutputAndContext(t *testing.T) {
 	c := config(t)
-	c.Engine.Tools["bash"] = tools.Bash()
+	c.Tools["bash"] = testBashTool()
 	var modelCalls atomic.Int32
 	var sawIncludeContext atomic.Bool
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		modelCalls.Add(1)
 		for _, m := range req.Messages {
-			if strings.Contains(m.Content, "included-out") {
+			if strings.Contains(ai.MessageText(m), "included-out") {
 				sawIncludeContext.Store(true)
 			}
 		}
@@ -607,7 +621,7 @@ func TestCommandNonzeroExitCompletesWithOutputAndContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	included := wait(t, r, id, "completed")
-	if len(included.Entries) != 1 || included.Entries[0].Message.Role != "user" || included.Entries[0].Kind != "command" {
+	if len(included.Entries) != 1 || included.Entries[0].Message.GetRole() != "user" || included.Entries[0].Kind != "command" {
 		t.Fatalf("include context entry missing: %+v", included.Entries)
 	}
 	if len(included.Tasks) != 1 || !strings.Contains(included.Tasks[0].Output, "included-out") || !strings.Contains(included.Tasks[0].Output, "code 3") {
@@ -636,14 +650,14 @@ func TestCommandNonzeroExitCompletesWithOutputAndContext(t *testing.T) {
 func TestSessionActionsDuringActiveRunHaveNoLeases(t *testing.T) {
 	c := config(t)
 	h := hold{started: make(chan struct{})}
-	c.Engine.Providers["hold-model"] = h
+	c.Models["hold-model"] = streamEndpoint(h.Stream)
 	r := start(t, c)
 	defer r.Close()
 	id, err := r.Create(t.Context(), Session{Workspace: "w", Model: "hold-model", Title: "<script>title</script>", Mode: "trust"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := seedActionEntries(t, r, id, []ai.Message{{Role: "user", Content: "<script>alert(1)</script>"}, {Role: "assistant", Content: "</div><img src=x onerror=1>"}})
+	ids := seedActionEntries(t, r, id, []ai.ChatMessage{ai.NewUserMessage("<script>alert(1)</script>"), ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("</div><img src=x onerror=1>")}, StopReason: ai.StopStop}})
 	runID, err := r.Submit(t.Context(), id, "active", "active prompt")
 	if err != nil {
 		t.Fatal(err)
@@ -727,47 +741,42 @@ func TestWatchNeverPublishesRolledBackEvents(t *testing.T) {
 }
 
 func TestOrderToolResultsFillsInterruptedCalls(t *testing.T) {
-	msgs := []ai.Message{
-		{Role: "assistant", Calls: []ai.Call{{ID: "b", Function: ai.Function{Name: "read"}}, {ID: "a", Function: ai.Function{Name: "read"}}, {ID: "missing", Function: ai.Function{Name: "write"}}}},
-		{Role: "tool", CallID: "a", Content: "A"},
-		{Role: "tool", CallID: "b", Content: "B"},
-		{Role: "user", Content: "continue"},
-	}
+	msgs := []ai.ChatMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("b", "read", "{}"), callBlock("a", "read", "{}"), callBlock("missing", "write", "{}")}, StopReason: ai.StopToolUse}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "a", ToolName: "", Content: textBlocks("A"), IsError: false}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "b", ToolName: "", Content: textBlocks("B"), IsError: false}, ai.NewUserMessage("continue")}
+
 	got := orderToolResults(msgs)
-	if len(got) != 5 || got[1].CallID != "b" || got[2].CallID != "a" || got[3].CallID != "missing" || got[3].Content != "No result provided" || got[4].Role != "user" {
+	if len(got) != 5 || toolCallID(got[1]) != "b" || toolCallID(got[2]) != "a" || toolCallID(got[3]) != "missing" || ai.MessageText(got[3]) != "No result provided" || got[4].GetRole() != "user" {
 		t.Fatalf("ordered=%+v", got)
 	}
-	if msgs[1].CallID != "a" {
+	if toolCallID(msgs[1]) != "a" {
 		t.Fatal("input mutated")
 	}
 }
 
 func TestMultiplePendingDecisionsStatusTransitions(t *testing.T) {
 	c := config(t)
-	c.Engine.Providers["test-model"] = funcProvider(func(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		return workflowDone("all decisions processed"), nil
 	})
 	var invoked atomic.Int32
-	c.Engine.Tools["guarded"] = agent.Tool{
-		Schema: ai.Schema{Name: "guarded", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Never,
-		Execute: func(context.Context, string, string) (string, error) {
+	c.Tools["guarded"] = agent.Tool{
+		Name: "guarded", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			invoked.Add(1)
-			return "ran", nil
+			return toolResultFromText("ran", nil)
 		},
 	}
 	r := start(t, c)
 	id := session(t, r)
 	runID := rand.Text()
 	taskUnknown, taskWaiting := rand.Text(), rand.Text()
-	call1, _ := json.Marshal(ai.Call{ID: "unknown-1", Type: "function", Function: ai.Function{Name: "guarded", Arguments: "{}"}})
-	call2, _ := json.Marshal(ai.Call{ID: "waiting-2", Type: "function", Function: ai.Function{Name: "guarded", Arguments: "{}"}})
+	call1, _ := json.Marshal(callBlock("unknown-1", "guarded", "{}"))
+	call2, _ := json.Marshal(callBlock("waiting-2", "guarded", "{}"))
 	if err := r.tx(t.Context(), func(tx *sql.Tx) error {
 		j := job{Run: runID, Session: id}
 		if _, err := tx.Exec("INSERT INTO run(id,session,key,prompt,status) VALUES(?,?,?,?, 'unknown')", runID, id, runID, "manual"); err != nil {
 			return err
 		}
-		if err := j.entry(tx, ai.Message{Role: "user", Content: "manual"}, 0, ""); err != nil {
+		if err := j.entry(tx, ai.NewUserMessage("manual"), 0, ""); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO task(id,run,kind,input,policy,state,attempt) VALUES(?,?, 'tool', ?, 'never', 'unknown', 1)", taskUnknown, runID, string(call1)); err != nil {
@@ -796,7 +805,7 @@ func TestMultiplePendingDecisionsStatusTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := wait(t, r, id, "completed")
-	if invoked.Load() != 0 || final.Entries[len(final.Entries)-1].Message.Content != "all decisions processed" {
+	if invoked.Load() != 0 || ai.MessageText(final.Entries[len(final.Entries)-1].Message) != "all decisions processed" {
 		t.Fatalf("invoked=%d entries=%+v", invoked.Load(), final.Entries)
 	}
 }

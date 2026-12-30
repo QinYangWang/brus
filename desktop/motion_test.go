@@ -16,16 +16,12 @@ func TestTraceFoldGrowsProgressively(t *testing.T) {
 	a := &app{host: "Local", chosen: true, lang: 2, Verbose: false}
 	a.snap.Session = durable.Session{ID: "s1", Status: "completed", Run: "r1", Model: "m"}
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: now - 20, Finished: now, Message: ai.Message{Role: "user", Content: "Read multiple files"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 18, Finished: now - 12, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"alpha.txt"}`}},
-			{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"beta.txt"}`}},
-			{ID: "c3", Function: ai.Function{Name: "read", Arguments: `{"path":"gamma.txt"}`}},
-		}}},
-		{ID: 3, RunID: "r1", Status: "completed", Created: now - 11, Finished: now - 10, Message: ai.Message{Role: "tool", CallID: "c1", Content: "a"}},
-		{ID: 4, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 9, Message: ai.Message{Role: "tool", CallID: "c2", Content: "b"}},
-		{ID: 5, RunID: "r1", Status: "completed", Created: now - 9, Finished: now - 8, Message: ai.Message{Role: "tool", CallID: "c3", Content: "c"}},
-		{ID: 6, RunID: "r1", Status: "completed", Created: now - 5, Finished: now - 2, Message: ai.Message{Role: "assistant", Content: "All three files read"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: now - 20, Finished: now, Message: ai.NewUserMessage("Read multiple files")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 18, Finished: now - 12, Message: assistantMsg("", callMsg("c1", "read", `{"path":"alpha.txt"}`), callMsg("c2", "read", `{"path":"beta.txt"}`), callMsg("c3", "read", `{"path":"gamma.txt"}`))},
+		{ID: 3, RunID: "r1", Status: "completed", Created: now - 11, Finished: now - 10, Message: toolMsg("c1", "a")},
+		{ID: 4, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 9, Message: toolMsg("c2", "b")},
+		{ID: 5, RunID: "r1", Status: "completed", Created: now - 9, Finished: now - 8, Message: toolMsg("c3", "c")},
+		{ID: 6, RunID: "r1", Status: "completed", Created: now - 5, Finished: now - 2, Message: assistantMsg("All three files read")},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -69,10 +65,8 @@ func TestActiveTurnShimmerAndScrollToBottomPill(t *testing.T) {
 	a := &app{host: "Local", chosen: true, lang: 2, Verbose: false}
 	a.snap.Session = durable.Session{ID: "s1", Status: "running", Run: "r1", Model: "m"}
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.Message{Role: "user", Content: "Check the code"}},
-		{ID: 2, RunID: "r1", Status: "running", Created: now - 2, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "c1", Function: ai.Function{Name: "bash", Arguments: `{"command":"rg foo"}`}},
-		}}},
+		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.NewUserMessage("Check the code")},
+		{ID: 2, RunID: "r1", Status: "running", Created: now - 2, Message: assistantMsg("", callMsg("c1", "bash", `{"command":"rg foo"}`))},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -87,7 +81,7 @@ func TestActiveTurnShimmerAndScrollToBottomPill(t *testing.T) {
 	b := &app{chosen: true, host: "Local", lang: 2, info: durable.Info{Workspaces: []string{"demo"}, Models: []string{"test"}}}
 	b.snap.Session = durable.Session{ID: "s2", Model: "test", Status: "completed"}
 	for i := range 40 {
-		b.snap.Entries = append(b.snap.Entries, durable.Entry{ID: int64(i + 1), RunID: fmt.Sprint(i), Message: ai.Message{Role: "assistant", Content: "reply " + fmt.Sprint(i)}})
+		b.snap.Entries = append(b.snap.Entries, durable.Entry{ID: int64(i + 1), RunID: fmt.Sprint(i), Message: assistantMsg("reply " + fmt.Sprint(i))})
 	}
 	v2 := ui.NewTester(b.view, 1200, 670)
 	for range 4 {
@@ -125,7 +119,7 @@ func TestLiveThinkingStreamsInFoldAndPersistsAfterCompletion(t *testing.T) {
 	a.snap.Session = durable.Session{ID: "s-think", Status: "running", Run: "r1", Model: "m"}
 	a.snap.PartialThinking = "Analyzing directory structure"
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.Message{Role: "user", Content: "Inspect the repo"}},
+		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.NewUserMessage("Inspect the repo")},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -142,12 +136,10 @@ func TestLiveThinkingStreamsInFoldAndPersistsAfterCompletion(t *testing.T) {
 	a.snap.Session.Status = "completed"
 	a.snap.PartialThinking = ""
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Finished: now, Message: ai.Message{Role: "user", Content: "Inspect the repo"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 8, Finished: now - 5, Message: ai.Message{Role: "assistant", Reasoning: "Check main.go entry first", Calls: []ai.Call{
-			{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"main.go"}`}},
-		}}},
-		{ID: 3, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 3, Message: ai.Message{Role: "tool", CallID: "c1", Content: "package main"}},
-		{ID: 4, RunID: "r1", Status: "completed", Created: now - 2, Finished: now, Message: ai.Message{Role: "assistant", Reasoning: "Summarize final findings", Content: "The repo layout is clear"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Finished: now, Message: ai.NewUserMessage("Inspect the repo")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 8, Finished: now - 5, Message: thinkingMsg("Check main.go entry first", "", callMsg("c1", "read", `{"path":"main.go"}`))},
+		{ID: 3, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 3, Message: toolMsg("c1", "package main")},
+		{ID: 4, RunID: "r1", Status: "completed", Created: now - 2, Finished: now, Message: thinkingMsg("Summarize final findings", "The repo layout is clear")},
 	}
 	a.syncState()
 	v.Frame()
@@ -175,10 +167,8 @@ func TestLiveToolOutputStreamsInMatchingTraceRow(t *testing.T) {
 		{ID: "t1", Kind: "tool", State: "running", CallID: "c1", Output: "running step alpha\nline 2"},
 	}
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "running", Created: now - 4, Message: ai.Message{Role: "user", Content: "Run tests"}},
-		{ID: 2, RunID: "r1", Status: "running", Created: now - 3, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "c1", Function: ai.Function{Name: "bash", Arguments: `{"command":"go test ./..."}`}},
-		}}},
+		{ID: 1, RunID: "r1", Status: "running", Created: now - 4, Message: ai.NewUserMessage("Run tests")},
+		{ID: 2, RunID: "r1", Status: "running", Created: now - 3, Message: assistantMsg("", callMsg("c1", "bash", `{"command":"go test ./..."}`))},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -195,8 +185,8 @@ func TestLiveToolOutputStreamsInMatchingTraceRow(t *testing.T) {
 	a.snap.Session.Status = "completed"
 	a.snap.Tasks = nil
 	a.snap.Entries = append(a.snap.Entries,
-		durable.Entry{ID: 3, RunID: "r1", Status: "completed", Created: now - 2, Finished: now - 1, Message: ai.Message{Role: "tool", CallID: "c1", Content: "PASS ok 0.4s"}},
-		durable.Entry{ID: 4, RunID: "r1", Status: "completed", Created: now - 1, Finished: now, Message: ai.Message{Role: "assistant", Content: "All tests pass"}},
+		durable.Entry{ID: 3, RunID: "r1", Status: "completed", Created: now - 2, Finished: now - 1, Message: toolMsg("c1", "PASS ok 0.4s")},
+		durable.Entry{ID: 4, RunID: "r1", Status: "completed", Created: now - 1, Finished: now, Message: assistantMsg("All tests pass")},
 	)
 	a.syncState()
 	v.Frame()
@@ -221,16 +211,12 @@ func TestLiveToolOutputStreamsInMatchingTraceRow(t *testing.T) {
 func TestChronologicalTurnPartsOrder(t *testing.T) {
 	now := time.Now().Unix()
 	entries := []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Message: ai.Message{Role: "user", Content: "do work"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 9, Message: ai.Message{Role: "assistant", Reasoning: "r1", Content: "note1", Calls: []ai.Call{
-			{ID: "c1", Function: ai.Function{Name: "read", Arguments: `{"path":"a.go"}`}},
-		}}},
-		{ID: 3, RunID: "r1", Status: "completed", Created: now - 8, Message: ai.Message{Role: "tool", CallID: "c1", Content: "ok1"}},
-		{ID: 4, RunID: "r1", Status: "completed", Created: now - 7, Message: ai.Message{Role: "assistant", Reasoning: "r2", Calls: []ai.Call{
-			{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"b.go"}`}},
-		}}},
-		{ID: 5, RunID: "r1", Status: "completed", Created: now - 6, Message: ai.Message{Role: "tool", CallID: "c2", Content: "ok2"}},
-		{ID: 6, RunID: "r1", Status: "completed", Created: now - 5, Finished: now, Message: ai.Message{Role: "assistant", Reasoning: "r3", Content: "final answer"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Message: ai.NewUserMessage("do work")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 9, Message: thinkingMsg("r1", "note1", callMsg("c1", "read", `{"path":"a.go"}`))},
+		{ID: 3, RunID: "r1", Status: "completed", Created: now - 8, Message: toolMsg("c1", "ok1")},
+		{ID: 4, RunID: "r1", Status: "completed", Created: now - 7, Message: thinkingMsg("r2", "", callMsg("c2", "read", `{"path":"b.go"}`))},
+		{ID: 5, RunID: "r1", Status: "completed", Created: now - 6, Message: toolMsg("c2", "ok2")},
+		{ID: 6, RunID: "r1", Status: "completed", Created: now - 5, Finished: now, Message: thinkingMsg("r3", "final answer")},
 	}
 	turns := groupTurns(entries, "", "")
 	if len(turns) != 1 {
@@ -246,7 +232,7 @@ func TestChronologicalTurnPartsOrder(t *testing.T) {
 			t.Fatalf("part[%d]: got kind %v, want %v", i, got[i].Kind, wk)
 		}
 	}
-	if turns[0].Answer == nil || turns[0].Answer.Message.Content != "final answer" {
+	if turns[0].Answer == nil || ai.MessageText(turns[0].Answer.Message) != "final answer" {
 		t.Fatalf("unexpected final answer: %+v", turns[0].Answer)
 	}
 }
@@ -257,7 +243,7 @@ func TestReasoningRendersMarkdownAndStreamingDoesNotJitter(t *testing.T) {
 	a.snap.Session = durable.Session{ID: "s-md", Status: "running", Run: "r1", Model: "m"}
 	a.snap.PartialThinking = "**Locate root cause**\n\n- Check the list"
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.Message{Role: "user", Content: "Why does it flicker"}},
+		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.NewUserMessage("Why does it flicker")},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -321,8 +307,8 @@ func TestReasoningRendersMarkdownAndStreamingDoesNotJitter(t *testing.T) {
 	a.snap.Session.Status = "completed"
 	a.snap.PartialThinking = ""
 	a.snap.Entries = []durable.Entry{
-		{ID: 1, RunID: "r1", Status: "completed", Created: now - 5, Finished: now, Message: ai.Message{Role: "user", Content: "Why does it flicker"}},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 4, Finished: now, Message: ai.Message{Role: "assistant", Reasoning: "**Final thoughts**\n\n`RunID` is stable", Content: "Done"}},
+		{ID: 1, RunID: "r1", Status: "completed", Created: now - 5, Finished: now, Message: ai.NewUserMessage("Why does it flicker")},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 4, Finished: now, Message: thinkingMsg("**Final thoughts**\n\n`RunID` is stable", "Done")},
 	}
 	a.syncState()
 	v.Frame()

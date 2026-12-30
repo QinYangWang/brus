@@ -4,8 +4,9 @@ import (
 	"testing"
 	"time"
 
-	dcomp "github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/components"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/durable"
@@ -28,10 +29,10 @@ func seedSubagentFlowApp() *app {
 			{ID: "t-del2", Kind: "tool", State: "children", CallID: "dc2", Child: "sub2", Created: now - 20},
 		},
 		Entries: []durable.Entry{
-			{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 90, Message: ai.Message{Role: "user", Content: "Investigate connection"}},
-			{ID: 2, RunID: "r1", Status: "completed", Created: now - 118, Finished: now - 110, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "dc1", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"Debug SSE disconnects"}`}}}}},
-			{ID: 3, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 5, Message: ai.Message{Role: "tool", CallID: "dc1", Content: "Subagent conclusion: SSE reconnect interval too long"}},
-			{ID: 4, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 1, Message: ai.Message{Role: "assistant", Content: "Initial investigation complete."}},
+			{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 90, Message: ai.NewUserMessage("Investigate connection")},
+			{ID: 2, RunID: "r1", Status: "completed", Created: now - 118, Finished: now - 110, Message: assistantMsg("", callMsg("dc1", "delegate", `{"prompt":"Debug SSE disconnects"}`))},
+			{ID: 3, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 5, Message: toolMsg("dc1", "Subagent conclusion: SSE reconnect interval too long")},
+			{ID: 4, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 1, Message: assistantMsg("Initial investigation complete.")},
 		},
 	}
 	return a
@@ -107,8 +108,9 @@ func TestSubagentRunningBarFlow(t *testing.T) {
 func TestSubagentElapsedTicksLive(t *testing.T) {
 	a := seedSubagentFlowApp()
 	created := time.Now().Unix() - 10
-	a.snap.Entries[1].Message.Calls = append(a.snap.Entries[1].Message.Calls,
-		ai.Call{ID: "dc2", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"Background run test"}`}})
+	a.snap.Entries[1].Message = assistantMsg("",
+		callMsg("dc1", "delegate", `{"prompt":"Debug SSE disconnects"}`),
+		callMsg("dc2", "delegate", `{"prompt":"Background run test"}`))
 	a.snap.Tasks[1] = durable.Task{ID: "t-del2", Kind: "tool", State: "children", CallID: "dc2", Child: "sub2", Created: created}
 
 	v := conversationTester(a, 1100, 800)
@@ -185,15 +187,11 @@ func TestSubagentOpenCodePreviews(t *testing.T) {
 				{ID: "tc2", Kind: "tool", State: "children", CallID: "del-2", Child: "sub2", Created: now - 14},
 			},
 			Entries: []durable.Entry{
-				{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 118, Message: ai.Message{Role: "user", Content: "Audit the retry backoff change and add focused tests."}},
-				{ID: 2, RunID: "r1", Status: "completed", Created: now - 117, Finished: now - 100, Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-					{ID: "g1", Function: ai.Function{Name: "grep", Arguments: `{"query":"do(ctx","path":"client"}`}},
-					{ID: "del-1", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"Audit retry policy and edge cases in client backoff"}`}},
-					{ID: "del-2", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"Write unit tests for backoff timer"}`}},
-				}}},
-				{ID: 3, RunID: "r1", Status: "completed", Created: now - 110, Finished: now - 109, Message: ai.Message{Role: "tool", CallID: "g1", Content: "client/client.go:24"}},
-				{ID: 4, RunID: "r1", Status: "completed", Created: now - 70, Finished: now - 25, Message: ai.Message{Role: "tool", CallID: "del-1", Content: "Checked retry policy across 5 edge cases; capped backoff and jitter are safe."}},
-				{ID: 5, RunID: "r1", Status: "running", Created: now - 10, Message: ai.Message{Role: "assistant", Content: "I delegated a read-only retry audit and a unit-test pass; the unit-test agent is still running in the background."}},
+				{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 118, Message: ai.NewUserMessage("Audit the retry backoff change and add focused tests.")},
+				{ID: 2, RunID: "r1", Status: "completed", Created: now - 117, Finished: now - 100, Message: assistantMsg("", callMsg("g1", "grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("del-1", "delegate", `{"prompt":"Audit retry policy and edge cases in client backoff"}`), callMsg("del-2", "delegate", `{"prompt":"Write unit tests for backoff timer"}`))},
+				{ID: 3, RunID: "r1", Status: "completed", Created: now - 110, Finished: now - 109, Message: toolMsg("g1", "client/client.go:24")},
+				{ID: 4, RunID: "r1", Status: "completed", Created: now - 70, Finished: now - 25, Message: toolMsg("del-1", "Checked retry policy across 5 edge cases; capped backoff and jitter are safe.")},
+				{ID: 5, RunID: "r1", Status: "running", Created: now - 10, Message: assistantMsg("I delegated a read-only retry audit and a unit-test pass; the unit-test agent is still running in the background.")},
 			},
 		}
 		return b
@@ -226,8 +224,8 @@ func TestSubagentOpenCodePreviews(t *testing.T) {
 			b.snap.Session = child
 			b.snap.Tasks = nil
 			b.snap.Entries = []durable.Entry{
-				{ID: 21, RunID: child.Run, Status: "completed", Created: time.Now().Unix() - 40, Finished: time.Now().Unix() - 38, Message: ai.Message{Role: "user", Content: "Audit retry policy and edge cases in client backoff"}},
-				{ID: 22, RunID: child.Run, Status: "completed", Created: time.Now().Unix() - 10, Finished: time.Now().Unix() - 1, Message: ai.Message{Role: "assistant", Content: "Checked retry policy across 5 edge cases; capped backoff and jitter are safe."}},
+				{ID: 21, RunID: child.Run, Status: "completed", Created: time.Now().Unix() - 40, Finished: time.Now().Unix() - 38, Message: ai.NewUserMessage("Audit retry policy and edge cases in client backoff")},
+				{ID: 22, RunID: child.Run, Status: "completed", Created: time.Now().Unix() - 10, Finished: time.Now().Unix() - 1, Message: assistantMsg("Checked retry policy across 5 edge cases; capped backoff and jitter are safe.")},
 			}
 			pv := newDesktopTester(b, dark)
 			pv.SetScale(2)
@@ -262,7 +260,9 @@ func TestSideOpenCodePreviews(t *testing.T) {
 		seedRedesignShell(b)
 		seedRedesignReview(b)
 		if tab == "files" {
-			b.sideShowFileList = true
+			b.sideSelectedFile = "client/client.go"
+			b.sideURL = ""
+			b.sideView = &editor.State{Buffer: editor.NewBuffer(b.snap.Change.Proposed), ReadOnly: true}
 		}
 		return b
 	}
@@ -278,16 +278,15 @@ func TestSideOpenCodePreviews(t *testing.T) {
 			return pv
 		})
 		saveDesktopPreview(t, "side-opencode-review"+suffix, func() *ui.Tester {
-			b := mk("files")
-			b.sideShowFileList = false
+			b := mk("review")
 			pv := newDesktopTester(b, dark)
 			pv.SetScale(2)
 			return pv
 		})
 		saveDesktopPreview(t, "side-opencode-terminal"+suffix, func() *ui.Tester {
 			b := mk("terminal")
-			b.newTerminal = func(dir string) (*dcomp.TerminalSession, error) {
-				return dcomp.NewMockTerminalSession("zsh — brus", dir, "Ghostty terminal ready (mocked in headless test).\n$ go test ./...\nok  github.com/QinYangWang/brus/desktop  3.21s", nil), nil
+			b.newTerminal = func(dir string) (*components.TerminalSession, error) {
+				return components.NewMockTerminalSession("zsh — brus", dir, "Ghostty terminal ready (mocked in headless test).\n$ go test ./...\nok  github.com/QinYangWang/brus/desktop  3.21s", nil), nil
 			}
 			pv := newDesktopTester(b, dark)
 			pv.SetScale(2)

@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/tools"
 )
 
 func TestBuildSystemPromptSections(t *testing.T) {
@@ -36,11 +34,10 @@ func TestBuildSystemPromptSections(t *testing.T) {
 		t.Fatalf("override context file not selected: %+v", wp.ContextFile)
 	}
 
-	files := tools.Files()
-	files["snap"] = agent.Tool{Schema: ai.Schema{Name: "snap", Description: "Take a snapshot"}, Guidelines: []string{"Use snap before edits."}}
-	list := make([]agent.Tool, 0, len(files))
-	for _, tool := range files {
-		list = append(list, tool)
+	list := []agent.Tool{
+		{Name: "read", Description: "Read files"},
+		{Name: "edit", Description: "Edit files"},
+		{Name: "snap", Description: "Take a snapshot", Guidelines: []string{"Use snap before edits."}},
 	}
 	opts := agent.PromptOptions{
 		PromptConfig: agent.PromptConfig{
@@ -89,10 +86,10 @@ func TestBuildSystemPromptSections(t *testing.T) {
 }
 
 func TestDefaultBlock0MinimalNoLocalFirst(t *testing.T) {
-	core := tools.Core(tools.CoreOptions{})
-	var list []agent.Tool
-	for _, tool := range core {
-		list = append(list, tool)
+	list := []agent.Tool{
+		{Name: "read", Description: "Read files"},
+		{Name: "edit", Description: "Edit files"},
+		{Name: "bash", Description: "Run shell commands"},
 	}
 	blocks := agent.BuildPromptBlocks(agent.PromptOptions{
 		Tools: list,
@@ -163,7 +160,7 @@ func TestLoadAgentPromptAndBounds(t *testing.T) {
 
 func TestDelegatePromptDiscouragesDefaultDelegation(t *testing.T) {
 	p := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools: []agent.Tool{tools.Delegate()},
+		Tools: []agent.Tool{{Name: "delegate", Description: "Delegate a task"}},
 	})
 	if !strings.Contains(p, "Investigate and make changes directly yourself by default") {
 		t.Fatalf("expected conservative delegate guideline, got:\n%s", p)
@@ -172,7 +169,7 @@ func TestDelegatePromptDiscouragesDefaultDelegation(t *testing.T) {
 
 func TestPromptShellRuleNoSandbox(t *testing.T) {
 	prompt := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools: []agent.Tool{{Schema: ai.Schema{Name: "bash", Description: "run"}}},
+		Tools: []agent.Tool{{Name: "bash", Description: "run"}},
 	})
 	if !strings.Contains(prompt, "bash runs commands directly in the workspace") {
 		t.Fatalf("system prompt missing bash rule:\n%s", prompt)
@@ -212,7 +209,7 @@ func TestSkillFrontmatterDisableModelInvocationForkAndBudget(t *testing.T) {
 	}
 
 	prompt := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools:  []agent.Tool{{Schema: ai.Schema{Name: "read", Description: "read"}}},
+		Tools:  []agent.Tool{{Name: "read", Description: "read"}},
 		Skills: skills,
 	})
 	if strings.Contains(prompt, "manual-only") {

@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func diagnostics(path, text string) string {
@@ -323,31 +322,31 @@ type codeQuery struct {
 func Code() agent.Tool {
 	actions := []string{"outline", "symbols", "diagnostics"}
 	gopls, err := exec.LookPath("gopls")
-	if err == nil && filepath.IsAbs(gopls) && os.Getenv("BRUS_SHELL") != "0" {
+	if err == nil && filepath.IsAbs(gopls) {
 		actions = append(actions, "definition", "references", "implementations", "callers", "callees", "hover", "check")
 	} else {
 		gopls = ""
 	}
-	schema := actionSchema("code", "Go navigation. symbols searches declarations by substring. Position queries take 1-based line and byte column. diagnostics checks syntax, check runs gopls.", actions, map[string]string{"path": "string", "symbol": "string", "line": "integer", "column": "integer"})
-	return agent.Tool{Schema: schema, Replay: agent.Safe, Execute: func(ctx context.Context, root, raw string) (string, error) {
+	return agent.Tool{Name: "code", Description: "Go navigation. symbols searches declarations by substring. Position queries take 1-based line and byte column. diagnostics checks syntax, check runs gopls.", Parameters: actionParameters(actions, map[string]string{"path": "string", "symbol": "string", "line": "integer", "column": "integer"}), Replay: agent.Safe, Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 		var a codeQuery
 		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", err
+			return agent.ToolResult{}, err
 		}
 		r, err := os.OpenRoot(root)
 		if err != nil {
-			return "", err
+			return agent.ToolResult{}, err
 		}
 		defer r.Close()
 		if a.Action == "symbols" && a.Path == "" {
-			paths, err := globTool().Execute(ctx, root, `{"path":"**/*.go"}`)
+			gr, err := globTool().Execute(ctx, root, `{"path":"**/*.go"}`, nil)
 			if err != nil {
-				return "", err
+				return agent.ToolResult{}, err
 			}
+			paths := gr.Content
 			var out strings.Builder
 			for _, path := range strings.Split(paths, "\n") {
 				if ctx.Err() != nil {
-					return "", ctx.Err()
+					return agent.ToolResult{}, ctx.Err()
 				}
 				if strings.HasPrefix(path, "[truncated") {
 					out.WriteString(path)
@@ -366,30 +365,31 @@ func Code() agent.Tool {
 					break
 				}
 			}
-			return out.String(), nil
+			return agent.ToolResult{Content: out.String()}, nil
 		}
 		if !filepath.IsLocal(a.Path) || !strings.HasSuffix(a.Path, ".go") {
-			return "", errors.New("workspace .go file required")
+			return agent.ToolResult{}, errors.New("workspace .go file required")
 		}
 		switch a.Action {
 		case "outline", "symbols", "diagnostics":
-			return goOutline(r, a)
+			outline, oerr := goOutline(r, a)
+			return agent.ToolResult{Content: outline}, oerr
 		}
 		if gopls == "" {
-			return "", errors.New("gopls unavailable; use outline, symbols or grep")
+			return agent.ToolResult{}, errors.New("gopls unavailable; use outline, symbols or grep")
 		}
 		op := map[string]string{"definition": "definition", "references": "references", "implementations": "implementation", "hover": "definition", "callers": "call_hierarchy", "callees": "call_hierarchy", "check": "check"}[a.Action]
 		if op == "" {
-			return "", errors.New("unknown code action")
+			return agent.ToolResult{}, errors.New("unknown code action")
 		}
 		st, e := r.Stat(a.Path)
 		if e != nil || !st.Mode().IsRegular() {
-			return "", errors.New("regular file required")
+			return agent.ToolResult{}, errors.New("regular file required")
 		}
 		pos := "./" + filepath.ToSlash(filepath.Clean(a.Path))
 		if a.Action != "check" {
 			if a.Line < 1 || a.Column < 1 {
-				return "", errors.New("require line and column")
+				return agent.ToolResult{}, errors.New("require line and column")
 			}
 			pos += fmt.Sprintf(":%d:%d", a.Line, a.Column)
 		}
@@ -397,11 +397,11 @@ func Code() agent.Tool {
 			// gopls v0.25 takes a target plus -pos. Older versions take the position alone.
 			symbol, e := identifierAt(r, a)
 			if e != nil {
-				return "", e
+				return agent.ToolResult{}, e
 			}
 			text, e := inspectCommand(ctx, root, gopls, op, "-pos", pos, symbol)
 			if e == nil || !strings.Contains(e.Error(), "flag provided but not defined") {
-				return text, e
+				return agent.ToolResult{Content: text}, e
 			}
 		}
 		text, err := inspectCommand(ctx, root, gopls, op, pos)
@@ -414,7 +414,7 @@ func Code() agent.Tool {
 			}
 			text = strings.Join(selected, "\n")
 		}
-		return text, err
+		return agent.ToolResult{Content: text}, err
 	}}
 }
 
@@ -477,27 +477,6 @@ func goOutline(r *os.Root, a codeQuery) (string, error) {
 	return out.String(), nil
 }
 
-func symbolRange(path string, src []byte, name string) (int, int, error) {
-	fs := token.NewFileSet()
-	file, err := parser.ParseFile(fs, path, src, parser.SkipObjectResolution)
-	if file == nil {
-		return 0, 0, err
-	}
-	first, last, count := 0, 0, 0
-	goDeclarations(file, func(n ast.Node, kind, symbol string) {
-		if name != symbol && !strings.HasSuffix(symbol, "."+name) {
-			return
-		}
-		count++
-		first = fs.PositionFor(n.Pos(), false).Line
-		last = fs.PositionFor(n.End(), false).Line
-	})
-	if count != 1 {
-		return 0, 0, fmt.Errorf("found %d declarations for %q; inspect code outline", count, name)
-	}
-	return first, last, nil
-}
-
 func goDeclarations(file *ast.File, add func(ast.Node, string, string)) {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -551,7 +530,7 @@ func inspectCommand(ctx context.Context, root string, args ...string) (string, e
 		"GIT_CEILING_DIRECTORIES="+filepath.Dir(real),
 	)
 	cmd.WaitDelay = osWaitDelay
-	w := &output{}
+	w := &shellOutput{}
 	cmd.Stdout = w
 	cmd.Stderr = w
 	err = runManagedCmd(ctx, cmd)
@@ -578,21 +557,20 @@ func GitInspect(diff bool) agent.Tool {
 			props[k] = map[string]string{"type": "boolean"}
 		}
 	}
-	schema := ai.Schema{Name: name, Description: desc, Parameters: map[string]any{"type": "object", "properties": props, "additionalProperties": false}}
-	return agent.Tool{Schema: schema, Replay: agent.Safe, Execute: func(ctx context.Context, root, raw string) (string, error) {
+	return agent.Tool{Name: name, Description: desc, Parameters: map[string]any{"type": "object", "properties": props, "additionalProperties": false}, Replay: agent.Safe, Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 		var a struct {
 			Path            string
 			Staged, Summary bool
 			Offset, Limit   int
 		}
 		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return "", err
+			return agent.ToolResult{}, err
 		}
 		if a.Path != "" && !filepath.IsLocal(a.Path) {
-			return "", errors.New("workspace-relative path required")
+			return agent.ToolResult{}, errors.New("workspace-relative path required")
 		}
 		if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
-			return "", errors.New("workspace root is not a Git checkout")
+			return agent.ToolResult{}, errors.New("workspace root is not a Git checkout")
 		}
 		args := []string{"git", "--literal-pathspecs", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
 		if diff {
@@ -612,10 +590,10 @@ func GitInspect(diff bool) agent.Tool {
 		}
 		text, e := inspectCommand(ctx, root, args...)
 		if e != nil {
-			return "", e
+			return agent.ToolResult{}, e
 		}
 		if !diff {
-			return text, nil
+			return agent.ToolResult{Content: text}, nil
 		}
 		lines := strings.Split(text, "\n")
 		dirtyNotice := ""
@@ -642,6 +620,6 @@ func GitInspect(diff bool) agent.Tool {
 		if end < len(lines) {
 			text += fmt.Sprintf("\n[next offset=%d]", end)
 		}
-		return text, nil
+		return agent.ToolResult{Content: text}, nil
 	}}
 }

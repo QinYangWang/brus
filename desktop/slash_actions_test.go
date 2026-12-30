@@ -48,75 +48,70 @@ func seedTempPromptAndSkillFiles(t *testing.T) ([]durable.PromptTemplate, []dura
 	return tpls, skills
 }
 
-func TestSlashActionsIncludeTemplatesAndSkills(t *testing.T) {
+func TestSlashActionsGroupsAndInsert(t *testing.T) {
 	tpls, skills := seedTempPromptAndSkillFiles(t)
 	a := &app{
 		lang:   1,
 		chosen: true,
 		info:   durable.Info{Models: []string{"m1"}, Workspaces: []string{"demo"}},
-		rt:     runtimeSettingsState{loaded: true, view: durable.SettingsView{Templates: tpls, Skills: skills}},
+		rt: runtimeSettingsState{loaded: true, view: durable.SettingsView{
+			Templates: tpls, Skills: skills,
+			MCPTools: []durable.DiscoveredMCPTool{{Name: "mcp_echo", Description: "Echo via MCP"}},
+		}},
 	}
 	a.init()
 	opts := a.promptOptions()
 	items := opts.ActionsFunc()
-	var foundTpl, foundSkill bool
+	var foundBuiltin, foundSkill, foundMCP bool
 	for _, it := range items {
-		if it.ID == "tpl:review" {
-			foundTpl = true
-			if it.Label != "/review" || it.Description != "Review code changes" {
-				t.Fatalf("unexpected template action: %+v", it)
+		switch it.ID {
+		case "compact":
+			foundBuiltin = it.Label == "/compact" && it.Group == "Built-in commands" && it.Icon != nil
+		case "sk:lint":
+			foundSkill = it.Label == "/skill:lint" && it.Group == "Skills" && strings.Contains(it.Description, "linters")
+		case "mcp:mcp_echo":
+			foundMCP = it.Label == "/mcp:echo" && it.Group == "MCP" && strings.Contains(it.Description, "Echo")
+		default:
+			if strings.HasPrefix(it.ID, "tpl:") {
+				t.Fatalf("templates must not be mixed into slash menu: %+v", it)
 			}
 		}
-		if it.ID == "sk:lint" {
-			foundSkill = true
-			if it.Label != "/skill:lint" || !strings.Contains(it.Description, "linters") {
-				t.Fatalf("unexpected skill action: %+v", it)
-			}
-		}
 	}
-	if !foundTpl || !foundSkill {
-		t.Fatalf("template or skill missing from ActionsFunc: tpl=%v skill=%v", foundTpl, foundSkill)
-	}
-	a.input = "src/main.go"
-	setSig(a.inputSig, "src/main.go")
-	opts.OnAction("tpl:review")
-	if got := a.inputSig.Peek(); got != "Review src/main.go carefully." {
-		t.Fatalf("expanded template (pre-stripped) = %q", got)
+	if !foundBuiltin || !foundSkill || !foundMCP {
+		t.Fatalf("slash groups incomplete: builtin=%v skill=%v mcp=%v", foundBuiltin, foundSkill, foundMCP)
 	}
 
-	a.input = "/review pkg/agent extra"
-	setSig(a.inputSig, "/review pkg/agent extra")
-	opts.OnAction("tpl:review")
-	if got := a.inputSig.Peek(); got != "Review pkg/agent extra carefully." || strings.Contains(got, "/review") {
-		t.Fatalf("expanded template (token left) = %q", got)
+	_, _, rows := a.actionOptions("templates", "review")
+	if len(rows) != 1 {
+		t.Fatalf("templates dialog rows = %d", len(rows))
+	}
+	rows[0].Run()
+	if got := a.inputSig.Peek(); !strings.Contains(got, "Review") || !strings.Contains(got, "carefully.") {
+		t.Fatalf("template dialog expansion empty: %q", got)
 	}
 
-	a.input = "/sk pkg/agent extra"
-	setSig(a.inputSig, "/sk pkg/agent extra")
-	opts.OnAction("sk:lint")
-	if got := a.inputSig.Peek(); got != "@skill:lint pkg/agent extra" {
-		t.Fatalf("skill expansion with remaining draft = %q", got)
-	}
 	a.input = "/ski"
 	setSig(a.inputSig, "/ski")
 	opts.OnAction("sk:lint")
-	got := a.inputSig.Peek()
-	if got != "@skill:lint " {
+	if got := a.inputSig.Peek(); got != "@skill:lint " {
 		t.Fatalf("skill insertion = %q", got)
 	}
-	name, _ := extractSkill(got)
-	if name != "lint" {
-		t.Fatalf("extractSkill on inserted skill = %q, want lint", name)
+	a.input = "/mcp:ec"
+	setSig(a.inputSig, "/mcp:ec")
+	opts.OnAction("mcp:mcp_echo")
+	if got := a.inputSig.Peek(); got != "mcp_echo " {
+		t.Fatalf("mcp insertion = %q", got)
 	}
 }
 
-func TestInlineSlashTypingSelectsTemplateAndSkill(t *testing.T) {
+func TestInlineSlashTypingSelectsSkillAndMCP(t *testing.T) {
 	tpls, skills := seedTempPromptAndSkillFiles(t)
+	_ = tpls
 	a := &app{
 		lang:      1,
 		chosen:    true,
 		info:      durable.Info{Models: []string{"m1"}, Workspaces: []string{"demo"}},
-		rt:        runtimeSettingsState{loaded: true, view: durable.SettingsView{Templates: tpls, Skills: skills}},
+		rt:        runtimeSettingsState{loaded: true, view: durable.SettingsView{Skills: skills, MCPTools: []durable.DiscoveredMCPTool{{Name: "mcp_echo", Description: "Echo"}}}},
 		host:      "Local",
 		shortcuts: defaultShortcuts(),
 	}
@@ -126,32 +121,29 @@ func TestInlineSlashTypingSelectsTemplateAndSkill(t *testing.T) {
 	if err := v.Click(a.tr("msgLabel")); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
-	v.Type("/review")
-	v.Frame()
-	if !v.HasText("/review") {
-		t.Fatalf("inline slash menu did not list /review: %v", v.Texts())
-	}
-	v.Key(0, ui.KeyEnter)
-	v.Frame()
-	if got := a.inputSig.Peek(); got != "Review  carefully." || strings.Contains(got, "/review") {
-		t.Fatalf("inline selection left token or wrong expansion: %q (a.input=%q)", got, a.input)
-	}
-
-	a.input = ""
-	setSig(a.inputSig, "")
-	v.Frame()
-	if err := v.Click(a.tr("msgLabel")); err != nil {
-		t.Fatal(err)
-	}
 	v.Type("/lint")
 	v.Frame()
-	if !v.HasText("/skill:lint") {
-		t.Fatalf("typing /lint did not surface /skill:lint: %v", v.Texts())
+	if !v.HasText("Skills") || !v.HasText("/skill:lint") {
+		t.Fatalf("typing /lint did not surface Skills group: %v", v.Texts())
 	}
 	v.Key(0, ui.KeyEnter)
 	v.Frame()
 	if got := a.inputSig.Peek(); got != "@skill:lint " {
 		t.Fatalf("inline skill Enter produced %q", got)
+	}
+
+	a.clearDraft()
+	v.Frame()
+	v.Click(a.tr("msgLabel"))
+	v.Type("/mcp:echo")
+	v.Frame()
+	if !v.HasText("/mcp:echo") {
+		t.Fatalf("typing /mcp:echo did not surface MCP tool: %v", v.Texts())
+	}
+	v.Key(0, ui.KeyEnter)
+	v.Frame()
+	if got := a.inputSig.Peek(); got != "mcp_echo " {
+		t.Fatalf("inline mcp Enter produced %q", got)
 	}
 }
 

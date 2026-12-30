@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	dcomp "github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/durable"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -21,11 +21,11 @@ func TestModelBrandKeyMapping(t *testing.T) {
 		"deepseek-chat":                                 "deepseek",
 	}
 	for model, want := range cases {
-		if got := dcomp.ModelBrandKey(model, "magpie"); got != want {
+		if got := components.ModelBrandKey(model, "magpie"); got != want {
 			t.Fatalf("ModelBrandKey(%q) = %q, want %q", model, got, want)
 		}
 	}
-	if got := dcomp.ModelBrandKey("custom-local-model", "magpie (Local)"); got != "magpie" {
+	if got := components.ModelBrandKey("custom-local-model", "magpie (Local)"); got != "magpie" {
 		t.Fatalf("fallback brand = %q, want magpie", got)
 	}
 }
@@ -38,12 +38,12 @@ func TestModelDropdownBrandLogosAndScrollArrows(t *testing.T) {
 		"remote-magpie/openrouter/nvidia/nemotron-3.5-super-vl:free", "xai/grok-4",
 	}
 	a.info = durable.Info{Models: models, ModelProviders: map[string]string{}}
-	st := &dcomp.ModelDropdownState{}
-	dropText := &dcomp.ModelDropdownText{SelectModels: "Models", SelectedCountFmt: "Selected %d"}
+	st := &components.ModelDropdownState{}
+	dropText := &components.ModelDropdownText{SelectModels: "Models", SelectedCountFmt: "Selected %d"}
 	st.Text = dropText
 	v := ui.NewTester(func() {
 		ui.Column().Style(s.Width(420)).Children(func() {
-			dcomp.ModelDropdown("Pick model", models, models[:2], st, false, false, nil, "magpie")
+			components.ModelDropdown("Pick model", models, models[:2], st, false, false, nil, "magpie")
 		})
 	}, 640, 700)
 	v.SetLocale("en")
@@ -126,7 +126,7 @@ func TestProviderBrandIconVerticalCentering(t *testing.T) {
 		key := key
 		v := ui.NewTester(func() {
 			ui.Box().Style(s.Width(48), s.Height(48), s.Background(s.Hex("#ffffff")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				dcomp.ProviderBrandIcon(key, 24, s.Hex("#000000"))
+				components.ProviderBrandIcon(key, 24, s.Hex("#000000"))
 			})
 		}, 48, 48)
 		v.Frame()
@@ -163,7 +163,7 @@ func TestProviderBrandIconVerticalCentering(t *testing.T) {
 		model := model
 		v := ui.NewTester(func() {
 			ui.Box().Style(s.Width(400), s.Height(46), s.Background(s.Hex("#f5f5f5")), s.Padding(10)).Children(func() {
-				dcomp.ModelChip(model, model, "")
+				components.ModelChip(model, model, "")
 			})
 		}, 400, 46)
 		v.Frame()

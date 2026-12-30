@@ -13,13 +13,13 @@ import (
 
 func TestWebFetchSchemaAndSafetyPolicy(t *testing.T) {
 	wf := WebFetch()
-	if wf.Schema.Name != "web_fetch" {
-		t.Fatalf("unexpected name %q", wf.Schema.Name)
+	if wf.Name != "web_fetch" {
+		t.Fatalf("unexpected name %q", wf.Name)
 	}
 	if wf.Replay != agent.Safe {
 		t.Fatalf("expected agent.Safe replay policy, got %v", wf.Replay)
 	}
-	props := wf.Schema.Parameters["properties"].(map[string]any)
+	props := wf.Parameters["properties"].(map[string]any)
 	if len(props) != 2 {
 		t.Fatalf("expected minimal 2-field schema (url, max_chars), got %v", props)
 	}
@@ -51,8 +51,8 @@ func TestWebFetchSSRFBlocks(t *testing.T) {
 		`http://[::ffff:127.0.0.1]/`,
 	}
 	for _, raw := range blocked {
-		_, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+raw+`"}`)
-		if err == nil {
+		res := wf.ExecuteCall(t.Context(), t.TempDir(), `{"url":"`+raw+`"}`, nil)
+		if !res.IsError {
 			t.Fatalf("expected SSRF/scheme block for %q", raw)
 		}
 	}
@@ -95,10 +95,11 @@ func TestWebFetchExtractsHTMLAndTruncates(t *testing.T) {
 	wf := webFetchTool(srv.Client(), true)
 
 	// 1. HTML extraction + rune truncation (max_chars=1000).
-	got, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/html","max_chars":1000}`)
+	res, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/html","max_chars":1000}`, nil)
 	if err != nil {
 		t.Fatalf("html fetch failed: %v", err)
 	}
+	got := res.Content
 	for _, want := range []string{"Title: Claude & Ship", "Overview", "First paragraph <ok>.", "[truncated "} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("html output missing %q:\n%s", want, got)
@@ -114,24 +115,24 @@ func TestWebFetchExtractsHTMLAndTruncates(t *testing.T) {
 	}
 
 	// 2. Markdown pass-through.
-	md, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/md"}`)
-	if err != nil || !strings.Contains(md, "# Hello\n\nClean markdown body.") {
-		t.Fatalf("markdown fetch unexpected: %q err=%v", md, err)
+	md, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/md"}`, nil)
+	if err != nil || !strings.Contains(md.Content, "# Hello\n\nClean markdown body.") {
+		t.Fatalf("markdown fetch unexpected: %q err=%v", md.Content, err)
 	}
 
 	// 3. Binary content-type rejected.
-	if _, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/pdf"}`); err == nil || !strings.Contains(err.Error(), "binary") {
+	if _, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/pdf"}`, nil); err == nil || !strings.Contains(err.Error(), "binary") {
 		t.Fatalf("expected binary rejection, got %v", err)
 	}
 
 	// 4. Non-2xx returns HTTP error.
-	if _, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/missing"}`); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/missing"}`, nil); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("expected 404 error, got %v", err)
 	}
 
 	// 5. Redirect works when target is permitted.
-	rd, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/redir"}`)
-	if err != nil || !strings.Contains(rd, "Clean markdown body.") {
-		t.Fatalf("redirect fetch unexpected: %q err=%v", rd, err)
+	rd, err := wf.Execute(t.Context(), t.TempDir(), `{"url":"`+srv.URL+`/redir"}`, nil)
+	if err != nil || !strings.Contains(rd.Content, "Clean markdown body.") {
+		t.Fatalf("redirect fetch unexpected: %q err=%v", rd.Content, err)
 	}
 }

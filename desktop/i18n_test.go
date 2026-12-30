@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/ui"
 )
@@ -38,7 +37,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("en")
 	v.Frame()
-	for _, want := range []string{"What would you like to do?", "New chat", "Projects", "Settings"} {
+	for _, want := range []string{"New chat", "Projects", "Settings"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected English text %q in %v", want, v.Texts())
 		}
@@ -46,7 +45,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("zh-CN")
 	v.Frame()
-	for _, want := range []string{"今天想做什么？", "新建对话", "项目", "设置"} {
+	for _, want := range []string{"新建对话", "项目", "设置"} {
 		if !v.HasText(want) {
 			t.Fatalf("expected Chinese text %q in %v", want, v.Texts())
 		}
@@ -54,7 +53,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 
 	v.SetLocale("fr-FR")
 	v.Frame()
-	if !v.HasText("What would you like to do?") {
+	if !v.HasText("New chat") {
 		t.Fatalf("expected English fallback for fr-FR, got %v", v.Texts())
 	}
 
@@ -63,7 +62,7 @@ func TestDesktopEnglishAndChineseUI(t *testing.T) {
 	a.snap = durable.Snapshot{
 		Session:  durable.Session{ID: "s1", Workspace: "demo", Status: "waiting", Model: "test-model"},
 		Approval: "t1",
-		Entries:  []durable.Entry{{ID: 1, RunID: "r1", Created: time.Now().Unix(), Message: ai.Message{Role: "assistant", Content: "Ready"}}},
+		Entries:  []durable.Entry{{ID: 1, RunID: "r1", Created: time.Now().Unix(), Message: assistantMsg("Ready")}},
 	}
 	a.summaryOpen = true
 	a.syncState()

@@ -80,8 +80,8 @@ func TestStreamOutputKeepsFlowingWithSummaryPanelOpen(t *testing.T) {
 			a := runningTestApp()
 			if tc.withOld {
 				a.snap.Entries = []durable.Entry{
-					{ID: 1, RunID: "r1", Created: 1700000000, Message: ai.Message{Role: "user", Content: "old q"}},
-					{ID: 2, RunID: "r1", Created: 1700000001, Message: ai.Message{Role: "assistant", Content: "old answer"}},
+					{ID: 1, RunID: "r1", Created: 1700000000, Message: ai.NewUserMessage("old q")},
+					{ID: 2, RunID: "r1", Created: 1700000001, Message: assistantMsg("old answer")},
 				}
 			}
 			a.summaryOpen = tc.summaryUp

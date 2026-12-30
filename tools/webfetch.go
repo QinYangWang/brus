@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 const (
@@ -50,19 +49,7 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 		URL      string `json:"url"`
 		MaxChars int    `json:"max_chars"`
 	}
-	schema := ai.Schema{
-		Name:        "web_fetch",
-		Description: "Fetch an HTTP/HTTPS URL and return readable text or markdown.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"url":       map[string]any{"type": "string", "description": "HTTP or HTTPS URL to fetch"},
-				"max_chars": map[string]any{"type": "integer", "description": "Max characters to return (default 12000, range 1000..24000)"},
-			},
-			"required":             []string{"url"},
-			"additionalProperties": false,
-		},
-	}
+
 	client := customClient
 	if client == nil {
 		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
@@ -112,20 +99,30 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 		}
 	}
 	return agent.Tool{
-		Schema:  schema,
+		Name:        "web_fetch",
+		Description: "Fetch an HTTP/HTTPS URL and return readable text or markdown.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"url":       map[string]any{"type": "string", "description": "HTTP or HTTPS URL to fetch"},
+				"max_chars": map[string]any{"type": "integer", "description": "Max characters to return (default 12000, range 1000..24000)"},
+			},
+			"required":             []string{"url"},
+			"additionalProperties": false,
+		},
 		Replay:  agent.Safe,
 		Timeout: 30 * time.Second,
-		Execute: func(ctx context.Context, _ string, raw string) (string, error) {
+		Execute: func(ctx context.Context, _ string, raw string, _ func(string)) (agent.ToolResult, error) {
 			var a webFetchArgs
 			if err := json.Unmarshal([]byte(raw), &a); err != nil {
-				return "", errors.New("invalid web_fetch arguments")
+				return agent.ToolResult{}, errors.New("invalid web_fetch arguments")
 			}
 			parsed, err := url.Parse(strings.TrimSpace(a.URL))
 			if err != nil {
-				return "", fmt.Errorf("invalid url: %w", err)
+				return agent.ToolResult{}, fmt.Errorf("invalid url: %w", err)
 			}
 			if err := validateWebFetchURL(parsed, allowPrivate); err != nil {
-				return "", err
+				return agent.ToolResult{}, err
 			}
 			limit := defaultWebFetchChars
 			if a.MaxChars > 0 {
@@ -133,30 +130,30 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 			if err != nil {
-				return "", err
+				return agent.ToolResult{}, err
 			}
 			req.Header.Set("Accept", "text/markdown, text/plain;q=0.9, text/html;q=0.8, application/json;q=0.7")
 			req.Header.Set("User-Agent", "Brus/1.0")
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return "", err
+				return agent.ToolResult{}, err
 			}
 			defer resp.Body.Close()
 
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return "", fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, resp.Request.URL.String())
+				return agent.ToolResult{}, fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, resp.Request.URL.String())
 			}
 			ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 			if isBinaryContentType(ct) {
-				return "", fmt.Errorf("unsupported binary content type: %s", ct)
+				return agent.ToolResult{}, fmt.Errorf("unsupported binary content type: %s", ct)
 			}
 			body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebFetchBytes))
 			if err != nil {
-				return "", err
+				return agent.ToolResult{}, err
 			}
 			if isBinaryData(body) {
-				return "", errors.New("unsupported binary response body")
+				return agent.ToolResult{}, errors.New("unsupported binary response body")
 			}
 
 			text := string(body)
@@ -181,7 +178,7 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 				out.WriteByte('\n')
 				out.WriteString(text)
 			}
-			return out.String(), nil
+			return agent.ToolResult{Content: out.String()}, nil
 		},
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
@@ -17,9 +16,12 @@ func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
 	c := config(t)
 	p := filepath.Join(c.Roots["w"], "a.txt")
 	os.WriteFile(p, []byte("foo 1\n"), 0o600)
-	c.Engine.Providers["script"] = &scriptedToolProvider{
-		call: ai.Call{ID: "e1", Type: "function", Function: ai.Function{Name: "edit", Arguments: `{"path":"a.txt","old":"foo","content":"bar"}`}},
-	}
+	c.Models["script"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("e1", "edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
+	}).Stream)
+	c.Models["script2"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("e1b", "edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
+	}).Stream)
 	r := start(t, c)
 	defer r.Close()
 
@@ -44,9 +46,6 @@ func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
 		t.Fatalf("expected approved edit applied, got %q", data)
 	}
 
-	c.Engine.Providers["script2"] = &scriptedToolProvider{
-		call: ai.Call{ID: "e1b", Type: "function", Function: ai.Function{Name: "edit", Arguments: `{"path":"a.txt","old":"foo","content":"bar"}`}},
-	}
 	trustID, _ := r.Create(ctx, Session{Workspace: "w", Model: "script2", Mode: "trust"})
 	os.WriteFile(p, []byte("foo 2\n"), 0o600)
 	r.Submit(ctx, trustID, "k2", "edit")
@@ -71,10 +70,10 @@ func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
 
 	// 2. GateBlock still blocks in trust mode.
 	c2 := config(t)
-	c2.Engine.Providers["script"] = &scriptedToolProvider{
-		call: ai.Call{ID: "e2", Type: "function", Function: ai.Function{Name: "write", Arguments: `{"path":"blocked.txt","content":"nope"}`}},
-	}
-	c2.Engine.BeforeToolCall = func(context.Context, agent.ToolGateInput) agent.ToolGateResult {
+	c2.Models["script"] = streamEndpoint((&scriptedToolProvider{
+		call: callBlock("e2", "write", `{"path":"blocked.txt","content":"nope"}`),
+	}).Stream)
+	c2.BeforeToolCall = func(context.Context, agent.ToolGateInput) agent.ToolGateResult {
 		return agent.ToolGateResult{Decision: agent.GateBlock, Reason: "protected"}
 	}
 	r2 := start(t, c2)

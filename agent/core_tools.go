@@ -2,10 +2,7 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -13,21 +10,9 @@ import (
 	"github.com/QinYangWang/brus/ai"
 )
 
-type preparedToolCall struct {
-	immediate bool
-	tool      Tool
-	call      ai.Call
-	args      map[string]any
-	rawArgs   string
-	execJSON  string
-	result    ToolResult
-	isError   bool
-}
-
 type finalizedToolCall struct {
-	call       ai.Call
+	call       ai.ToolCall
 	result     ToolResult
-	isError    bool
 	durationMS int64
 	executed   bool
 }
@@ -37,79 +22,44 @@ type executedToolBatch struct {
 	terminate bool
 }
 
-func normalizeToolResult(r ToolResult) ToolResult {
-	if r.Text == "" && r.Content != "" {
-		r.Text = r.Content
-	}
-	r.Content = r.Text
-	return r
-}
-
-func errorToolResult(message string) ToolResult {
-	return ToolResult{Text: message, Content: message, IsError: true}
-}
-
 func findToolByName(tools []Tool, name string) (Tool, bool) {
 	for _, t := range tools {
-		toolName := t.Schema.Name
-		if toolName == "" {
-			toolName = t.Label
-		}
-		if toolName == name {
+		if t.Name == name {
 			return t, true
 		}
 	}
 	return Tool{}, false
 }
 
-func (a *Agent) prepareToolCallRun(ctx context.Context, currentContext AgentContext, assistant AgentMessage, call ai.Call, settings runSettings) (preparedToolCall, error) {
+func (a *Agent) runToolCall(ctx context.Context, currentContext AgentContext, assistant AgentMessage, call ai.ToolCall, settings runSettings) finalizedToolCall {
 	if ctx.Err() != nil {
-		return immediatePrepared(call, "Operation aborted"), nil
+		return finalizedToolCall{call: call, result: errorToolResult("Operation aborted")}
 	}
-	tool, ok := findToolByName(currentContext.Tools, call.Function.Name)
+	tool, ok := findToolByName(currentContext.Tools, call.Name)
 	if !ok {
-		text := ""
-		if settings.missingToolError != nil {
-			values, err := invokeHook(settings.missingToolError, ctx, call, call.Function.Name)
-			if err != nil {
-				return immediatePrepared(call, err.Error()), nil
-			}
-			text, _ = firstHookValue(values).(string)
-		}
-		if text == "" {
-			text = "Tool " + call.Function.Name + " not found"
-		}
-		return preparedToolCall{immediate: true, call: call, result: errorToolResult(text), isError: true}, nil
+		return finalizedToolCall{call: call, result: errorToolResult(fmt.Sprintf("Tool %s not found", call.Name))}
 	}
-	preparedRaw, parsed, err := prepareToolArguments(tool, call.Function.Arguments)
+	if call.ArgumentsError != "" {
+		return finalizedToolCall{call: call, result: errorToolResult(fmt.Sprintf("Invalid arguments for tool %q: %s", call.Name, call.ArgumentsError))}
+	}
+	rawArgs := call.RawArguments()
+	validated, err := prepareToolCallArguments(tool, rawArgs)
 	if err != nil {
-		return preparedToolCall{immediate: true, call: call, result: errorToolResult(err.Error()), isError: true}, nil
-	}
-	if argsErr := toolCallArgumentsError(assistant, call.ID); argsErr != "" {
-		msg := fmt.Errorf("Invalid arguments for tool %q: %s", call.Function.Name, argsErr).Error()
-		return preparedToolCall{immediate: true, call: call, result: errorToolResult(msg), isError: true}, nil
-	}
-	validated, err := validatePreparedToolArguments(tool, parsed)
-	if err != nil {
-		return preparedToolCall{immediate: true, call: call, result: errorToolResult(err.Error()), isError: true}, nil
+		return finalizedToolCall{call: call, result: errorToolResult(err.Error())}
 	}
 	if settings.beforeToolCall != nil {
-		input := BeforeToolCallContext{
-			AssistantMessage: assistant, ToolCall: call, Args: validated,
-			RawArgs: preparedRaw, Context: snapshotAgentContext(currentContext),
-		}
-		var before BeforeToolCallResult
-		if isFuncValue(settings.beforeToolCall) {
-			values, hookErr := invokeHook(settings.beforeToolCall, ctx, input)
-			if hookErr != nil {
-				return preparedToolCall{immediate: true, call: call, result: errorToolResult(hookErr.Error()), isError: true}, nil
-			}
-			before = parseBeforeToolResult(firstHookValue(values))
-		} else {
-			before = parseBeforeToolResult(settings.beforeToolCall)
+		before, hookErr := settings.beforeToolCall(ctx, BeforeToolCallContext{
+			AssistantMessage: assistant,
+			ToolCall:         call,
+			Args:             validated,
+			RawArgs:          rawArgs,
+			Context:          snapshotAgentContext(currentContext),
+		})
+		if hookErr != nil {
+			return finalizedToolCall{call: call, result: errorToolResult(hookErr.Error())}
 		}
 		if ctx.Err() != nil {
-			return preparedToolCall{immediate: true, call: call, result: errorToolResult("Operation aborted"), isError: true}, nil
+			return finalizedToolCall{call: call, result: errorToolResult("Operation aborted")}
 		}
 		if before.Block {
 			reason := before.Reason
@@ -118,510 +68,137 @@ func (a *Agent) prepareToolCallRun(ctx context.Context, currentContext AgentCont
 			}
 			res := errorToolResult(reason)
 			res.Terminate = before.Terminate
-			return preparedToolCall{immediate: true, call: call, result: res, isError: true}, nil
+			return finalizedToolCall{call: call, result: res}
 		}
 		if before.Args != nil {
-			// Go extension: Args override is revalidated; in-place in.Args edits are not.
-			updated, vErr := validatePreparedToolArguments(tool, before.Args)
+			updated, vErr := validatePreparedArguments(tool, cloneArgumentMap(before.Args))
 			if vErr != nil {
-				return preparedToolCall{immediate: true, call: call, result: errorToolResult(vErr.Error()), isError: true}, nil
+				return finalizedToolCall{call: call, result: errorToolResult(vErr.Error())}
 			}
 			validated = updated
 		}
 	}
-	execJSON, err := json.Marshal(validated)
-	if err != nil {
-		return preparedToolCall{immediate: true, call: call, result: errorToolResult(err.Error()), isError: true}, nil
+	if settings.approve != nil && !settings.approve(call) {
+		return finalizedToolCall{call: call, result: errorToolResult("permission denied")}
 	}
-	return preparedToolCall{tool: tool, call: call, args: validated, rawArgs: string(execJSON), execJSON: string(execJSON)}, nil
-}
-
-func immediatePrepared(call ai.Call, message string) preparedToolCall {
-	return preparedToolCall{immediate: true, call: call, result: errorToolResult(message), isError: true}
-}
-
-func toolCallArgumentsError(assistant AgentMessage, callID string) string {
-	for _, b := range assistant.Blocks {
-		switch tc := b.(type) {
-		case ai.ToolCall:
-			if tc.ID == callID && tc.ArgumentsError != "" {
-				return tc.ArgumentsError
-			}
-		case *ai.ToolCall:
-			if tc != nil && tc.ID == callID && tc.ArgumentsError != "" {
-				return tc.ArgumentsError
-			}
-		}
-	}
-	return ""
-}
-
-func parseBeforeToolResult(value any) BeforeToolCallResult {
-	switch v := value.(type) {
-	case BeforeToolCallResult:
-		return v
-	case *BeforeToolCallResult:
-		if v != nil {
-			return *v
-		}
-	case bool:
-		return BeforeToolCallResult{Block: v}
-	case string:
-		return BeforeToolCallResult{Block: true, Reason: v}
-	case map[string]any:
-		out := BeforeToolCallResult{}
-		out.Block, _ = v["block"].(bool)
-		out.Reason, _ = v["reason"].(string)
-		out.Terminate, _ = v["terminate"].(bool)
-		if args, ok := v["args"].(map[string]any); ok {
-			out.Args = args
-		} else if args, ok := v["arguments"].(map[string]any); ok {
-			out.Args = args
-		}
-		return out
-	}
-	return BeforeToolCallResult{}
-}
-
-func toolResultFromAny(value any) (ToolResult, bool) {
-	switch v := value.(type) {
-	case ToolResult:
-		return normalizeToolResult(v), true
-	case *ToolResult:
-		if v != nil {
-			return normalizeToolResult(*v), true
-		}
-	case string:
-		return normalizeToolResult(ToolResult{Text: v}), true
-	case ai.Message:
-		return normalizeToolResult(ToolResult{Text: v.Content, Images: v.Images}), true
-	case map[string]any:
-		r := ToolResult{}
-		if c, exists := v["content"]; exists {
-			r.Text, r.Images = contentTextAndImages(c)
-		}
-		if s, ok := v["text"].(string); ok {
-			r.Text = s
-		}
-		r.IsError, _ = v["isError"].(bool)
-		if !r.IsError {
-			r.IsError, _ = v["is_error"].(bool)
-		}
-		r.Terminate, _ = v["terminate"].(bool)
-		if d, ok := v["details"]; ok {
-			r.Details = d
-		}
-		if sc, ok := v["structuredContent"]; ok {
-			r.StructuredContent = sc
-		}
-		if u, ok := v["usage"].(*ai.Usage); ok {
-			r.Usage = u
-		} else if u, ok := v["usage"].(ai.Usage); ok {
-			r.Usage = &u
-		}
-		if im, ok := v["images"].([]ai.Image); ok {
-			r.Images = append(r.Images, im...)
-		}
-		return normalizeToolResult(r), true
-	}
-	return ToolResult{}, false
-}
-
-func contentTextAndImages(content any) (string, []ai.Image) {
-	var images []ai.Image
-	for _, b := range ai.BlocksFromContent(content) {
-		switch im := b.(type) {
-		case ai.ImageContent:
-			images = append(images, ai.Image{MediaType: im.MimeType, Base64: im.Data})
-		case *ai.ImageContent:
-			if im != nil {
-				images = append(images, ai.Image{MediaType: im.MimeType, Base64: im.Data})
-			}
-		}
-	}
-	return ai.ContentText(content), images
-}
-
-func (a *Agent) executePreparedToolCall(ctx context.Context, currentContext AgentContext, assistant AgentMessage, prep preparedToolCall, settings runSettings, emitEvent func(AgentEvent) error) (finalizedToolCall, error) {
 	if ctx.Err() != nil {
-		return finalizedToolCall{call: prep.call, result: errorToolResult("Operation aborted"), isError: true}, nil
+		return finalizedToolCall{call: call, result: errorToolResult("Operation aborted")}
 	}
-	if emitEvent == nil {
-		emitEvent = func(ev AgentEvent) error { return a.emit(ctx, ev) }
-	}
+
 	started := time.Now()
 	var updateMu sync.Mutex
-	accepting := true
-	var updateWG sync.WaitGroup
-	var updateErr error
-	emitUpdate := func(res ToolResult) error {
-		res = normalizeToolResult(res)
-		parsed, _ := decodeArguments(prep.call.Function.Arguments)
-		err := emitEvent(AgentEvent{
-			Type: EventToolExecutionUpdate, ToolCallID: prep.call.ID, ToolCallId: prep.call.ID,
-			ToolName: prep.call.Function.Name, ToolCall: prep.call,
-			Args: parsed, PartialResult: res, Result: res, Arguments: prep.call.Function.Arguments,
-		})
-		if err != nil {
-			updateMu.Lock()
-			if updateErr == nil {
-				updateErr = err
-			}
-			updateMu.Unlock()
-		}
-		return err
-	}
-	onUpdate := func(res ToolResult) {
+	settled := false
+	var partial strings.Builder
+	emit := func(chunk string) {
 		updateMu.Lock()
-		if !accepting {
-			updateMu.Unlock()
+		defer updateMu.Unlock()
+		if settled {
 			return
 		}
-		updateWG.Add(1)
-		updateMu.Unlock()
-		_ = emitUpdate(res)
-		updateWG.Done()
+		partial.WriteString(chunk)
+		res := ToolResult{Content: partial.String()}
+		a.emit(AgentEvent{
+			Type: EventToolExecutionUpdate, ToolCallID: call.ID, ToolName: call.Name,
+			ToolCall: call, Args: cloneArgumentMap(call.Arguments), PartialResult: res, Result: res,
+		})
 	}
-	onUpdateSync := func(res ToolResult) error {
-		updateMu.Lock()
-		if !accepting {
-			updateMu.Unlock()
-			return nil
-		}
-		updateMu.Unlock()
-		return emitUpdate(res)
-	}
-	stopUpdates := func() {
-		updateMu.Lock()
-		accepting = false
-		updateMu.Unlock()
-		updateWG.Wait()
-	}
-
-	execCtx := ctx
-	if prep.tool.Timeout > 0 {
-		var cancel context.CancelFunc
-		execCtx, cancel = context.WithTimeout(ctx, prep.tool.Timeout)
-		defer cancel()
-	}
-
-	approved := true
-	if settings.approve != nil {
-		approved = settings.approve(prep.call)
-	}
-	var result ToolResult
-	var isError bool
-	if !approved {
-		result = errorToolResult("permission denied")
-		isError = true
-	} else if prep.tool.ExecuteAgent != nil {
-		values, err := invokeHook(prep.tool.ExecuteAgent, prep.call.ID, prep.args, execCtx, onUpdate, onUpdateSync, prep.rawArgs)
-		if err != nil {
-			result = errorToolResult(err.Error())
-			isError = true
-		} else if len(values) > 0 {
-			if parsedResult, ok := toolResultFromAny(values[0]); ok {
-				result = parsedResult
-				isError = result.IsError
-			} else {
-				result = ToolResult{}
-			}
-		} else {
-			result = ToolResult{}
-		}
-	} else {
-		var textMu sync.Mutex
-		var streamed strings.Builder
-		send := func(chunk string) error {
-			if execCtx.Err() != nil {
-				return execCtx.Err()
-			}
-			textMu.Lock()
-			streamed.WriteString(chunk)
-			partial := streamed.String()
-			textMu.Unlock()
-			_ = emitUpdate(ToolResult{Text: partial, Content: partial})
-			return execCtx.Err()
-		}
-		var err error
-		switch {
-		case prep.tool.ExecuteRich != nil:
-			result, err = prep.tool.ExecuteRich(execCtx, settings.root, prep.execJSON, send)
-		case prep.tool.Stream != nil:
-			var text string
-			text, err = prep.tool.Stream(execCtx, settings.root, prep.execJSON, send)
-			result = ToolResult{Text: text}
-		case prep.tool.Execute != nil:
-			var text string
-			text, err = prep.tool.Execute(execCtx, settings.root, prep.execJSON)
-			result = ToolResult{Text: text}
-		default:
-			err = errors.New("tool not executable")
-		}
-		if err != nil {
-			result = errorToolResult(err.Error())
-			isError = true
-		} else {
-			result = normalizeToolResult(result)
-			isError = result.IsError
-		}
-	}
-	if prep.tool.ExecuteAgent != nil {
-		if execCtx.Err() != nil && result.Text == "" {
-			result = errorToolResult("Operation aborted")
-			isError = true
-		}
-	}
-	duration := time.Since(started)
-	stopUpdates()
+	res := executeValidatedTool(ctx, tool, settings.root, validated, emit)
+	durationMS := time.Since(started).Milliseconds()
 	updateMu.Lock()
-	uErr := updateErr
+	settled = true
 	updateMu.Unlock()
-	if uErr != nil {
-		result = errorToolResult(uErr.Error())
-		isError = true
-	}
 
+	isError := res.IsError
 	if settings.afterToolCall != nil {
-		input := AfterToolCallContext{
-			AssistantMessage: assistant, ToolCall: prep.call, Args: prep.args,
-			Result: result, IsError: isError, Context: snapshotAgentContext(currentContext),
-		}
-		if isFuncValue(settings.afterToolCall) {
-			values, err := invokeHook(settings.afterToolCall, ctx, input)
-			if err != nil {
-				result = errorToolResult(err.Error())
-				isError = true
-			} else {
-				applyAfterResult(firstHookValue(values), &result, &isError)
-			}
+		after, hookErr := settings.afterToolCall(ctx, AfterToolCallContext{
+			AssistantMessage: assistant,
+			ToolCall:         call,
+			Args:             cloneArgumentMap(validated),
+			Result:           res,
+			IsError:          isError,
+			Context:          snapshotAgentContext(currentContext),
+		})
+		if hookErr != nil {
+			res = errorToolResult(hookErr.Error())
 		} else {
-			applyAfterResult(settings.afterToolCall, &result, &isError)
-		}
-	}
-	result = normalizeToolResult(result)
-	result.IsError = isError
-	return finalizedToolCall{
-		call: prep.call, result: result, isError: isError,
-		durationMS: duration.Milliseconds(), executed: true,
-	}, nil
-}
-
-func applyAfterResult(value any, result *ToolResult, isError *bool) {
-	if value == nil {
-		return
-	}
-	switch v := value.(type) {
-	case string:
-		result.Text = v
-		result.Content = v
-		return
-	case ToolResult:
-		applyToolResultPatch(v, result, isError)
-		return
-	case *ToolResult:
-		if v != nil {
-			applyToolResultPatch(*v, result, isError)
-		}
-		return
-	}
-	applyField := func(text *string, images *[]ai.Image, clearImages bool, details, structured, usage any, errFlag, termFlag *bool) {
-		if text != nil {
-			result.Text = *text
-			result.Content = *text
-		}
-		if images != nil {
-			result.Images = *images
-		} else if clearImages {
-			result.Images = nil
-		}
-		if details != nil {
-			result.Details = details
-		}
-		if structured != nil {
-			result.StructuredContent = structured
-		} else if text != nil {
-			result.StructuredContent = nil
-		}
-		if usage != nil {
-			if u, ok := usage.(*ai.Usage); ok && u != nil {
-				uc := *u
-				result.Usage = &uc
-			} else if u, ok := usage.(ai.Usage); ok {
-				uc := u
-				result.Usage = &uc
+			if after.Content != nil {
+				res.Content = *after.Content
+			}
+			if after.Images != nil {
+				res.Images = append([]ai.ImageContent(nil), after.Images...)
+			}
+			if after.Details != nil {
+				res.Details = after.Details
+			}
+			if after.Usage != nil {
+				u := *after.Usage
+				res.Usage = &u
+			}
+			if after.IsError != nil {
+				res.IsError = *after.IsError
+			}
+			if after.Terminate != nil {
+				res.Terminate = *after.Terminate
 			}
 		}
-		if errFlag != nil {
-			*isError = *errFlag
-			result.IsError = *errFlag
-		}
-		if termFlag != nil {
-			result.Terminate = *termFlag
-		}
 	}
-	switch v := value.(type) {
-	case AfterToolCallResult:
-		text := v.Text
-		if text == nil {
-			text = v.Content
-		}
-		var images *[]ai.Image
-		if v.Images != nil {
-			images = &v.Images
-		}
-		applyField(text, images, text != nil, v.Details, v.StructuredContent, v.Usage, v.IsError, v.Terminate)
-	case *AfterToolCallResult:
-		if v != nil {
-			applyAfterResult(*v, result, isError)
-		}
-	case map[string]any:
-		var text *string
-		var images *[]ai.Image
-		clearImages := false
-		if c, exists := v["content"]; exists {
-			s, ims := contentTextAndImages(c)
-			text = &s
-			images = &ims
-			clearImages = true
-		}
-		if s, ok := v["text"].(string); ok {
-			text = &s
-		}
-		if raw, ok := v["images"]; ok {
-			im := imagesFromAny(raw)
-			images = &im
-		}
-		var errFlag, termFlag *bool
-		if b, ok := v["isError"].(bool); ok {
-			errFlag = &b
-		} else if b, ok := v["is_error"].(bool); ok {
-			errFlag = &b
-		}
-		if b, ok := v["terminate"].(bool); ok {
-			termFlag = &b
-		}
-		applyField(text, images, clearImages, v["details"], v["structuredContent"], v["usage"], errFlag, termFlag)
+	if res.IsError {
+		res = ensureErrorContent(res)
 	}
+	return finalizedToolCall{call: call, result: res, durationMS: durationMS, executed: true}
 }
 
-func applyToolResultPatch(replacement ToolResult, result *ToolResult, isError *bool) {
-	text := replacement.Text
-	if text == "" {
-		text = replacement.Content
-	}
-	textChanged := text != ""
-	if textChanged {
-		result.Text = text
-		result.Content = text
-	}
-	if replacement.Images != nil {
-		result.Images = replacement.Images
-	} else if textChanged {
-		result.Images = nil
-	}
-	if replacement.Details != nil {
-		result.Details = replacement.Details
-	}
-	if replacement.StructuredContent != nil {
-		result.StructuredContent = replacement.StructuredContent
-	} else if textChanged {
-		result.StructuredContent = nil
-	}
-	if replacement.Usage != nil {
-		u := *replacement.Usage
-		result.Usage = &u
-	}
-	if replacement.IsError {
-		*isError = true
-		result.IsError = true
-	}
-	if replacement.Terminate {
-		result.Terminate = true
-	}
-}
-
-func imagesFromAny(raw any) []ai.Image {
-	switch im := raw.(type) {
-	case []ai.Image:
-		return im
-	case []any:
-		out := make([]ai.Image, 0, len(im))
-		for _, item := range im {
-			switch m := item.(type) {
-			case ai.Image:
-				out = append(out, m)
-			case map[string]any:
-				mediaType, _ := m["mediaType"].(string)
-				if mediaType == "" {
-					mediaType, _ = m["mimeType"].(string)
-				}
-				if mediaType == "" {
-					mediaType, _ = m["mime_type"].(string)
-				}
-				data, _ := m["data"].(string)
-				if data == "" {
-					data, _ = m["base64"].(string)
-				}
-				out = append(out, ai.Image{MediaType: mediaType, Base64: data})
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func isFuncValue(v any) bool {
-	if v == nil {
-		return false
-	}
-	return reflect.ValueOf(v).Kind() == reflect.Func
-}
-
-func emitToolExecutionStart(ctx context.Context, a *Agent, call ai.Call) error {
-	parsed, _ := decodeArguments(call.Function.Arguments)
-	return a.emit(ctx, AgentEvent{
-		Type: EventToolExecutionStart, ToolCallID: call.ID, ToolCallId: call.ID,
-		ToolName: call.Function.Name, ToolCall: call, Args: parsed, Arguments: call.Function.Arguments,
+func (a *Agent) emitToolExecutionStart(call ai.ToolCall) {
+	a.emit(AgentEvent{
+		Type: EventToolExecutionStart, ToolCallID: call.ID, ToolName: call.Name,
+		ToolCall: call, Args: cloneArgumentMap(call.Arguments),
 	})
 }
 
-func emitToolExecutionEnd(ctx context.Context, a *Agent, fin finalizedToolCall) error {
-	return a.emit(ctx, AgentEvent{
-		Type: EventToolExecutionEnd, ToolCallID: fin.call.ID, ToolCallId: fin.call.ID,
-		ToolName: fin.call.Function.Name, ToolCall: fin.call, Result: fin.result,
-		IsError: fin.isError, DurationMS: fin.durationMS, Duration: time.Duration(fin.durationMS) * time.Millisecond,
+func (a *Agent) emitToolExecutionEnd(fin finalizedToolCall) {
+	a.emit(AgentEvent{
+		Type: EventToolExecutionEnd, ToolCallID: fin.call.ID, ToolName: fin.call.Name,
+		ToolCall: fin.call, Args: cloneArgumentMap(fin.call.Arguments),
+		Result: fin.result, IsError: fin.result.IsError, DurationMS: fin.durationMS,
 	})
 }
 
-func emitToolResultMessages(ctx context.Context, a *Agent, fin finalizedToolCall) (AgentMessage, error) {
-	msg := AgentMessage{
-		Role: "toolResult", CallID: fin.call.ID, ToolName: fin.call.Function.Name,
-		Content: fin.result.Text, Images: append([]ai.Image(nil), fin.result.Images...),
-		IsError: fin.isError, Timestamp: time.Now().UnixMilli(), Details: fin.result.Details,
+func (a *Agent) emitToolResultMessage(fin finalizedToolCall) AgentMessage {
+	blocks := make([]ai.ContentBlock, 0, 1+len(fin.result.Images))
+	if fin.result.Content != "" || len(fin.result.Images) == 0 {
+		blocks = append(blocks, ai.TextBlock(fin.result.Content))
 	}
-	if fin.result.Usage != nil {
-		u := *fin.result.Usage
-		msg.Usage = &u
+	for _, im := range fin.result.Images {
+		if im.Type == "" {
+			im.Type = "image"
+		}
+		blocks = append(blocks, im)
 	}
+	var durationMS *int64
 	if fin.executed {
 		d := fin.durationMS
-		msg.DurationMS = &d
+		durationMS = &d
 	}
-	if err := a.emit(ctx, AgentEvent{Type: EventMessageStart, Message: msg}); err != nil {
-		return AgentMessage{}, err
+	var usage *ai.Usage
+	if fin.result.Usage != nil {
+		u := *fin.result.Usage
+		usage = &u
 	}
-	if err := a.emit(ctx, AgentEvent{Type: EventMessageEnd, Message: msg}); err != nil {
-		return AgentMessage{}, err
+	msg := ai.ToolResultMessage{
+		Role: "toolResult", ToolCallID: fin.call.ID, ToolName: fin.call.Name,
+		Content: blocks, Details: fin.result.Details, Usage: usage, IsError: fin.result.IsError,
+		Timestamp: time.Now().UnixMilli(), DurationMS: durationMS,
 	}
-	return msg, nil
+	a.emit(AgentEvent{Type: EventMessageStart, Message: msg})
+	a.emit(AgentEvent{Type: EventMessageEnd, Message: msg})
+	return msg
 }
 
-func shouldTerminateBatch(finalized []finalizedToolCall) bool {
-	if len(finalized) == 0 {
+func shouldTerminateBatch(results []finalizedToolCall) bool {
+	if len(results) == 0 {
 		return false
 	}
-	for _, fin := range finalized {
+	for _, fin := range results {
 		if !fin.result.Terminate {
 			return false
 		}
@@ -629,210 +206,76 @@ func shouldTerminateBatch(finalized []finalizedToolCall) bool {
 	return true
 }
 
-func (a *Agent) executeToolCalls(ctx context.Context, currentContext AgentContext, assistant AgentMessage, settings runSettings) (executedToolBatch, error) {
-	if assistant.StopReason == "length" {
-		return a.failTruncatedToolCalls(ctx, assistant.Calls)
+func (a *Agent) executeToolCalls(ctx context.Context, currentContext AgentContext, assistant ai.AssistantMessage, settings runSettings) executedToolBatch {
+	calls := assistant.ToolCalls()
+	if assistant.StopReason == ai.StopLength {
+		return a.failTruncatedToolCalls(calls)
 	}
 	sequential := settings.toolExecution == ToolExecutionSequential
-	if !sequential {
-		for _, call := range assistant.Calls {
-			if t, ok := findToolByName(currentContext.Tools, call.Function.Name); ok && t.ExecutionMode == ToolExecutionSequential {
-				sequential = true
-				break
-			}
+	for _, call := range calls {
+		if t, ok := findToolByName(currentContext.Tools, call.Name); ok && t.ExecutionMode == ToolExecutionSequential {
+			sequential = true
 		}
 	}
 	if sequential {
-		return a.executeToolCallsSequential(ctx, currentContext, assistant, settings)
+		return a.executeToolCallsSequential(ctx, currentContext, assistant, calls, settings)
 	}
-	return a.executeToolCallsParallel(ctx, currentContext, assistant, settings)
+	return a.executeToolCallsParallel(ctx, currentContext, assistant, calls, settings)
 }
 
-func (a *Agent) failTruncatedToolCalls(ctx context.Context, calls []ai.Call) (executedToolBatch, error) {
-	out := executedToolBatch{terminate: false}
+func (a *Agent) failTruncatedToolCalls(calls []ai.ToolCall) executedToolBatch {
+	out := executedToolBatch{}
 	for _, call := range calls {
-		if err := emitToolExecutionStart(ctx, a, call); err != nil {
-			return executedToolBatch{}, err
-		}
-		text := "Tool call \"" + call.Function.Name + "\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments."
-		fin := finalizedToolCall{call: call, result: errorToolResult(text), isError: true}
-		if err := emitToolExecutionEnd(ctx, a, fin); err != nil {
-			return executedToolBatch{}, err
-		}
-		msg, err := emitToolResultMessages(ctx, a, fin)
-		if err != nil {
-			return executedToolBatch{}, err
-		}
-		out.messages = append(out.messages, msg)
+		a.emitToolExecutionStart(call)
+		fin := finalizedToolCall{call: call, result: errorToolResult(TruncatedToolContent(call.Name))}
+		a.emitToolExecutionEnd(fin)
+		out.messages = append(out.messages, a.emitToolResultMessage(fin))
 	}
-	return out, nil
+	out.terminate = false
+	return out
 }
 
-func (a *Agent) executeToolCallsSequential(ctx context.Context, currentContext AgentContext, assistant AgentMessage, settings runSettings) (executedToolBatch, error) {
-	var finalized []finalizedToolCall
-	var messages []AgentMessage
-	for _, call := range assistant.Calls {
-		if err := emitToolExecutionStart(ctx, a, call); err != nil {
-			return executedToolBatch{}, err
-		}
-		prep, err := a.prepareToolCallRun(ctx, currentContext, assistant, call, settings)
-		if err != nil {
-			return executedToolBatch{}, err
-		}
-		var fin finalizedToolCall
-		if prep.immediate {
-			fin = finalizedToolCall{call: prep.call, result: prep.result, isError: prep.isError}
-		} else {
-			fin, err = a.executePreparedToolCall(ctx, currentContext, assistant, prep, settings, nil)
-			if err != nil {
-				return executedToolBatch{}, err
-			}
-		}
-		if err := emitToolExecutionEnd(ctx, a, fin); err != nil {
-			return executedToolBatch{}, err
-		}
-		msg, err := emitToolResultMessages(ctx, a, fin)
-		if err != nil {
-			return executedToolBatch{}, err
-		}
+func (a *Agent) executeToolCallsSequential(ctx context.Context, currentContext AgentContext, assistant ai.AssistantMessage, calls []ai.ToolCall, settings runSettings) executedToolBatch {
+	out := executedToolBatch{}
+	finalized := make([]finalizedToolCall, 0, len(calls))
+	for _, call := range calls {
+		a.emitToolExecutionStart(call)
+		fin := a.runToolCall(ctx, currentContext, assistant, call, settings)
+		a.emitToolExecutionEnd(fin)
+		out.messages = append(out.messages, a.emitToolResultMessage(fin))
 		finalized = append(finalized, fin)
-		messages = append(messages, msg)
 	}
-	return executedToolBatch{messages: messages, terminate: shouldTerminateBatch(finalized)}, nil
+	out.terminate = shouldTerminateBatch(finalized)
+	return out
 }
 
-func (a *Agent) executeToolCallsParallel(ctx context.Context, currentContext AgentContext, assistant AgentMessage, settings runSettings) (executedToolBatch, error) {
-	calls := assistant.Calls
-	prepared := make([]preparedToolCall, len(calls))
-	runFlags := make([]bool, len(calls))
-	finalized := make([]finalizedToolCall, len(calls))
-	for i, call := range calls {
-		if err := emitToolExecutionStart(ctx, a, call); err != nil {
-			return executedToolBatch{}, err
-		}
-		prep, err := a.prepareToolCallRun(ctx, currentContext, assistant, call, settings)
-		if err != nil {
-			return executedToolBatch{}, err
-		}
-		prepared[i] = prep
-		if prep.immediate {
-			finalized[i] = finalizedToolCall{call: prep.call, result: prep.result, isError: prep.isError}
-			if err := emitToolExecutionEnd(ctx, a, finalized[i]); err != nil {
-				return executedToolBatch{}, err
-			}
-		} else {
-			runFlags[i] = true
-		}
+func (a *Agent) executeToolCallsParallel(ctx context.Context, currentContext AgentContext, assistant ai.AssistantMessage, calls []ai.ToolCall, settings runSettings) executedToolBatch {
+	for _, call := range calls {
+		a.emitToolExecutionStart(call)
 	}
+	type completedCall struct {
+		index int
+		fin   finalizedToolCall
+	}
+	completed := make(chan completedCall, len(calls))
 	var wg sync.WaitGroup
-	runErrs := make([]error, len(calls))
-	endErrs := make([]error, len(calls))
-	for i := range calls {
-		if !runFlags[i] {
-			continue
-		}
+	for i, call := range calls {
 		wg.Add(1)
-		go func(i int) {
+		go func(i int, call ai.ToolCall) {
 			defer wg.Done()
-			if ctx.Err() != nil {
-				fin := finalizedToolCall{call: prepared[i].call, result: errorToolResult("Operation aborted"), isError: true}
-				finalized[i] = fin
-				endErrs[i] = emitToolExecutionEnd(ctx, a, fin)
-				return
-			}
-			fin, err := a.executePreparedToolCall(ctx, currentContext, assistant, prepared[i], settings, nil)
-			if err != nil {
-				runErrs[i] = err
-				return
-			}
-			finalized[i] = fin
-			endErrs[i] = emitToolExecutionEnd(ctx, a, fin)
-		}(i)
+			completed <- completedCall{index: i, fin: a.runToolCall(ctx, currentContext, assistant, call, settings)}
+		}(i, call)
+	}
+	finalized := make([]finalizedToolCall, len(calls))
+	for range calls {
+		item := <-completed
+		finalized[item.index] = item.fin
+		a.emitToolExecutionEnd(item.fin)
 	}
 	wg.Wait()
-	for i := range calls {
-		if runErrs[i] != nil {
-			return executedToolBatch{}, runErrs[i]
-		}
-		if endErrs[i] != nil {
-			return executedToolBatch{}, endErrs[i]
-		}
-	}
-	messages := make([]AgentMessage, 0, len(finalized))
+	out := executedToolBatch{messages: make([]AgentMessage, 0, len(finalized)), terminate: shouldTerminateBatch(finalized)}
 	for _, fin := range finalized {
-		msg, err := emitToolResultMessages(ctx, a, fin)
-		if err != nil {
-			return executedToolBatch{}, err
-		}
-		messages = append(messages, msg)
+		out.messages = append(out.messages, a.emitToolResultMessage(fin))
 	}
-	return executedToolBatch{messages: messages, terminate: shouldTerminateBatch(finalized)}, nil
-}
-
-type RunToolCallOptions struct {
-	Tools            []Tool
-	AssistantMessage AgentMessage
-	Context          AgentContext
-	BeforeToolCall   any
-	AfterToolCall    any
-	MissingToolError any
-	OnUpdate         any
-}
-
-// RunToolCall runs one call through preparation, hooks, and execution without emitting events.
-func (a *Agent) RunToolCall(ctx context.Context, call ai.Call, options ...RunToolCallOptions) AgentToolCallOutcome {
-	a.mu.Lock()
-	currentContext := AgentContext{Messages: cloneMessages(a.state.Messages), Tools: append([]Tool(nil), a.state.Tools...)}
-	settings := a.snapshotSettingsLocked()
-	a.mu.Unlock()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	assistant := AgentMessage{Role: "assistant", Timestamp: time.Now().UnixMilli()}
-	var opt RunToolCallOptions
-	if len(options) > 0 {
-		opt = options[0]
-	}
-	if opt.Tools != nil {
-		currentContext.Tools = opt.Tools
-	}
-	if opt.Context.Messages != nil {
-		currentContext.Messages = cloneMessages(opt.Context.Messages)
-	}
-	if opt.Context.Tools != nil {
-		currentContext.Tools = append([]Tool(nil), opt.Context.Tools...)
-	}
-	if opt.AssistantMessage.Role != "" {
-		assistant = opt.AssistantMessage
-	}
-	if opt.BeforeToolCall != nil {
-		settings.beforeToolCall = opt.BeforeToolCall
-	}
-	if opt.AfterToolCall != nil {
-		settings.afterToolCall = opt.AfterToolCall
-	}
-	if opt.MissingToolError != nil {
-		settings.missingToolError = opt.MissingToolError
-	}
-	prep, err := a.prepareToolCallRun(ctx, currentContext, assistant, call, settings)
-	if err != nil {
-		res := errorToolResult(err.Error())
-		return AgentToolCallOutcome{ToolCall: call, Result: res, IsError: true}
-	}
-	if prep.immediate {
-		return AgentToolCallOutcome{ToolCall: call, Result: prep.result, IsError: prep.isError}
-	}
-	emitFn := func(ev AgentEvent) error {
-		if opt.OnUpdate != nil && ev.Type == EventToolExecutionUpdate {
-			_, err := invokeHook(opt.OnUpdate, ev.PartialResult, ctx)
-			return err
-		}
-		return nil
-	}
-	fin, err := a.executePreparedToolCall(ctx, currentContext, assistant, prep, settings, emitFn)
-	if err != nil || errors.Is(err, context.Canceled) {
-		res := errorToolResult("Operation aborted")
-		return AgentToolCallOutcome{ToolCall: call, Result: res, IsError: true}
-	}
-	return AgentToolCallOutcome{ToolCall: fin.call, Result: fin.result, IsError: fin.isError, DurationMS: fin.durationMS}
+	return out
 }

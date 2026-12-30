@@ -39,12 +39,12 @@ func TestConversationTitleStripsChildPrefix(t *testing.T) {
 func TestSubagentDelegateFailureFallbacks(t *testing.T) {
 	a := &app{lang: 2}
 	a.snap.Session.ID = "p"
-	call := ai.Call{ID: "d1", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"Audit retries"}`}}
+	call := callMsg("d1", "delegate", `{"prompt":"Audit retries"}`)
 
 	// 1. Task is marked done by resumeParent even when child failed; child session missing from cache.
 	a.snap.Tasks = []durable.Task{{ID: "t1", Kind: "tool", State: "done", CallID: "d1", Child: "ch-missing", Created: 1000, Finished: 1005}}
 	turn := turnTrace{Status: "completed", Outputs: map[string]durable.Entry{
-		"d1": {Message: ai.Message{Role: "tool", Content: "child failed"}},
+		"d1": {Message: toolMsg("", "child failed")},
 	}}
 	got := a.delegateSubagentItem(call, turn, time.Unix(1010, 0))
 	if got.State != subStateFailed || got.StatusLabel != testTr(a, "statusFailed") {
@@ -54,7 +54,7 @@ func TestSubagentDelegateFailureFallbacks(t *testing.T) {
 	// 2. Cancelled child output without task/child session -> stopped, not done.
 	a.snap.Tasks = nil
 	turn = turnTrace{Status: "completed", Outputs: map[string]durable.Entry{
-		"d1": {Message: ai.Message{Role: "tool", Content: "child cancelled"}},
+		"d1": {Message: toolMsg("", "child cancelled")},
 	}}
 	got = a.delegateSubagentItem(call, turn, time.Unix(1010, 0))
 	if got.State != subStateStopped || got.StatusLabel != testTr(a, "subagentStopped") {
@@ -103,8 +103,8 @@ func TestSubagentParallelCallMatching(t *testing.T) {
 		{ID: "ch2", Parent: "p", Title: "Child · Check retries", Status: "running"},
 	}
 	now := time.Unix(1075, 0)
-	mkCall := func(id, prompt string) ai.Call {
-		return ai.Call{ID: id, Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"` + prompt + `"}`}}
+	mkCall := func(id, prompt string) ai.ToolCall {
+		return callMsg(id, "delegate", `{"prompt":"`+prompt+`"}`)
 	}
 
 	first := a.delegateSubagentItem(mkCall("c1", "Check cache"), turnTrace{Outputs: map[string]durable.Entry{}}, now)
@@ -124,7 +124,7 @@ func TestSubagentParallelCallMatching(t *testing.T) {
 func TestSubagentUnloadedChildFallback(t *testing.T) {
 	a := &app{lang: 1}
 	a.snap.Session.ID = "p"
-	call := ai.Call{ID: "cx", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"audit reconnect"}`}}
+	call := callMsg("cx", "delegate", `{"prompt":"audit reconnect"}`)
 
 	// Task knows the child even though session list has not loaded it yet.
 	a.snap.Tasks = []durable.Task{{ID: "t1", Kind: "tool", CallID: "cx", Child: "ch9", State: "running"}}
@@ -136,14 +136,14 @@ func TestSubagentUnloadedChildFallback(t *testing.T) {
 	// No task or child at all: infer status from tool output, not openable.
 	a.snap.Tasks = nil
 	turn := turnTrace{Outputs: map[string]durable.Entry{
-		"cx": {Message: ai.Message{Role: "tool", Content: "error: child failed"}},
+		"cx": {Message: toolMsg("", "error: child failed")},
 	}}
 	failed := a.delegateSubagentItem(call, turn, time.Unix(2000, 0))
 	if failed.CanOpen || failed.ChildID != "" || failed.State != subStateFailed {
 		t.Fatalf("error output fallback = %+v", failed)
 	}
 	okTurn := turnTrace{Outputs: map[string]durable.Entry{
-		"cx": {Message: ai.Message{Role: "tool", Content: "all good"}},
+		"cx": {Message: toolMsg("", "all good")},
 	}}
 	done := a.delegateSubagentItem(call, okTurn, time.Unix(2000, 0))
 	if done.State != subStateDone {
@@ -153,10 +153,7 @@ func TestSubagentUnloadedChildFallback(t *testing.T) {
 
 func TestBuildTraceRowsDelegate(t *testing.T) {
 	turn := turnTrace{
-		Calls: []ai.Call{
-			{ID: "d1", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"\nAudit network retry logic\nOther details"}`}},
-			{ID: "r1", Function: ai.Function{Name: "read", Arguments: `{"path":"main.go"}`}},
-		},
+		Calls: []ai.ToolCall{callMsg("d1", "delegate", `{"prompt":"\nAudit network retry logic\nOther details"}`), callMsg("r1", "read", `{"path":"main.go"}`)},
 	}
 	rows := buildTraceRows(turn, localeZhHans)
 	if len(rows) != 2 {

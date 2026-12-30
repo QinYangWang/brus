@@ -14,20 +14,13 @@ import (
 type API string
 
 const (
-	APIOpenAICompletions     API = "openai-completions"
-	APIOpenAIResponses       API = "openai-responses"
-	APIAzureOpenAIResponses  API = "azure-openai-responses"
-	APIOpenAICodexResponses  API = "openai-codex-responses"
-	APIAnthropicMessages     API = "anthropic-messages"
-	APIBedrockConverseStream API = "bedrock-converse-stream"
-	APIGoogleGenerativeAI    API = "google-generative-ai"
-	APIGoogleVertex          API = "google-vertex"
-	APIGoogleInteractions    API = "google-interactions"
-	APIMistralConversations  API = "mistral-conversations"
-	APIPiMessages            API = "pi-messages"
-	APIOpenRouterChatImages  API = "openrouter-chat-images"
-	APIOpenRouterImages      API = "openrouter-images"
-	APIPiImage               API = "pi-image"
+	APIOpenAICompletions    API = "openai-completions"
+	APIOpenAIResponses      API = "openai-responses"
+	APIAzureOpenAIResponses API = "azure-openai-responses"
+	APIOpenAICodexResponses API = "openai-codex-responses"
+	APIAnthropicMessages    API = "anthropic-messages"
+	APIGoogleGenerativeAI   API = "google-generative-ai"
+	APIGoogleVertex         API = "google-vertex"
 )
 
 type ThinkingLevel string
@@ -40,17 +33,6 @@ const (
 	ThinkingHigh    ThinkingLevel = "high"
 	ThinkingXHigh   ThinkingLevel = "xhigh"
 	ThinkingMax     ThinkingLevel = "max"
-)
-
-type ModelThinkingLevel = ThinkingLevel
-
-const (
-	ThinkingLevelMinimal = ThinkingMinimal
-	ThinkingLevelLow     = ThinkingLow
-	ThinkingLevelMedium  = ThinkingMedium
-	ThinkingLevelHigh    = ThinkingHigh
-	ThinkingLevelXHigh   = ThinkingXHigh
-	ThinkingLevelMax     = ThinkingMax
 )
 
 type StopReason string
@@ -98,8 +80,6 @@ type CostBreakdown struct {
 	Total             float64 `json:"total"`
 	TotalFromProvider bool    `json:"totalFromProvider,omitempty"`
 }
-
-type UsageCost = CostBreakdown
 
 type ModelCostRates struct {
 	Input      float64 `json:"input"`
@@ -255,6 +235,28 @@ func (c ToolCall) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(v))
 }
 
+func (c ToolCall) RawArguments() string {
+	if c.Arguments == nil {
+		return "{}"
+	}
+	raw, err := json.Marshal(c.Arguments)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func dataURL(mime, data string) string { return "data:" + mime + ";base64," + data }
+
+func ImageURL(mime, base64Data string) string { return dataURL(mime, base64Data) }
+
+type Tool struct {
+	Name                string         `json:"name"`
+	Description         string         `json:"description"`
+	Parameters          map[string]any `json:"parameters"`
+	ConstrainedSampling any            `json:"constrainedSampling,omitempty"`
+}
+
 func TextBlock(text string) TextContent { return TextContent{Type: "text", Text: text} }
 func ThinkingBlock(text string) ThinkingContent {
 	return ThinkingContent{Type: "thinking", Thinking: text}
@@ -408,57 +410,11 @@ func deepCopyValue(v any) any {
 	}
 }
 
-func BlocksFromContent(content any) []ContentBlock {
-	switch c := content.(type) {
-	case nil:
-		return nil
-	case string:
-		if c == "" {
-			return nil
-		}
-		return []ContentBlock{&TextContent{Type: "text", Text: c}}
-	case ContentBlock:
-		if b := canonicalBlock(c); b != nil {
-			return []ContentBlock{b}
-		}
-		return nil
-	case []ContentBlock:
-		return NormalizeBlocks(c)
-	case []TextContent:
-		out := make([]ContentBlock, 0, len(c))
-		for _, b := range c {
-			out = append(out, canonicalBlock(b))
-		}
-		return out
-	case []any:
-		var rawBytes, _ = json.Marshal(c)
-		if blocks, err := UnmarshalBlocks(rawBytes); err == nil {
-			return blocks
-		}
-	}
-	if rawBytes, err := json.Marshal(content); err == nil {
-		var s string
-		if json.Unmarshal(rawBytes, &s) == nil {
-			return BlocksFromContent(s)
-		}
-		if blocks, err := UnmarshalBlocks(rawBytes); err == nil {
-			return blocks
-		}
-	}
-	return nil
-}
-
-func ContentText(content any) string {
-	if s, ok := content.(string); ok {
-		return s
-	}
+func blocksText(blocks []ContentBlock) string {
 	var texts []string
-	for _, b := range BlocksFromContent(content) {
-		switch v := b.(type) {
-		case *TextContent:
-			texts = append(texts, v.Text)
-		case TextContent:
-			texts = append(texts, v.Text)
+	for _, b := range blocks {
+		if t, ok := asText(b); ok {
+			texts = append(texts, t.Text)
 		}
 	}
 	return strings.Join(texts, "\n")
@@ -470,7 +426,7 @@ type ChatMessage interface {
 
 type SystemMessage struct {
 	Role         string          `json:"role"`
-	Content      any             `json:"content"`
+	Content      string          `json:"content"`
 	Sections     map[string]any  `json:"sections,omitempty"`
 	ToolsAdded   []Tool          `json:"toolsAdded,omitempty"`
 	ToolsRemoved []ToolReference `json:"toolsRemoved,omitempty"`
@@ -478,18 +434,33 @@ type SystemMessage struct {
 }
 
 func (m SystemMessage) GetRole() string { return "system" }
+func (m SystemMessage) Text() string    { return m.Content }
 
 type ToolReference struct {
 	Name string `json:"name"`
 }
 
 type UserMessage struct {
-	Role      string `json:"role"`
-	Content   any    `json:"content"`
-	Timestamp int64  `json:"timestamp"`
+	Role      string         `json:"role"`
+	Content   []ContentBlock `json:"content"`
+	Timestamp int64          `json:"timestamp"`
 }
 
 func (m UserMessage) GetRole() string { return "user" }
+
+func NewUserMessage(text string, images ...ImageContent) UserMessage {
+	blocks := make([]ContentBlock, 0, 1+len(images))
+	if text != "" {
+		blocks = append(blocks, TextBlock(text))
+	}
+	for _, im := range images {
+		im.Type = "image"
+		blocks = append(blocks, im)
+	}
+	return UserMessage{Role: "user", Content: blocks, Timestamp: time.Now().UnixMilli()}
+}
+
+func (m UserMessage) Text() string { return blocksText(m.Content) }
 
 type DeferredHandle struct {
 	Provider    string `json:"provider"`
@@ -605,6 +576,61 @@ func (m *AssistantMessage) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func decodeMessageBlocks(raw json.RawMessage) ([]ContentBlock, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return []ContentBlock{}, nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		if text == "" {
+			return []ContentBlock{}, nil
+		}
+		return []ContentBlock{TextBlock(text)}, nil
+	}
+	return UnmarshalBlocks(raw)
+}
+
+func (m *SystemMessage) UnmarshalJSON(data []byte) error {
+	type alias SystemMessage
+	var w struct {
+		Content json.RawMessage `json:"content"`
+		*alias
+	}
+	w.alias = (*alias)(m)
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	var text string
+	if err := json.Unmarshal(w.Content, &text); err == nil {
+		m.Content = text
+		return nil
+	}
+	blocks, err := UnmarshalBlocks(w.Content)
+	if err != nil {
+		return err
+	}
+	m.Content = blocksText(blocks)
+	return nil
+}
+
+func (m *UserMessage) UnmarshalJSON(data []byte) error {
+	type alias UserMessage
+	var w struct {
+		Content json.RawMessage `json:"content"`
+		*alias
+	}
+	w.alias = (*alias)(m)
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	blocks, err := decodeMessageBlocks(w.Content)
+	if err != nil {
+		return err
+	}
+	m.Content = blocks
+	return nil
+}
+
 func (m *ToolResultMessage) UnmarshalJSON(data []byte) error {
 	type alias ToolResultMessage
 	var w struct {
@@ -615,12 +641,47 @@ func (m *ToolResultMessage) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	blocks, err := UnmarshalBlocks(w.Content)
-	if err != nil && string(w.Content) != "null" && string(w.Content) != "" {
+	blocks, err := decodeMessageBlocks(w.Content)
+	if err != nil {
 		return err
 	}
 	m.Content = blocks
 	return nil
+}
+
+func MessageText(m ChatMessage) string {
+	switch v := m.(type) {
+	case SystemMessage:
+		return GetSystemMessageText(&v)
+	case *SystemMessage:
+		if v == nil {
+			return ""
+		}
+		return GetSystemMessageText(v)
+	case UserMessage:
+		return v.Text()
+	case *UserMessage:
+		if v == nil {
+			return ""
+		}
+		return v.Text()
+	case AssistantMessage:
+		return v.Text()
+	case *AssistantMessage:
+		if v == nil {
+			return ""
+		}
+		return v.Text()
+	case ToolResultMessage:
+		return blocksText(v.Content)
+	case *ToolResultMessage:
+		if v == nil {
+			return ""
+		}
+		return blocksText(v.Content)
+	default:
+		return ""
+	}
 }
 
 func asText(b ContentBlock) (TextContent, bool) {
@@ -719,7 +780,109 @@ func AsToolResult(msg ChatMessage) (*ToolResultMessage, bool) {
 }
 
 func MarshalMessages(messages []ChatMessage) ([]byte, error) {
-	return json.Marshal(messages)
+	raws := make([]json.RawMessage, 0, len(messages))
+	for _, msg := range messages {
+		raw, err := MarshalMessage(msg)
+		if err != nil {
+			return nil, err
+		}
+		raws = append(raws, raw)
+	}
+	return json.Marshal(raws)
+}
+
+func MarshalMessage(msg ChatMessage) ([]byte, error) {
+	switch m := msg.(type) {
+	case SystemMessage:
+		if m.Role == "" {
+			m.Role = "system"
+		}
+		return json.Marshal(m)
+	case *SystemMessage:
+		if m == nil {
+			return nil, errors.New("cannot marshal nil system message")
+		}
+		cp := *m
+		return MarshalMessage(cp)
+	case UserMessage:
+		if m.Role == "" {
+			m.Role = "user"
+		}
+		if m.Content == nil {
+			m.Content = []ContentBlock{}
+		}
+		return json.Marshal(m)
+	case *UserMessage:
+		if m == nil {
+			return nil, errors.New("cannot marshal nil user message")
+		}
+		cp := *m
+		return MarshalMessage(cp)
+	case AssistantMessage:
+		if m.Role == "" {
+			m.Role = "assistant"
+		}
+		return json.Marshal(m)
+	case *AssistantMessage:
+		if m == nil {
+			return nil, errors.New("cannot marshal nil assistant message")
+		}
+		cp := *m
+		return MarshalMessage(cp)
+	case ToolResultMessage:
+		if m.Role == "" {
+			m.Role = "toolResult"
+		}
+		if m.Content == nil {
+			m.Content = []ContentBlock{}
+		}
+		return json.Marshal(m)
+	case *ToolResultMessage:
+		if m == nil {
+			return nil, errors.New("cannot marshal nil tool result message")
+		}
+		cp := *m
+		return MarshalMessage(cp)
+	default:
+		return nil, fmt.Errorf("unsupported chat message type %T", msg)
+	}
+}
+
+func UnmarshalMessage(data []byte) (ChatMessage, error) {
+	var head struct {
+		Role string `json:"role"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, err
+	}
+	switch head.Role {
+	case "system":
+		var m SystemMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	case "user":
+		var m UserMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	case "assistant":
+		var m AssistantMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	case "toolResult":
+		var m ToolResultMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	default:
+		return nil, fmt.Errorf("unsupported message role %q", head.Role)
+	}
 }
 
 func UnmarshalMessages(data []byte) ([]ChatMessage, error) {
@@ -729,40 +892,11 @@ func UnmarshalMessages(data []byte) ([]ChatMessage, error) {
 	}
 	out := make([]ChatMessage, 0, len(raws))
 	for _, raw := range raws {
-		var head struct {
-			Role string `json:"role"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
+		msg, err := UnmarshalMessage(raw)
+		if err != nil {
 			return nil, err
 		}
-		switch head.Role {
-		case "system":
-			var m SystemMessage
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return nil, err
-			}
-			out = append(out, m)
-		case "user":
-			var m UserMessage
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return nil, err
-			}
-			out = append(out, m)
-		case "assistant":
-			var m AssistantMessage
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return nil, err
-			}
-			out = append(out, m)
-		case "toolResult", "tool":
-			var m ToolResultMessage
-			if err := json.Unmarshal(raw, &m); err != nil {
-				return nil, err
-			}
-			out = append(out, m)
-		default:
-			return nil, fmt.Errorf("unsupported message role %q", head.Role)
-		}
+		out = append(out, msg)
 	}
 	return out, nil
 }
@@ -1017,7 +1151,7 @@ type SimpleStreamOptions struct {
 	DisableContinuation   bool
 	Metadata              map[string]any
 	ToolChoice            ToolChoice
-	Reasoning             ThinkingLevel
+	ThinkingLevel         ThinkingLevel
 	ThinkingBudgets       ThinkingBudgets
 	Deferred              bool
 	DeferredWindow        string
@@ -1035,7 +1169,7 @@ func (o SimpleStreamOptions) ToStreamOptions() StreamOptions {
 		MaxRetries: o.MaxRetries, Timeout: o.Timeout, MaxRetryDelay: o.MaxRetryDelay,
 		Transport: o.Transport, CacheRetention: o.CacheRetention, SessionID: o.SessionID,
 		CacheKey: o.CacheKey, CacheAnchors: o.CacheAnchors, DisableContinuation: o.DisableContinuation,
-		Metadata: o.Metadata, ToolChoice: o.ToolChoice, ThinkingLevel: o.Reasoning, ThinkingBudgets: o.ThinkingBudgets,
+		Metadata: o.Metadata, ToolChoice: o.ToolChoice, ThinkingLevel: o.ThinkingLevel, ThinkingBudgets: o.ThinkingBudgets,
 		OnPayload: o.OnPayload, OnResponse: o.OnResponse, OnProviderStreamEvent: o.OnProviderStreamEvent,
 		TransformHeaders: o.TransformHeaders,
 	}
@@ -1053,7 +1187,7 @@ func SimpleOptionsFromStream(o StreamOptions) SimpleStreamOptions {
 		MaxRetries: o.MaxRetries, Timeout: o.Timeout, MaxRetryDelay: o.MaxRetryDelay,
 		Transport: o.Transport, CacheRetention: o.CacheRetention, SessionID: o.SessionID,
 		CacheKey: o.CacheKey, CacheAnchors: o.CacheAnchors, DisableContinuation: o.DisableContinuation,
-		Metadata: o.Metadata, ToolChoice: o.ToolChoice, Reasoning: level, ThinkingBudgets: o.ThinkingBudgets,
+		Metadata: o.Metadata, ToolChoice: o.ToolChoice, ThinkingLevel: level, ThinkingBudgets: o.ThinkingBudgets,
 		OnPayload: o.OnPayload, OnResponse: o.OnResponse, OnProviderStreamEvent: o.OnProviderStreamEvent,
 		TransformHeaders: o.TransformHeaders,
 	}

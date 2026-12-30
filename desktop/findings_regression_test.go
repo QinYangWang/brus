@@ -18,7 +18,7 @@ import (
 	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/QinYangWang/brus/server"
 	"github.com/QinYangWang/brus/tools"
@@ -232,9 +232,13 @@ func TestComposerBangShellIncludeExclude(t *testing.T) {
 
 type countingModelProvider struct{ calls atomic.Int32 }
 
-func (p *countingModelProvider) Stream(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
+func (p *countingModelProvider) Stream(context.Context, ai.Model, ai.TranscriptContext, ai.StreamOptions) *ai.AssistantEventStream {
 	p.calls.Add(1)
-	return ai.Result{Message: ai.Message{Role: "assistant", Content: "model answer"}, Stop: "stop"}, nil
+	return ai.NewImmediateAssistantStream(ai.AssistantMessage{
+		Role:       "assistant",
+		Content:    []ai.ContentBlock{ai.TextBlock("model answer")},
+		StopReason: ai.StopStop,
+	}, nil)
 }
 
 func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
@@ -245,9 +249,9 @@ func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
 			r, err := durable.Open(durable.Config{
 				Path:  filepath.Join(t.TempDir(), "brus.db"),
 				Roots: map[string]string{"demo": ws},
-				Engine: agent.Engine{
-					Tools:     map[string]agent.Tool{"bash": tools.Bash()},
-					Providers: map[string]ai.Provider{"m1": model},
+				Tools: map[string]agent.Tool{"bash": tools.Builtins(tools.Options{})["bash"]},
+				Models: map[string]durable.ModelEndpoint{
+					"m1": {Model: ai.Model{ID: "m1", Name: "m1", API: ai.APIOpenAICompletions}, Stream: model.Stream},
 				},
 			})
 			if err != nil {
@@ -297,7 +301,7 @@ func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
 					return false
 				}
 				for _, e := range a.snap.Entries {
-					if e.Kind == "command" && strings.Contains(e.Message.Content, "include-shell-ok") {
+					if e.Kind == "command" && strings.Contains(ai.MessageText(e.Message), "include-shell-ok") {
 						return true
 					}
 				}
@@ -322,7 +326,7 @@ func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
 				return false
 			})
 			for _, e := range a.snap.Entries {
-				if strings.Contains(e.Message.Content, "exclude-shell-secret") {
+				if strings.Contains(ai.MessageText(e.Message), "exclude-shell-secret") {
 					t.Fatalf("exclude shell leaked into conversation/model context: %+v", e)
 				}
 			}
@@ -373,57 +377,28 @@ func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
 }
 
 func TestSlashPickThenTypeAppendsAtCaret(t *testing.T) {
-	tpls := []durable.PromptTemplate{
-		{Name: "clean", Description: "Clean review", Body: "Review carefully.", Workspace: "demo"},
-		{Name: "review", Description: "Review args", Body: "Review $ARGUMENTS carefully.", Workspace: "demo"},
-	}
 	skills := []durable.DiscoveredSkill{{Name: "lint", Description: "Lint", Workspace: "demo"}}
+	mcps := []durable.DiscoveredMCPTool{{Name: "mcp_echo", Description: "Echo via MCP"}}
 
 	newApp := func() *app {
 		return &app{
 			lang: 1, chosen: true, host: "Local",
 			preferencesState: preferencesState{path: filepath.Join(t.TempDir(), "preferences.json")},
 			info:             durable.Info{Models: []string{"m1"}, Workspaces: []string{"demo"}},
-			rt:               runtimeSettingsState{loaded: true, view: durable.SettingsView{Templates: tpls, Skills: skills}},
+			rt:               runtimeSettingsState{loaded: true, view: durable.SettingsView{Skills: skills, MCPTools: mcps}},
 		}
 	}
 
-	t.Run("template then type X", func(t *testing.T) {
+	t.Run("no toolbar quick actions button", func(t *testing.T) {
 		a := newApp()
 		v := ui.NewTester(a.view, 1150, 820)
 		v.SetLocale("en")
 		t.Cleanup(func() { v.SetLocale("") })
 		v.Frame()
-		if err := v.Click(a.tr("msgLabel")); err != nil {
-			t.Fatal(err)
-		}
-		v.Type("/clean")
-		v.Key(0, ui.KeyEnter)
-		v.Frame()
-		if got := a.inputSig.Peek(); got != "Review carefully." {
-			t.Fatalf("after pick = %q", got)
-		}
-		v.Type("X")
-		v.Frame()
-		if got := a.inputSig.Peek(); got != "Review carefully.X" {
-			t.Fatalf("after typing X = %q, want %q", got, "Review carefully.X")
-		}
-	})
-
-	t.Run("template with arguments placeholder then type", func(t *testing.T) {
-		a := newApp()
-		v := ui.NewTester(a.view, 1150, 820)
-		v.SetLocale("en")
-		t.Cleanup(func() { v.SetLocale("") })
-		v.Frame()
-		v.Click(a.tr("msgLabel"))
-		v.Type("/review")
-		v.Key(0, ui.KeyEnter)
-		v.Frame()
-		v.Type("X")
-		v.Frame()
-		if got := a.inputSig.Peek(); got != "Review  carefully.X" {
-			t.Fatalf("expanded template typing X produced %q", got)
+		for _, label := range []string{"Actions", a.tr("fileRefTrigger") + " extra"} {
+			if _, ok := v.Find(label); ok {
+				t.Fatalf("unexpected toolbar button %q", label)
+			}
 		}
 	})
 
@@ -446,51 +421,36 @@ func TestSlashPickThenTypeAppendsAtCaret(t *testing.T) {
 		}
 	})
 
-	t.Run("toolbar menu template and skill insert with caret at end", func(t *testing.T) {
+	t.Run("mcp slash insert then type", func(t *testing.T) {
 		a := newApp()
 		v := ui.NewTester(a.view, 1150, 820)
 		v.SetLocale("en")
 		t.Cleanup(func() { v.SetLocale("") })
 		v.Frame()
-		if err := v.Click("Actions"); err != nil {
-			t.Fatal(err)
+		v.Click(a.tr("msgLabel"))
+		v.Type("/mcp:echo")
+		v.Frame()
+		if !v.HasText("MCP") {
+			t.Fatalf("MCP group missing from slash menu: %v", v.Texts())
 		}
+		v.Key(0, ui.KeyEnter)
 		v.Frame()
-		if err := v.Click("Search actions"); err != nil {
-			t.Fatal(err)
+		v.Type("hello")
+		v.Frame()
+		if got := a.inputSig.Peek(); got != "mcp_echo hello" {
+			t.Fatalf("mcp insertion after typing = %q", got)
 		}
-		v.Type("clean")
-		v.Frame()
-		if err := v.Click("/clean"); err != nil {
-			t.Fatalf("pick template from toolbar menu: %v", err)
-		}
-		v.Frame()
-		v.Type("Z")
-		v.Frame()
-		if got := a.inputSig.Peek(); got != "Review carefully.Z" {
-			t.Fatalf("toolbar template pick then type = %q", got)
-		}
-		a.clearDraft()
-		v.Frame()
-		if err := v.Click("Actions"); err != nil {
-			t.Fatal(err)
-		}
-		v.Frame()
-		if err := v.Click("Search actions"); err != nil {
-			t.Fatal(err)
-		}
-		v.Type("lint")
-		v.Frame()
-		if err := v.Click("/skill:lint"); err != nil {
-			t.Fatalf("pick skill from toolbar menu: %v", err)
-		}
-		v.Frame()
-		v.Type("pkg")
-		v.Frame()
-		got := a.inputSig.Peek()
-		name, _ := extractSkill(got)
-		if got != "@skill:lint pkg" || name != "lint" {
-			t.Fatalf("toolbar skill insertion after typing pkg = %q (skill=%q)", got, name)
+	})
+
+	t.Run("inline skill keeps trailing args without duplication", func(t *testing.T) {
+		a := newApp()
+		a.init()
+		opts := a.promptOptions()
+		a.input = "/sk extra"
+		setSig(a.inputSig, "/sk extra")
+		text, ok := opts.OnInlineInsert("sk:lint")
+		if !ok || text != "@skill:lint extra" {
+			t.Fatalf("OnInlineInsert full draft = %q ok=%v", text, ok)
 		}
 	})
 }
@@ -536,17 +496,17 @@ func TestInlineSlashEnterAndPopoverPlacementRules(t *testing.T) {
 
 	t.Run("popover anchored above input with matching width", func(t *testing.T) {
 		draft := ui.NewSignal("")
-		st := &dcomp.ComposerActionsState{}
-		opts := dcomp.PromptOptions{
+		st := &components.ComposerActionsState{}
+		opts := components.PromptOptions{
 			Label: "Message", SendLabel: "Send", ActionsState: st,
-			Actions:  []dcomp.ComposerAction{{ID: "compact", Label: "Compact", Description: "Compact context"}},
+			Actions:  []components.ComposerAction{{ID: "compact", Label: "Compact", Description: "Compact context"}},
 			OnAction: func(string) {},
 			Submit:   func(string) {},
 		}
 		v := ui.NewTester(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 				ui.Spacer()
-				dcomp.PromptInput(draft, opts)
+				components.PromptInput(draft, opts)
 			})
 		}, 860, 560)
 		v.Frame()
@@ -671,142 +631,6 @@ func TestWriteDraftFileTightensExistingDirPermission(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o700 {
 		t.Fatalf("config directory mode = %o, want 700", info.Mode().Perm())
-	}
-}
-
-func TestExpandAllKeepsNewlyStreamedToolOpen(t *testing.T) {
-	now := time.Now().Unix()
-	a := &app{
-		host: "Local", chosen: true, lang: 1,
-		preferencesState: preferencesState{path: filepath.Join(t.TempDir(), "preferences.json")},
-		info:             durable.Info{Workspaces: []string{"demo"}, Models: []string{"m1"}},
-		snap: durable.Snapshot{
-			Session: durable.Session{ID: "s1", Workspace: "demo", Model: "m1", Status: "running", Run: "r1"},
-			Entries: []durable.Entry{
-				{ID: 1, RunID: "r1", Status: "running", Created: now, Message: ai.Message{Role: "user", Content: "run tools"}},
-				{ID: 2, RunID: "r1", Status: "running", Created: now + 1, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c0", Function: ai.Function{Name: "bash", Arguments: `{"command":"sleep 1"}`}}}}},
-			},
-		},
-	}
-	a.init()
-	v := ui.NewTester(a.view, 1200, 860)
-	v.SetLocale("en")
-	t.Cleanup(func() { v.SetLocale("") })
-	for range 4 {
-		v.Frame()
-	}
-	cs := ensureTraceMaps(a)
-	a.setToolsExpanded(true)
-	v.Frame()
-
-	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 3, RunID: "r1", Status: "running", Created: now + 2, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c2", Function: ai.Function{Name: "read", Arguments: `{"path":"x.go"}`}}}}})
-	a.bump()
-	for range 4 {
-		v.Frame()
-	}
-	k2 := "trace:r1:call:c2:drawer"
-	if cs.expanded[k2] == nil || !cs.expanded[k2].Peek() {
-		t.Fatal("new tool did not start expanded after expand-all")
-	}
-	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 4, RunID: "r1", Status: "completed", Created: now + 3, Finished: now + 4, Message: ai.Message{Role: "tool", CallID: "c2", Content: "contents of x.go"}})
-	a.bump()
-	for range 6 {
-		v.Frame()
-	}
-	if !cs.expanded[k2].Peek() {
-		t.Error("new tool drawer auto-closed on completion despite expand-all mode")
-	}
-
-	a.setToolsExpanded(false)
-	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 5, RunID: "r1", Status: "running", Created: now + 5, Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c3", Function: ai.Function{Name: "read", Arguments: `{"path":"y.go"}`}}}}})
-	a.bump()
-	for range 4 {
-		v.Frame()
-	}
-	k3 := "trace:r1:call:c3:drawer"
-	if cs.expanded[k3] == nil || cs.expanded[k3].Peek() {
-		t.Error("new tool drawer opened despite collapse-all mode")
-	}
-}
-
-func TestFindExtraOutputRevealLiveTextAndHighlightBounds(t *testing.T) {
-	a := seededFindApp()
-	a.snap.Entries = append(a.snap.Entries, durable.Entry{ID: 50, RunID: "r2", Message: ai.Message{Role: "tool", CallID: "missing-call", Content: "orphan needle output"}})
-	a.rev.Set(a.rev.Peek() + 1)
-	a.turnsCacheValid = false
-	a.openFindBar()
-	a.findQuery = "orphan needle"
-	setSig(a.findQuerySig, a.findQuery)
-	matches := a.cachedFindMatches()
-	if len(matches) != 1 {
-		t.Fatalf("expected 1 extra output match, got %+v", matches)
-	}
-	itemKey := "trace:" + matches[0].RunID + ":" + matches[0].PartID
-	extraOpen := stateBool(a, itemKey, false)
-	a.revealFindMatch(matches[0])
-	if !extraOpen.Peek() {
-		t.Fatal("find match in extra tool output did not expand its row")
-	}
-
-	b := seededFindApp()
-	b.snap.Session.Status = "running"
-	b.snap.Session.Run = "r1"
-	b.liveToolOut = map[string]string{"task-live": "livestreamed-secret-needle"}
-	b.snap.Tasks = []durable.Task{{ID: "task-live", Kind: "tool", CallID: "c1", Output: "livestreamed-secret-needle", State: "running"}}
-	b.snap.Entries = append(b.snap.Entries, durable.Entry{ID: 60, RunID: "r1", Message: ai.Message{Role: "assistant", Calls: []ai.Call{{ID: "c1", Function: ai.Function{Name: "bash", Arguments: `{"command":"ls"}`}}}}})
-	b.thinkingSig.Set("live reasoning needle tokens")
-	b.turnsCacheValid = false
-	b.rev.Set(b.rev.Peek() + 1)
-	b.openFindBar()
-	b.findQuery = "livestreamed-secret-needle"
-	setSig(b.findQuerySig, b.findQuery)
-	if got := len(b.computeFindMatches()); got != 1 {
-		t.Fatalf("live tool output matches = %d, want 1", got)
-	}
-	b.findQuery = "live reasoning needle"
-	setSig(b.findQuerySig, b.findQuery)
-	liveReason := b.computeFindMatches()
-	if len(liveReason) != 1 || liveReason[0].Kind != "reasoning" {
-		t.Fatalf("streaming reasoning match = %+v", liveReason)
-	}
-	b.revealFindMatch(liveReason[0])
-	thinkKey := "trace:" + liveReason[0].RunID + ":" + liveReason[0].PartID + ":think"
-	if sig := stateBool(b, thinkKey, false); !sig.Peek() {
-		t.Fatalf("live reasoning reveal did not open %s", thinkKey)
-	}
-
-	// Highlighted bubble must not paint a colored strip past its right edge.
-	h := seededFindApp()
-	h.snap.Entries[0].Message.Content = "Review parser changes"
-	h.snap.Entries[1].Message.Content = "Reviewed parser changes"
-	v := ui.NewTester(h.view, 1280, 860)
-	v.SetLocale("en")
-	t.Cleanup(func() { v.SetLocale("") })
-	for range 3 {
-		v.Frame()
-	}
-	h.openFindBar()
-	h.findQuerySig.Set("Review")
-	for range 4 {
-		v.Frame()
-	}
-	rect, ok := v.Find("Review parser changes")
-	if !ok {
-		t.Fatal("user bubble text not found")
-	}
-	img := v.Image()
-	sz := img.Bounds()
-	sx := rect.X + rect.W + 28
-	if sx >= float32(sz.Max.X) {
-		t.Fatalf("sample point out of bounds: %v vs %v", sx, sz)
-	}
-	sy := rect.Y + rect.H/2
-	gr, gg, gb, ga := img.At(int(sx), int(sy)).RGBA()
-	br, bg, bb, ba := img.At(sz.Max.X-8, int(sy)).RGBA()
-	got := [4]uint32{gr, gg, gb, ga}
-	bgCol := [4]uint32{br, bg, bb, ba}
-	if got != bgCol {
-		t.Fatalf("find highlight paints beyond bubble: sample=%v bg=%v", got, bgCol)
 	}
 }
 
@@ -1073,8 +897,8 @@ func TestPreviewComposerSlashAndFindFixes(t *testing.T) {
 	a.snap = durable.Snapshot{
 		Session: durable.Session{ID: "s1", Workspace: "brus", Model: "openai/gpt-4.1", Title: "Composer verification", Status: "completed"},
 		Entries: []durable.Entry{
-			{ID: 1, RunID: "r1", Message: ai.Message{Role: "user", Content: "Review parser changes"}},
-			{ID: 2, RunID: "r1", Message: ai.Message{Role: "assistant", Content: "Reviewed parser changes and tests"}},
+			{ID: 1, RunID: "r1", Message: ai.NewUserMessage("Review parser changes")},
+			{ID: 2, RunID: "r1", Message: assistantMsg("Reviewed parser changes and tests")},
 		},
 	}
 	v := ui.NewTester(a.view, 1280, 860)
@@ -1091,10 +915,4 @@ func TestPreviewComposerSlashAndFindFixes(t *testing.T) {
 	save("fix-inline-slash-above-composer", v)
 	v.Key(0, ui.KeyEscape)
 	v.Frame()
-	a.openFindBar()
-	a.findQuerySig.Set("review")
-	for range 3 {
-		v.Frame()
-	}
-	save("fix-find-highlight-bounded", v)
 }

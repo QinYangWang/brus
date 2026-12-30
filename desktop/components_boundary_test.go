@@ -39,7 +39,7 @@ func TestControlsBelongToComponents(t *testing.T) {
 			}
 			switch pkg.Name + "." + sel.Sel.Name {
 			case "s.Radius", "style.Radius", "ui.Button", "ui.ButtonBase", "ui.PrimaryButton", "ui.TextInputBase", "ui.TextAreaBase", "ui.SelectBase", "ui.SegmentedBase", "ui.Popover", "ui.PopoverBase", "ui.DialogBase", "ui.SliderBase", "ui.Switch", "ui.SwitchBase", "ui.CheckboxBase", "ui.CheckboxStateBase", "ui.RadioBase", "ui.AccordionBase", "ui.TabsBase", "ui.ToastViewportBase", "ui.TooltipBase", "ui.Collapsible", "ui.CollapsibleBase", "ui.Icon", "ui.Text", "ui.Textf", "ui.List", "ui.ScrollView", "editor.View", "editor.DiffView", "markdown.View", "markdown.Stream", "terminal.View":
-				t.Errorf("%s: reuse components/* first (use desktop/components only for Brus-specific composites) instead of %s.%s", fs.Position(call.Pos()), pkg.Name, sel.Sel.Name)
+				t.Errorf("%s: reuse components/* first (composites belong in root package components) instead of %s.%s", fs.Position(call.Pos()), pkg.Name, sel.Sel.Name)
 			case "s.Hex", "s.RGB", "s.RGBA", "s.LightDark", "style.Hex", "style.RGB", "style.RGBA", "style.LightDark":
 				t.Errorf("%s: use theme.Colors or s.Palette tokens instead of hardcoded color %s.%s", fs.Position(call.Pos()), pkg.Name, sel.Sel.Name)
 			}
@@ -48,9 +48,7 @@ func TestControlsBelongToComponents(t *testing.T) {
 	}
 }
 
-// Brus-domain composites in desktop/components must reuse public components/*
-// primitives and theme tokens instead of re-implementing standard controls.
-func TestDesktopComponentsReusePublicPrimitives(t *testing.T) {
+func TestCompositeComponentsReusePrimitives(t *testing.T) {
 	replacements := map[string]string{
 		"ui.Button":            "components/action.Button",
 		"ui.PrimaryButton":     "components/action.Button",
@@ -71,7 +69,7 @@ func TestDesktopComponentsReusePublicPrimitives(t *testing.T) {
 		"avatar_studio.go": true,
 	}
 
-	files, err := filepath.Glob(filepath.Join("components", "*.go"))
+	files, err := filepath.Glob(filepath.Join("..", "components", "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +98,7 @@ func TestDesktopComponentsReusePublicPrimitives(t *testing.T) {
 			}
 			name := pkg.Name + "." + sel.Sel.Name
 			if repl, banned := replacements[name]; banned {
-				t.Errorf("%s: reuse %s instead of %s in desktop/components", fs.Position(call.Pos()), repl, name)
+				t.Errorf("%s: reuse %s instead of %s in components", fs.Position(call.Pos()), repl, name)
 				return true
 			}
 			switch name {

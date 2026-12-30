@@ -191,7 +191,7 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 		preamble = "You are Brus. Solve coding tasks directly in minimal steps."
 	}
 	tools := append([]Tool(nil), o.Tools...)
-	sort.SliceStable(tools, func(i, j int) bool { return tools[i].Schema.Name < tools[j].Schema.Name })
+	sort.SliceStable(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 
 	var sections []PromptSection
 	sections = append(sections, PromptSection{Name: "preamble", Content: preamble})
@@ -201,17 +201,17 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	// Schemas already carry detailed descriptions. Keep the shared prefix small.
 	labels := map[string]string{
 		"read": "Files and directories", "write": "Create or replace", "edit": "Targeted replacements",
-		"bash": "Run shell commands", "web_fetch": "Fetch web page text", "glob": "Find paths", "grep": "Search text",
+		"bash": "Run shell commands", "web_fetch": "Fetch web page text", "find": "Find paths", "ls": "List directory", "grep": "Search text",
 		"output": "Retrieve saved output", "process": "Manage jobs", "context": "Budget and history",
 		"tools_search": "Load optional tools",
 	}
 	for _, t := range tools {
-		name := t.Schema.Name
+		name := t.Name
 		if name == "" {
 			continue
 		}
 		names[name] = true
-		desc := strings.Join(strings.Fields(t.Schema.Description), " ")
+		desc := strings.Join(strings.Fields(t.Description), " ")
 		if label := labels[name]; label != "" {
 			desc = label
 		}
@@ -240,10 +240,8 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	shellName := ""
 	if names["bash"] {
 		shellName = "bash"
-	} else if names["shell"] {
-		shellName = "shell"
 	}
-	hasSearchTools := names["list"] || names["glob"] || names["grep"]
+	hasSearchTools := names["find"] || names["ls"] || names["grep"]
 	if names["read"] && shellName != "" && !hasSearchTools {
 		addRule("Use " + shellName + " for search, git, builds, and tests (rg, find, ls, git; chain with &&, never ; before rm).")
 		addRule("Read before editing; batch independent calls in one turn.")

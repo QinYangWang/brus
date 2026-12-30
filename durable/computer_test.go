@@ -2,12 +2,12 @@ package durable
 
 import (
 	"context"
+	"github.com/QinYangWang/brus/ai"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
 )
 
 type richToolProvider struct {
@@ -15,39 +15,43 @@ type richToolProvider struct {
 	imageB64 string
 }
 
-func (p *richToolProvider) Stream(_ context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	for _, m := range q.Messages {
-		if m.Role == "tool" && len(m.Images) == 1 {
-			p.sawImage = true
-			p.imageB64 = m.Images[0].Base64
-			_ = emit("seen")
-			return ai.Result{
-				Stop:    "stop",
-				Message: ai.Message{Role: "assistant", Content: "seen"},
-			}, nil
-		}
-	}
-	return ai.Result{
-		Stop: "tool_calls",
-		Message: ai.Message{
-			Role:  "assistant",
-			Calls: []ai.Call{{ID: "shot-1", Type: "function", Function: ai.Function{Name: "computer_screenshot", Arguments: "{}"}}},
-		},
-	}, nil
+func (p *richToolProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			emit := func(d string) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				streamOut.Push(ai.StreamEvent{Type: ai.EventTextDelta, Delta: d})
+				return ctx.Err()
+			}
+			for _, m := range q.Messages {
+				if m.GetRole() == "toolResult" && len(messageImages(m)) == 1 {
+					p.sawImage = true
+					p.imageB64 = messageImages(m)[0].Data
+					_ = emit("seen")
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("seen")}, StopReason: ai.StopStop}, nil
+				}
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("shot-1", "computer_screenshot", "{}")}, StopReason: ai.StopToolUse}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestMultimodalToolOutputPersistsInLargeOutput(t *testing.T) {
 	largeB64 := strings.Repeat("ABCD", 3000) // > 8 KiB so durable stores it in large_output
 	prov := &richToolProvider{}
 	c := config(t)
-	c.Engine.Providers["test-model"] = prov
-	c.Engine.Tools["computer_screenshot"] = agent.Tool{
-		Schema: ai.Schema{Name: "computer_screenshot"},
-		Replay: agent.Safe,
-		ExecuteRich: func(context.Context, string, string, ai.Emit) (agent.ToolResult, error) {
+	c.Models["test-model"] = streamEndpoint(prov.Stream)
+	c.Tools["computer_screenshot"] = agent.Tool{
+		Name:   "computer_screenshot",
+		Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, __nativeEmit3 func(string)) (agent.ToolResult, error) {
 			return agent.ToolResult{
-				Text:   `{"ok":true}`,
-				Images: []ai.Image{{MediaType: "image/jpeg", Base64: largeB64}},
+				Content: `{"ok":true}`,
+				Images:  []ai.ImageContent{ai.ImageContent{Type: "image", Data: largeB64, MimeType: "image/jpeg"}},
 			}, nil
 		},
 	}
@@ -72,9 +76,9 @@ func TestMultimodalToolOutputPersistsInLargeOutput(t *testing.T) {
 	}
 	var found bool
 	for _, entry := range snap.Entries {
-		if entry.Message.Role == "tool" && len(entry.Message.Images) == 1 {
-			if entry.Message.Images[0].Base64 != largeB64 {
-				t.Fatalf("image payload mismatch after restart: len=%d want=%d", len(entry.Message.Images[0].Base64), len(largeB64))
+		if entry.Message.GetRole() == "toolResult" && len(messageImages(entry.Message)) == 1 {
+			if messageImages(entry.Message)[0].Data != largeB64 {
+				t.Fatalf("image payload mismatch after restart: len=%d want=%d", len(messageImages(entry.Message)[0].Data), len(largeB64))
 			}
 			found = true
 		}
@@ -89,18 +93,17 @@ func TestComputerActionNeverPolicyInterruptedWithoutReplay(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	c := config(t)
-	c.Engine.Tools["computer_action"] = agent.Tool{
-		Schema: ai.Schema{Name: "computer_action", Parameters: map[string]any{"type": "object"}},
-		Replay: agent.Never,
-		Execute: func(context.Context, string, string) (string, error) {
+	c.Tools["computer_action"] = agent.Tool{
+		Name: "computer_action", Parameters: map[string]any{"type": "object"},
+		Replay: agent.Never, Execute: func(_ context.Context, _ string, _ string, __nativeEmit func(string)) (agent.ToolResult, error) {
 			calls++
 			close(started)
 			<-release
-			return `{"ok":true}`, nil
+			return toolResultFromText(`{"ok":true}`, nil)
 		},
 	}
-	c.Engine.Providers["test-model"] = funcProvider(func(_ context.Context, req ai.Request, _ ai.Emit) (ai.Result, error) {
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if req.Messages[len(req.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("computer interruption handled"), nil
 		}
 		return workflowCall("computer_action", `{}`), nil
@@ -127,11 +130,11 @@ func TestComputerActionNeverPolicyInterruptedWithoutReplay(t *testing.T) {
 	snap := wait(t, r, id, "completed")
 	foundInterrupted := false
 	for _, entry := range snap.Entries {
-		if entry.Message.Role == "tool" && strings.Contains(entry.Message.Content, "interrupted") {
+		if entry.Message.GetRole() == "toolResult" && strings.Contains(ai.MessageText(entry.Message), "interrupted") {
 			foundInterrupted = true
 		}
 	}
-	if calls != 1 || !foundInterrupted || snap.Entries[len(snap.Entries)-1].Message.Content != "computer interruption handled" {
+	if calls != 1 || !foundInterrupted || ai.MessageText(snap.Entries[len(snap.Entries)-1].Message) != "computer interruption handled" {
 		t.Fatalf("calls=%d entries=%+v", calls, snap.Entries)
 	}
 }

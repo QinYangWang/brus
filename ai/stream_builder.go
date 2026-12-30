@@ -207,7 +207,7 @@ func (b *assistantStreamBuilder) thinkingBlockDelta(idx int, delta, signature st
 	}
 	block.Thinking += delta
 	if signature != "" {
-		block.ThinkingSignature = signature
+		block.ThinkingSignature += signature
 	}
 	b.emitLocked(StreamEvent{Type: EventThinkingDelta, ContentIndex: idx, Delta: delta})
 }

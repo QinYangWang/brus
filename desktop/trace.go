@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/QinYangWang/brus/ai"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -33,7 +33,7 @@ type turnPart struct {
 	Kind      turnPartKind
 	ID        string
 	Text      string
-	Call      ai.Call
+	Call      ai.ToolCall
 	Extra     durable.Entry
 	Streaming bool
 }
@@ -42,7 +42,7 @@ type turnTrace struct {
 	RunID, Status     string
 	Created, Finished int64
 	User              *durable.Entry
-	Calls             []ai.Call
+	Calls             []ai.ToolCall
 	Outputs           map[string]durable.Entry
 	ExtraOutputs      []durable.Entry
 	Parts             []turnPart
@@ -64,6 +64,26 @@ func appendTailUTF8(cur, chunk string, maxBytes int) string {
 	return s[start:]
 }
 
+func thinkingText(am *ai.AssistantMessage) string {
+	if am == nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range am.Content {
+		switch v := b.(type) {
+		case ai.ThinkingContent:
+			if v.Thinking != "" {
+				parts = append(parts, v.Thinking)
+			}
+		case *ai.ThinkingContent:
+			if v != nil && v.Thinking != "" {
+				parts = append(parts, v.Thinking)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func hasLiveToolOutput(tasks []durable.Task) bool {
 	for _, t := range tasks {
 		if t.Kind == "tool" && t.Output != "" {
@@ -83,12 +103,12 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 	for i := range entries {
 		e := &entries[i]
 		// An internal summary uses the user role for model compatibility.
-		if e.Kind == "compaction" {
+		if e.Kind == "compaction" || e.Message == nil {
 			continue
 		}
 		key := e.RunID
 		if key == "" {
-			if e.Message.Role == "user" || len(turns) == 0 {
+			if e.Message.GetRole() == "user" || len(turns) == 0 {
 				key = "entry:" + strconv.FormatInt(e.ID, 10)
 			} else {
 				key = turns[len(turns)-1].RunID
@@ -110,11 +130,15 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 		if e.Finished != 0 {
 			t.Finished = e.Finished
 		}
-		switch e.Message.Role {
+		switch e.Message.GetRole() {
 		case "user":
 			t.User = e
 		case "assistant":
-			if r := strings.TrimSpace(e.Message.Reasoning); r != "" {
+			am, ok := ai.AsAssistant(e.Message)
+			if !ok {
+				continue
+			}
+			if r := strings.TrimSpace(thinkingText(am)); r != "" {
 				slot := 0
 				for _, p := range t.Parts {
 					if p.Kind == partReasoning {
@@ -127,16 +151,17 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 					Text: r,
 				})
 			}
-			if len(e.Message.Calls) > 0 {
-				if note := strings.TrimSpace(e.Message.Content); note != "" {
+			calls := am.ToolCalls()
+			if len(calls) > 0 {
+				if note := strings.TrimSpace(am.Text()); note != "" {
 					t.Parts = append(t.Parts, turnPart{
 						Kind: partNote,
 						ID:   "note:" + strconv.FormatInt(e.ID, 10),
 						Text: note,
 					})
 				}
-				t.Calls = append(t.Calls, e.Message.Calls...)
-				for _, call := range e.Message.Calls {
+				t.Calls = append(t.Calls, calls...)
+				for _, call := range calls {
 					t.Parts = append(t.Parts, turnPart{
 						Kind: partTool,
 						ID:   "call:" + call.ID,
@@ -146,8 +171,10 @@ func groupTurns(entries []durable.Entry, sessionRun, partial string) []turnTrace
 			} else {
 				t.Answer = e
 			}
-		case "tool":
-			t.Outputs[e.Message.CallID] = *e
+		case "toolResult":
+			if tr, ok := ai.AsToolResult(e.Message); ok {
+				t.Outputs[tr.ToolCallID] = *e
+			}
 		}
 	}
 	if partial != "" {
@@ -364,7 +391,7 @@ func buildTraceRows(t turnTrace, loc ...string) []traceRowView {
 }
 
 func buildExtraOutputRow(extra durable.Entry, locale string) traceRowView {
-	preview := strings.TrimSpace(strings.Split(extra.Message.Content, "\n")[0])
+	preview := strings.TrimSpace(strings.Split(ai.MessageText(extra.Message), "\n")[0])
 	runes := []rune(preview)
 	if len(runes) > 56 {
 		preview = string(runes[:56]) + "…"
@@ -372,10 +399,10 @@ func buildExtraOutputRow(extra durable.Entry, locale string) traceRowView {
 	return traceRowView{icon: checkIcon, verb: translate(locale, "toolOutput"), detail: preview, outputID: "entry:" + strconv.FormatInt(extra.ID, 10)}
 }
 
-func buildTraceRowForCall(call ai.Call, t turnTrace, locale string) traceRowView {
-	name := call.Function.Name
+func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRowView {
+	name := call.Name
 	var args map[string]any
-	_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+	_ = json.Unmarshal([]byte(call.RawArguments()), &args)
 	strArg := func(keys ...string) string {
 		for _, k := range keys {
 			if v, ok := args[k].(string); ok && v != "" {
@@ -400,7 +427,7 @@ func buildTraceRowForCall(call ai.Call, t turnTrace, locale string) traceRowView
 					Offset       int
 				}
 			}
-			if json.Unmarshal([]byte(call.Function.Arguments), &batch) == nil {
+			if json.Unmarshal([]byte(call.RawArguments()), &batch) == nil {
 				for _, s := range batch.Sections {
 					target := s.Path
 					if s.Symbol != "" {
@@ -414,11 +441,11 @@ func buildTraceRowForCall(call ai.Call, t turnTrace, locale string) traceRowView
 			}
 		}
 		row.icon = fileSearchIcon
-	case "list", "glob":
+	case "ls", "find":
 		row.verb, row.detail = "List", strArg("path", "pattern")
 		row.icon = lucide.Folder
 	case "grep":
-		q, path := strArg("query"), strArg("path")
+		q, path := strArg("pattern"), strArg("path")
 		row.detail = q
 		if path != "" {
 			row.detail = path + ": " + q
@@ -438,32 +465,21 @@ func buildTraceRowForCall(call ai.Call, t turnTrace, locale string) traceRowView
 		row.verb, row.detail = "Edit", strArg("path")
 		row.isEdit = true
 		var add, del int
-		if rawEdits, ok := args["edits"].([]any); ok && len(rawEdits) > 0 {
-			for _, item := range rawEdits {
-				m, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				oldStr, _ := m["old"].(string)
-				if oldStr == "" {
-					oldStr, _ = m["oldText"].(string)
-				}
-				newStr, _ := m["content"].(string)
-				if newStr == "" {
-					newStr, _ = m["newText"].(string)
-				}
-				add += countNonEmptyLines(newStr)
-				del += countNonEmptyLines(oldStr)
+		rawEdits, _ := args["edits"].([]any)
+		for _, item := range rawEdits {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
 			}
-		} else {
-			old := strArg("old", "oldText")
-			newStr := strArg("content", "newText")
-			add, del = countNonEmptyLines(newStr), countNonEmptyLines(old)
+			oldStr, _ := m["oldText"].(string)
+			newStr, _ := m["newText"].(string)
+			add += countNonEmptyLines(newStr)
+			del += countNonEmptyLines(oldStr)
 		}
 		row.add, row.del = add, del
 		row.hasAdd = true
 		row.icon = checkIcon
-	case "shell", "bash":
+	case "bash":
 		row.verb, row.detail = "Run", strArg("command")
 		row.icon = lucide.Terminal
 	case "ask_user":
@@ -482,7 +498,7 @@ func buildTraceRowForCall(call ai.Call, t turnTrace, locale string) traceRowView
 		}
 	}
 	if out, ok := t.Outputs[call.ID]; ok && row.detail == "" && !row.isSearch {
-		preview := strings.TrimSpace(strings.Split(out.Message.Content, "\n")[0])
+		preview := strings.TrimSpace(strings.Split(ai.MessageText(out.Message), "\n")[0])
 		runes := []rune(preview)
 		if len(runes) > 40 {
 			preview = string(runes[:40]) + "…"
@@ -610,13 +626,13 @@ func (a *app) conversationTurns(scroll *ui.ScrollState, clearance *ui.Signal[flo
 		}
 		return ids
 	}
-	list := dcomp.ConversationList(scroll, items, func(id string) string { return id }, func(runID string, r ui.ListRow) {
+	components.ConversationList(scroll, items, func(id string) string { return id }, func(runID string, r ui.ListRow) {
 		isFirst := func() bool { return r.Index() == 0 }
 		isLast := func() bool {
 			a.rev.Get()
 			return r.Index() == len(a.currentTurns())-1
 		}
-		dcomp.ConversationTurn(isFirst, isLast, clearance, func() {
+		components.ConversationTurn(isFirst, isLast, clearance, func() {
 			ui.Show(isFirst, a.conversationHeader)
 			ui.Show(func() bool {
 				a.rev.Get()
@@ -628,18 +644,13 @@ func (a *app) conversationTurns(scroll *ui.ScrollState, clearance *ui.Signal[flo
 				turns := a.currentTurns()
 				i := r.Index()
 				if i >= 0 && i < len(turns) {
-					dcomp.DayDivider(formatDayLabelLocale(a.locale(), turns[i].Created))
+					components.DayDivider(formatDayLabelLocale(a.locale(), turns[i].Created))
 				}
 			})
 			a.turnView(runID, r, c.Now())
 			ui.Show(isLast, a.conversationFooter)
 		})
 	})
-	a.jumpToTurn = func(turnIndex int) {
-		if turnIndex >= 0 && list.Valid() {
-			list.ScrollTo(turnIndex, style.Start)
-		}
-	}
 }
 
 func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
@@ -696,7 +707,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 			t := *ptr
 			locale := a.locale()
 			index := ui.Untrack(r.Index)
-			text := cleanUserPrompt(t.User.Message.Content)
+			text := cleanUserPrompt(ai.MessageText(t.User.Message))
 			hovered := ui.NewSignal(false)
 			userCol := ui.Column().Style(style.Align(style.End), style.Width(style.Fill), style.MinWidth(0), style.Gap(3))
 			userCol.OnHover(func(in bool) { hovered.Set(in) })
@@ -707,11 +718,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 						style.Enter(style.Opacity(0), style.Translate(0, 8)),
 						ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0}}}),
 					).Children(func() {
-						ui.Column().Style(style.Dynamic(func() style.Attr {
-							return a.findBlockHighlight(runID, "user")
-						})).Children(func() {
-							dcomp.UserMessage(text, a.bodySize())
-						})
+						components.UserMessage(text, a.bodySize())
 					})
 				}
 				ui.Row().Style(
@@ -778,15 +785,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 		initHasParts := (initOK && len(initTurn.Parts) > 0) || (initWorking && a.thinkingSig.Peek() != "")
 		initLast := ui.Untrack(isLast)
 		openInitial := initHasParts && (a.Verbose || initWorking || (initOK && initTurn.User == nil && initTurn.Answer == nil) || (a.snap.Approval != "" && initLast))
-		if cs.toolExpandMode == 1 {
-			openInitial = true
-		}
 		open := stateBool(a, openKey, openInitial)
-		if cs.toolExpandMode == 1 {
-			open.Set(true)
-			cs.traceUserToggled[openKey] = true
-			cs.traceAutoState[openKey] = true
-		}
 		if _, tracked := cs.traceAutoState[openKey]; !tracked {
 			cs.traceAutoState[openKey] = open.Peek()
 		}
@@ -822,7 +821,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 			cs.traceWasWorking[openKey] = next.working
 		})
 
-		dcomp.CollapsibleTraceLive(open, traceLabelFn, func() bool { return isWorking() && !isWaitingApproval() }, nil, func() {
+		components.CollapsibleTraceLive(open, traceLabelFn, func() bool { return isWorking() && !isWaitingApproval() }, nil, func() {
 			ui.Show(func() bool { return !hasAnyParts() }, func() {
 				ui.Show(isWorking, func() { display.TextMuted(a.tr("generatingReply")) })
 				ui.Show(func() bool { return !isWorking() }, func() { display.TextMuted(a.tr("preparingCtx")) })
@@ -850,14 +849,11 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 					for _, p := range t.Parts {
 						if p.Kind == partReasoning {
 							nReason++
-							if !a.showThinkingBlocks() {
-								continue
-							}
 						}
 						keys = append(keys, p.ID)
 					}
 				}
-				if isWorking() && a.thinkingActiveSig.Get() && a.showThinkingBlocks() {
+				if isWorking() && a.thinkingActiveSig.Get() {
 					keys = append(keys, "reason-slot:"+strconv.Itoa(nReason))
 				}
 				return keys
@@ -891,11 +887,8 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 						return a.tr("thoughtTitle")
 					}
 					rOpen := stateBool(a, itemKey+":think", true)
-					pid := partID
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Dynamic(func() style.Attr {
-						return a.findBlockHighlight(runID, pid)
-					})).Children(func() {
-						dcomp.ReasoningRow(dcomp.ReasoningRowProps{
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+						components.ReasoningRow(components.ReasoningRowProps{
 							Key:           itemKey,
 							TitleFunc:     titleFn,
 							ContentFunc:   contentFn,
@@ -919,11 +912,8 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 					if ptr == nil {
 						return
 					}
-					pid := partID
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Dynamic(func() style.Attr {
-						return a.findBlockHighlight(runID, pid)
-					})).Children(func() {
-						dcomp.TraceNote(ptr.Text)
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+						components.TraceNote(ptr.Text)
 					})
 					return
 				}
@@ -940,12 +930,9 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 						return
 					}
 					row := buildExtraOutputRow(ptr.Extra, a.locale())
-					output := ptr.Extra.Message.Content
-					extraOpen := stateBool(a, itemKey, cs.toolExpandMode == 1)
-					pid := partID
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Dynamic(func() style.Attr {
-						return a.findBlockHighlight(runID, pid)
-					})).Children(func() {
+					output := ai.MessageText(ptr.Extra.Message)
+					extraOpen := stateBool(a, itemKey, false)
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
 						a.traceRowWithAnim(row, itemKey, extraOpen, output, nil, output != "", false, true)
 					})
 					return
@@ -1008,10 +995,10 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 									return a.delegateSubagentItem(call, t, a.subagentNow()).Elapsed
 								}
 							}
-							dcomp.SubagentRow(dcomp.SubagentRowProps{
+							components.SubagentRow(components.SubagentRowProps{
 								Title: item.Title, FullTitle: fullTip, StatusLabel: item.StatusLabel, Meta: item.Elapsed, MetaFunc: metaFn,
 								StatusColor: col, CanOpen: item.CanOpen, Open: openSig, AnimateIn: true,
-								Output: out.Message.Content, EmptyOutput: a.tr("subagentRunningPlaceholder"),
+								Output: ai.MessageText(out.Message), EmptyOutput: a.tr("subagentRunningPlaceholder"),
 								ExpandLabel: a.tr("subagentToggleResult"), CollapseLabel: a.tr("subagentHideResult"),
 								OnOpen: func() { a.openSession(item.ChildID) },
 							})
@@ -1035,7 +1022,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 					outputFn := func() string {
 						if t, ok := getTurn(); ok {
 							if out, found := t.Outputs[row.outputID]; found {
-								return out.Message.Content
+								return ai.MessageText(out.Message)
 							}
 						}
 						return liveSig.Get()
@@ -1051,14 +1038,9 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 					}
 					initRunning := ui.Untrack(runningFn)
 					initOpen := initRunning && liveSig.Peek() != ""
-					if cs.toolExpandMode != 0 {
-						initOpen = cs.toolExpandMode == 1
-					}
+
 					rowOpen := stateBool(a, drawerKey, initOpen)
-					if cs.toolExpandMode != 0 {
-						rowOpen.Set(initOpen)
-						cs.traceUserToggled[drawerKey] = true
-					}
+
 					if _, tracked := cs.traceAutoState[drawerKey]; !tracked {
 						cs.traceAutoState[drawerKey] = rowOpen.Peek()
 					}
@@ -1094,11 +1076,8 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 						}
 					})
 
-					pid := partID
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Dynamic(func() style.Attr {
-						return a.findBlockHighlight(runID, pid)
-					})).Children(func() {
-						dcomp.TraceRow(dcomp.TraceRowProps{
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+						components.TraceRow(components.TraceRowProps{
 							Key:         itemKey,
 							Icon:        row.icon,
 							Verb:        row.verb,
@@ -1124,8 +1103,10 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 					return p
 				}
 			}
-			if t, ok := getTurn(); ok && t.Answer != nil && t.Answer.Message.Content != "" {
-				return t.Answer.Message.Content
+			if t, ok := getTurn(); ok && t.Answer != nil {
+				if text := ai.MessageText(t.Answer.Message); text != "" {
+					return text
+				}
 			}
 			if isWorking() {
 				return a.partialSig.Get()
@@ -1139,17 +1120,15 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 			return a.streamDoneSig.Get()
 		}
 		ui.Show(func() bool { return answerTextFn() != "" }, func() {
-			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Dynamic(func() style.Attr {
-				return a.findBlockHighlight(runID, "answer")
-			})).Children(func() {
-				dcomp.MarkdownStreamLive(answerTextFn, answerDoneFn, a.bodySize())
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
+				components.MarkdownStreamLive(answerTextFn, answerDoneFn, a.bodySize())
 			})
 		})
 
 		// Answer copy action row.
 		ui.Show(func() bool {
 			t, ok := getTurn()
-			return ok && t.Answer != nil && t.Answer.Message.Content != ""
+			return ok && t.Answer != nil && ai.MessageText(t.Answer.Message) != ""
 		}, func() {
 			index := ui.Untrack(r.Index)
 			hovered := ui.NewSignal(false)
@@ -1167,7 +1146,7 @@ func (a *app) turnView(runID string, r ui.ListRow, now time.Time) {
 			row.Children(func() {
 				action.IconButton(copyIcon, a.tr("copyReply")+":"+strconv.Itoa(index), action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: a.tr("copyReply")}).OnClick(func() {
 					if t, ok := a.turnByRun(runID); ok && t.Answer != nil {
-						if err := mygo.Clipboard.Write(transfer.TextData(t.Answer.Message.Content)); err != nil {
+						if err := mygo.Clipboard.Write(transfer.TextData(ai.MessageText(t.Answer.Message))); err != nil {
 							a.notice = a.tr("copyFailed") + err.Error()
 							a.bump()
 						}
@@ -1187,7 +1166,7 @@ func (a *app) traceRowWithOpen(row traceRowView, key string, open *ui.Signal[boo
 }
 
 func (a *app) traceRowWithAnim(row traceRowView, key string, open *ui.Signal[bool], output string, outputFn func() string, hasOutput, running, animateIn bool) {
-	p := dcomp.TraceRowProps{
+	p := components.TraceRowProps{
 		Key:  key,
 		Icon: row.icon, Verb: row.verb, Detail: row.detail,
 		Add: row.add, Del: row.del, HasAdd: row.hasAdd,
@@ -1203,7 +1182,7 @@ func (a *app) traceRowWithAnim(row traceRowView, key string, open *ui.Signal[boo
 	if hasOutput {
 		p.Output = output
 	}
-	dcomp.TraceRow(p)
+	components.TraceRow(p)
 }
 
 func ensureTraceMaps(a *app) *conversationState {

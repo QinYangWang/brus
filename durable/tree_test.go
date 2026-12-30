@@ -15,147 +15,105 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/tools"
 )
 
-func TestMigrateV2ToV3AndTreeBranches(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "legacy.db")
-	ws := filepath.Join(dir, "ws")
-	os.MkdirAll(ws, 0o700)
-	realWS, _ := filepath.EvalSymlinks(ws)
-
-	// Create a genuine schema-v2 database without tree columns.
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v2DDL := `
-PRAGMA foreign_keys=ON;
-CREATE TABLE workspace(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL);
-CREATE TABLE session(id TEXT PRIMARY KEY, workspace TEXT REFERENCES workspace, title TEXT, model TEXT, created INTEGER DEFAULT(unixepoch()));
-CREATE TABLE run(id TEXT PRIMARY KEY, session TEXT REFERENCES session, key TEXT NOT NULL, prompt TEXT, status TEXT, created INTEGER DEFAULT(unixepoch()), finished INTEGER, UNIQUE(session,key));
-CREATE UNIQUE INDEX one_active ON run(session) WHERE finished IS NULL;
-CREATE TABLE task(id TEXT PRIMARY KEY, run TEXT REFERENCES run, kind TEXT, input TEXT, policy TEXT, state TEXT, attempt INTEGER DEFAULT 0, approved INTEGER DEFAULT 0);
-CREATE INDEX ready ON task(state,run);
-CREATE TABLE entry(id INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT REFERENCES run, body TEXT, tokens INTEGER, stop TEXT);
-CREATE INDEX history ON entry(session,id);
-CREATE TABLE event(seq INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT, task TEXT, kind TEXT, data TEXT, created INTEGER DEFAULT(unixepoch()));
-CREATE INDEX cursor ON event(session,seq);
-CREATE TABLE profile(session TEXT PRIMARY KEY REFERENCES session,parent TEXT,effort TEXT,mode TEXT);
-CREATE TABLE document(namespace TEXT,key TEXT,version INTEGER,value TEXT,PRIMARY KEY(namespace,key));
-CREATE TABLE inbox(id TEXT PRIMARY KEY,session TEXT REFERENCES session,key TEXT,prompt TEXT,wake INTEGER,steer INTEGER,UNIQUE(session,key));
-CREATE INDEX due ON inbox(wake);
-CREATE TABLE child(task TEXT PRIMARY KEY REFERENCES task,session TEXT UNIQUE REFERENCES session);
-CREATE TABLE checkpoint(task TEXT PRIMARY KEY REFERENCES task,path TEXT,original TEXT,proposed TEXT,existed INTEGER);
-CREATE TABLE accounting(task TEXT PRIMARY KEY REFERENCES task,input INTEGER,output INTEGER,cost REAL);
-CREATE TABLE large_output(entry INTEGER PRIMARY KEY REFERENCES entry,body TEXT);
-CREATE TABLE retry(task TEXT PRIMARY KEY REFERENCES task,wake INTEGER);
-CREATE TABLE steering(session TEXT REFERENCES session,key TEXT,run TEXT REFERENCES run,prompt TEXT,consumed INTEGER DEFAULT 0,PRIMARY KEY(session,key));
-CREATE INDEX run_history ON run(session);
-CREATE INDEX run_tasks ON task(run);
-INSERT INTO workspace VALUES('w', ?);
-INSERT INTO session VALUES('s1','w','Legacy','echo',1000);
-INSERT INTO profile VALUES('s1','','','trust');
-INSERT INTO run VALUES('r1','s1','k1','first','completed',1000,1001);
-INSERT INTO entry VALUES(1,'s1','r1','{"role":"user","content":"first"}',5,'');
-INSERT INTO entry VALUES(2,'s1','r1','{"role":"assistant","content":"reply1"}',5,'stop');
-PRAGMA user_version=2;
-`
-	if _, err := db.Exec(v2DDL, realWS); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	db.Close()
-
-	// Capture requests to verify branch prefix + cache anchors.
+func TestTreeBranchesSwitchAndRestart(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "demo"), []byte("hello"), 0600)
 	capProv := &treeCaptureProvider{}
-	cfg := Config{
-		Path:   dbPath,
-		Roots:  map[string]string{"w": ws},
-		Engine: agent.Engine{Providers: map[string]ai.Provider{"echo": capProv}, Tools: tools.Files()},
-	}
+	cfg := config(t)
+	cfg.Roots["w"] = ws
+	cfg.Models = map[string]ModelEndpoint{"echo": streamEndpoint(capProv.Stream)}
+	cfg.Tools = testFileTools()
 	r := start(t, cfg)
 	ctx := t.Context()
 
-	snap, err := r.Snapshot(ctx, "s1", 0)
+	sid, err := r.Create(ctx, Session{Workspace: "w", Model: "echo", Mode: "trust", Title: "Branches"})
 	if err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	if snap.LeafID != 2 || len(snap.Entries) != 2 || snap.Entries[1].ParentID != 1 {
-		r.Close()
-		t.Fatalf("migration did not backfill tree: leaf=%d entries=%+v", snap.LeafID, snap.Entries)
-	}
-
-	// Continue branch A from entry 2.
-	if _, err := r.Submit(ctx, "s1", "ka", "branchA"); err != nil {
+	if _, err := r.Submit(ctx, sid, "k1", "first"); err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	snapA := wait(t, r, "s1", "completed")
+	baseSnap := wait(t, r, sid, "completed")
+	if len(baseSnap.Entries) != 2 {
+		r.Close()
+		t.Fatalf("expected 2 seed entries, got %+v", baseSnap.Entries)
+	}
+	forkID := baseSnap.LeafID
+
+	if _, err := r.Submit(ctx, sid, "ka", "branchA"); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	snapA := wait(t, r, sid, "completed")
 	if len(snapA.Entries) != 4 {
 		r.Close()
 		t.Fatalf("expected 4 entries on branch A, got %d", len(snapA.Entries))
 	}
 
-	// Switch back to fork point (entry 2) and submit branch B.
-	if err := r.SwitchBranch(ctx, "s1", 2); err != nil {
+	if err := r.SwitchBranch(ctx, sid, forkID); err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	if _, err := r.Submit(ctx, "s1", "kb", "branchB"); err != nil {
+	if _, err := r.Submit(ctx, sid, "kb", "branchB"); err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	snapB := wait(t, r, "s1", "completed")
-	if len(snapB.Entries) != 4 || snapB.Entries[2].Message.Content != "branchB" {
+	snapB := wait(t, r, sid, "completed")
+	if len(snapB.Entries) != 4 || ai.MessageText(snapB.Entries[2].Message) != "branchB" {
 		r.Close()
-		t.Fatalf("expected branch B from entry 2, got %+v", snapB.Entries)
+		t.Fatalf("expected branch B from fork entry, got %+v", snapB.Entries)
 	}
-	branches, err := r.Branches(ctx, "s1")
+	branches, err := r.Branches(ctx, sid)
 	if err != nil || len(branches) < 2 {
 		r.Close()
 		t.Fatalf("expected multiple branches, got %+v err=%v", branches, err)
 	}
 
-	// Restart and confirm v3 leaf and branch history persist.
 	r.Close()
 	r2 := start(t, cfg)
 	defer r2.Close()
-	after, err := r2.Snapshot(ctx, "s1", 0)
+	after, err := r2.Snapshot(ctx, sid, 0)
 	if err != nil || after.LeafID != snapB.LeafID || len(after.Entries) != 4 {
 		t.Fatalf("branch did not persist across restart: %+v err=%v", after, err)
 	}
-
-	// Verify DeleteSession works cleanly with v3 self-referencing FKs.
-	if err := r2.DeleteSession(ctx, "s1"); err != nil {
-		t.Fatalf("delete session with v3 FKs failed: %v", err)
+	if err := r2.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("delete session with v7 FKs failed: %v", err)
 	}
 }
 
 type treeCaptureProvider struct {
 	mu   sync.Mutex
-	reqs []ai.Request
+	reqs []ai.TranscriptContext
 }
 
-func (p *treeCaptureProvider) Stream(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	p.reqs = append(p.reqs, q)
-	p.mu.Unlock()
-	if q.DisableTools {
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "summary done"}}, nil
-	}
-	return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "ok"}}, nil
+func (p *treeCaptureProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			p.reqs = append(p.reqs, q)
+			p.mu.Unlock()
+			if len(ai.GetCurrentTools(q.Messages)) == 0 {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("summary done")}, StopReason: ai.StopStop}, nil
+			}
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("ok")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestSQLiteBackedEpochCompaction(t *testing.T) {
 	c := config(t)
 	c.CompactTokens = 20 // Force compaction on second turn.
 	capProv := &treeCaptureProvider{}
-	c.Engine.Providers["test-model"] = capProv
+	c.Models["test-model"] = streamEndpoint(capProv.Stream)
 	r := start(t, c)
 	defer r.Close()
 	ctx := t.Context()
@@ -195,7 +153,7 @@ func TestSQLiteBackedEpochCompaction(t *testing.T) {
 	_ = r.tx(ctx, func(tx *sql.Tx) error {
 		var runID string
 		_ = tx.QueryRow("SELECT id FROM run WHERE session=? ORDER BY rowid DESC LIMIT 1", id).Scan(&runID)
-		return (job{Session: id, Run: runID}).entry(tx, ai.Message{Role: "tool", CallID: "c1", Content: "finding: port 7331 hardcoded in server"}, 0, "")
+		return (job{Session: id, Run: runID}).entry(tx, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "", Content: textBlocks("finding: port 7331 hardcoded in server"), IsError: false}, 0, "")
 	})
 	if _, err := r.Submit(ctx, id, "k3", "summarize findings"); err != nil {
 		t.Fatal(err)
@@ -204,7 +162,7 @@ func TestSQLiteBackedEpochCompaction(t *testing.T) {
 	capProv.mu.Lock()
 	foundToolFinding := false
 	for _, req := range capProv.reqs {
-		if req.DisableTools && len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "finding: port 7331 hardcoded in server") {
+		if len(ai.GetCurrentTools(req.Messages)) == 0 && len(req.Messages) > 0 && strings.Contains(ai.MessageText(req.Messages[0]), "finding: port 7331 hardcoded in server") {
 			foundToolFinding = true
 			break
 		}
@@ -220,16 +178,8 @@ func TestEditPreviewErrorReturnsToolErrorAndSelfHeals(t *testing.T) {
 	p := filepath.Join(c.Roots["w"], "f.txt")
 	os.WriteFile(p, []byte("hello world\n"), 0o600)
 
-	prov := &sequenceProvider{results: []ai.Result{
-		{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "bad", Type: "function", Function: ai.Function{Name: "edit", Arguments: `{"path":"f.txt","old":"missing","content":"new"}`}},
-		}}},
-		{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: "good", Type: "function", Function: ai.Function{Name: "edit", Arguments: `{"path":"f.txt","old":"hello","content":"HELLO"}`}},
-		}}},
-		{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "fixed"}},
-	}}
-	c.Engine.Providers["seq"] = prov
+	prov := &sequenceProvider{results: []ai.AssistantMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("bad", "edit", `{"path":"f.txt","edits":[{"oldText":"missing","newText":"new"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("good", "edit", `{"path":"f.txt","edits":[{"oldText":"hello","newText":"HELLO"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("fixed")}, StopReason: ai.StopStop}}}
+	c.Models["seq"] = streamEndpoint(prov.Stream)
 	r := start(t, c)
 	defer r.Close()
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "seq", Mode: "trust"})
@@ -246,23 +196,23 @@ func TestEditPreviewErrorReturnsToolErrorAndSelfHeals(t *testing.T) {
 
 func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 	c := config(t)
-	c.Engine.Tools["delegate"] = tools.Delegate()
+	c.Tools["delegate"] = tools.Delegate()
 	var mu sync.Mutex
 	var childSawDelegate bool
 	childTurns := 0
 	parentTurns := 0
-	prov := funcProvider(func(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
+	prov := modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		isChildReq := false
 		for _, m := range q.Messages {
-			if m.Role == "user" && strings.Contains(m.Content, "subtask") {
+			if m.GetRole() == "user" && strings.Contains(ai.MessageText(m), "subtask") {
 				isChildReq = true
 				break
 			}
 		}
 		if isChildReq {
 			mu.Lock()
-			for _, tl := range q.Tools {
-				if tl.Function.Name == "delegate" {
+			for _, tl := range ai.GetCurrentTools(q.Messages) {
+				if tl.Name == "delegate" {
 					childSawDelegate = true
 				}
 			}
@@ -271,24 +221,20 @@ func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 			mu.Unlock()
 			if n == 1 {
 				// Even if a model forces a nested delegate call, child must get a tool error, not fail.
-				return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-					{ID: "nd", Type: "function", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"nested"}`}},
-				}}}, nil
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("nd", "delegate", `{"prompt":"nested"}`)}, StopReason: ai.StopToolUse}, nil
 			}
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "child ok"}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("child ok")}, StopReason: ai.StopStop}, nil
 		}
 		mu.Lock()
 		parentTurns++
 		n := parentTurns
 		mu.Unlock()
 		if n == 1 {
-			return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-				{ID: "d1", Type: "function", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"subtask"}`}},
-			}}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "delegate", `{"prompt":"subtask"}`)}, StopReason: ai.StopToolUse}, nil
 		}
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "parent done"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("parent done")}, StopReason: ai.StopStop}, nil
 	})
-	c.Engine.Providers["p"] = prov
+	c.Models["p"] = prov
 	r := start(t, c)
 	defer r.Close()
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "p", Mode: "trust"})
@@ -297,7 +243,7 @@ func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 	if childSawDelegate {
 		t.Fatal("child session must not see delegate in tools list")
 	}
-	if !strings.Contains(s.Entries[len(s.Entries)-1].Message.Content, "parent done") {
+	if !strings.Contains(ai.MessageText(s.Entries[len(s.Entries)-1].Message), "parent done") {
 		t.Fatalf("parent did not complete cleanly: %+v", s.Entries)
 	}
 }
@@ -317,26 +263,26 @@ func TestTurnBudgetSoftWindDown(t *testing.T) {
 		if _, hasTools := body["tools"]; !hasTools {
 			raw, _ := json.Marshal(body)
 			if strings.Contains(string(raw), `"tool_calls"`) || strings.Contains(string(raw), `"role":"tool"`) {
-				fmt.Fprint(w, "data: {\"error\":{\"message\":\"tool history rejected without tools\"}}\n")
+				fmt.Fprint(w, "data: {\"error\":{\"message\":\"tool history rejected without tools\"}}\n\n")
 				return
 			}
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"graceful summary\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"graceful summary\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
 		id := fmt.Sprintf("r%d", n)
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":%q,\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\ndata: [DONE]\n", id)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":%q,\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n", id)
 	}))
 	defer srv.Close()
 
 	c := config(t)
 	c.MaxTurns = 3
-	c.Engine.Providers["loop"] = ai.Chat{URL: srv.URL}
+	c.Models["loop"] = nativeChatEndpoint(srv.URL)
 	r := start(t, c)
 	defer r.Close()
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "loop", Mode: "trust"})
 	r.Submit(t.Context(), id, "k", "loop forever")
 	s := wait(t, r, id, "completed")
-	if got := s.Entries[len(s.Entries)-1].Message.Content; got != "graceful summary" {
+	if got := ai.MessageText(s.Entries[len(s.Entries)-1].Message); got != "graceful summary" {
 		t.Fatalf("expected graceful summary on final turn, got %q", got)
 	}
 	if len(seen) != 3 {
@@ -355,22 +301,22 @@ func TestTransientStreamErrorRetried(t *testing.T) {
 	c := config(t)
 	var mu sync.Mutex
 	attempts := 0
-	c.Engine.Providers["flaky"] = funcProvider(func(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
+	c.Models["flaky"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		mu.Lock()
 		attempts++
 		n := attempts
 		mu.Unlock()
 		if n == 1 {
-			return ai.Result{}, errors.New("model stream error (transient)")
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, errors.New("model stream error (transient)")
 		}
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "recovered"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("recovered")}, StopReason: ai.StopStop}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "flaky", Mode: "trust"})
 	r.Submit(t.Context(), id, "k", "hello")
 	s := wait(t, r, id, "completed")
-	if got := s.Entries[len(s.Entries)-1].Message.Content; got != "recovered" {
+	if got := ai.MessageText(s.Entries[len(s.Entries)-1].Message); got != "recovered" {
 		t.Fatalf("expected recovered completion, got %q", got)
 	}
 	if attempts != 2 {
@@ -388,7 +334,7 @@ func TestReactiveContextOverflowCompactsAndRetries(t *testing.T) {
 		}
 		if _, hasTools := body["tools"]; !hasTools {
 			// Compaction refiner request.
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"facts\\\":[\\\"compacted after overflow\\\"]}\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"facts\\\":[\\\"compacted after overflow\\\"]}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
 		mu.Lock()
@@ -400,12 +346,12 @@ func TestReactiveContextOverflowCompactsAndRetries(t *testing.T) {
 			fmt.Fprint(w, `{"error":{"message":"maximum context length exceeded"}}`)
 			return
 		}
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered after compact\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered after compact\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
 
 	c := config(t)
-	c.Engine.Providers["overflow"] = ai.Chat{URL: srv.URL}
+	c.Models["overflow"] = nativeChatEndpoint(srv.URL)
 	r := start(t, c)
 	defer r.Close()
 	id, err := r.Create(t.Context(), Session{Workspace: "w", Model: "overflow", Mode: "trust"})
@@ -416,7 +362,7 @@ func TestReactiveContextOverflowCompactsAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := wait(t, r, id, "completed")
-	if got := s.Entries[len(s.Entries)-1].Message.Content; got != "recovered after compact" {
+	if got := ai.MessageText(s.Entries[len(s.Entries)-1].Message); got != "recovered after compact" {
 		t.Fatalf("expected recovery after emergency compaction, got %q", got)
 	}
 	var compactions int
@@ -431,28 +377,26 @@ func TestDoomLoopDetectionNudgesAndStops(t *testing.T) {
 	calls := 0
 	c := config(t)
 	c.MaxTurns = 20
-	c.Engine.Providers["looper"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["looper"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
 		for _, m := range q.Messages {
-			if strings.Contains(m.Content, "[Loop warning:") {
+			if strings.Contains(ai.MessageText(m), "[Loop warning:") {
 				mu.Lock()
 				sawWarning = true
 				mu.Unlock()
 			}
-			if strings.Contains(m.Content, "[Stopped loop:") {
+			if strings.Contains(ai.MessageText(m), "[Stopped loop:") {
 				mu.Lock()
 				sawStop = true
 				mu.Unlock()
 			}
 		}
-		if q.DisableTools {
-			return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "stopped repeated loop"}}, nil
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("stopped repeated loop")}, StopReason: ai.StopStop}, nil
 		}
-		return ai.Result{Stop: "tool_calls", Message: ai.Message{Role: "assistant", Calls: []ai.Call{
-			{ID: fmt.Sprintf("c%d", calls), Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"demo"}`}},
-		}}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock(fmt.Sprintf("c%d", calls), "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -464,7 +408,7 @@ func TestDoomLoopDetectionNudgesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := wait(t, r, id, "completed")
-	if got := s.Entries[len(s.Entries)-1].Message.Content; got != "stopped repeated loop" {
+	if got := ai.MessageText(s.Entries[len(s.Entries)-1].Message); got != "stopped repeated loop" {
 		t.Fatalf("expected doom-loop stop summary, got %q", got)
 	}
 	if !sawWarning || !sawStop || calls != 6 {
@@ -474,8 +418,8 @@ func TestDoomLoopDetectionNudgesAndStops(t *testing.T) {
 
 func TestSnapshotPersistsFailureReasonAfterRestart(t *testing.T) {
 	c := config(t)
-	c.Engine.Providers["boom"] = funcProvider(func(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
-		return ai.Result{}, os.ErrPermission
+	c.Models["boom"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{}, StopReason: ai.StopStop}, os.ErrPermission
 	})
 	r := start(t, c)
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "boom", Mode: "trust"})
@@ -496,130 +440,131 @@ func TestSnapshotPersistsFailureReasonAfterRestart(t *testing.T) {
 
 type sequenceProvider struct {
 	mu      sync.Mutex
-	results []ai.Result
+	results []ai.AssistantMessage
 	idx     int
 }
 
-func (p *sequenceProvider) Stream(context.Context, ai.Request, ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.idx >= len(p.results) {
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "done"}}, nil
-	}
-	r := p.results[p.idx]
-	p.idx++
-	return r, nil
-}
-
-type funcProvider func(context.Context, ai.Request, ai.Emit) (ai.Result, error)
-
-func (f funcProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	return f(ctx, q, emit)
+func (p *sequenceProvider) Stream(ctx context.Context, model ai.Model, req ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.idx >= len(p.results) {
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+			}
+			r := p.results[p.idx]
+			p.idx++
+			return r, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestReasoningReplayAndCachedInputAccounting(t *testing.T) {
 	c := config(t)
 	var mu sync.Mutex
-	var turn2Reasoning, turn2Field, turn2CacheKey string
+	var turn2Reasoning, turn2CacheKey string
 	turns := 0
-	c.Engine.Providers["think"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Models["think"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		mu.Lock()
 		turns++
 		n := turns
 		if n == 2 {
-			turn2CacheKey = q.CacheKey
+			turn2CacheKey = opts.CacheKey
 			for _, m := range q.Messages {
-				if m.Role == "assistant" {
-					turn2Reasoning = m.Reasoning
-					turn2Field = m.ReasoningField
+				if m.GetRole() == "assistant" {
+					turn2Reasoning = thinkingText(m)
 				}
 			}
 		}
 		mu.Unlock()
 		if n == 1 {
-			return ai.Result{
-				Stop:  "tool_calls",
-				Usage: ai.Usage{Input: 100, Output: 20, CachedInput: 60},
-				Message: ai.Message{
-					Role:           "assistant",
-					Reasoning:      "first check demo",
-					ReasoningField: "reasoning_content",
-					Calls:          []ai.Call{{ID: "r1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"demo"}`}}},
-				},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.ThinkingBlock("first check demo"), callBlock("r1", "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 100, Output: 20, CachedInput: 60}}, nil
 		}
-		return ai.Result{
-			Stop:    "stop",
-			Usage:   ai.Usage{Input: 140, Output: 10, CachedInput: 100},
-			Message: ai.Message{Role: "assistant", Content: "done"},
-		}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 140, Output: 10, CachedInput: 100}}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
 	id, _ := r.Create(t.Context(), Session{Workspace: "w", Model: "think", Mode: "trust"})
 	r.Submit(t.Context(), id, "k", "inspect")
 	snap := wait(t, r, id, "completed")
-	if turn2Reasoning != "first check demo" || turn2Field != "reasoning_content" || turn2CacheKey != id {
-		t.Fatalf("reasoning/cacheKey not replayed: reasoning=%q field=%q cacheKey=%q", turn2Reasoning, turn2Field, turn2CacheKey)
+	if turn2Reasoning != "first check demo" || turn2CacheKey != id {
+		t.Fatalf("reasoning/cacheKey not replayed: reasoning=%q cacheKey=%q", turn2Reasoning, turn2CacheKey)
 	}
 	if snap.Usage.Input != 240 || snap.Usage.CachedInput != 160 || snap.Usage.Output != 30 {
 		t.Fatalf("cached_input accounting mismatch: %+v", snap.Usage)
 	}
 }
 
+func TestNativeWireReasoningContentReplay(t *testing.T) {
+	var bodies []map[string]any
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		n := len(bodies)
+		mu.Unlock()
+		if n == 1 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first check demo\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"r1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	c := config(t)
+	c.Models["wire-think"] = nativeChatEndpoint(srv.URL)
+	r := start(t, c)
+	defer r.Close()
+	id, err := r.Create(t.Context(), Session{Workspace: "w", Model: "wire-think", Mode: "trust"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Submit(t.Context(), id, "k", "inspect")
+	wait(t, r, id, "completed")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 2 {
+		t.Fatalf("expected at least 2 wire requests, got %d", len(bodies))
+	}
+	raw, _ := json.Marshal(bodies[1])
+	if !strings.Contains(string(raw), `"reasoning_content":"first check demo"`) {
+		t.Fatalf("expected reasoning_content in turn 2 wire request, got %s", raw)
+	}
+}
+
 func TestSessionGlobalUsageAccounting(t *testing.T) {
 	c := config(t)
-	c.Engine.Tools["delegate"] = tools.Delegate()
-	c.Engine.Providers["main-model"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
+	c.Tools["delegate"] = tools.Delegate()
+	c.Models["main-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := ""
 		if len(q.Messages) > 0 {
-			last = q.Messages[len(q.Messages)-1].Content
+			last = ai.MessageText(q.Messages[len(q.Messages)-1])
 		}
 		if strings.HasPrefix(last, "User:\n") {
 			return workflowDone("Session title"), nil
 		}
 		switch last {
 		case "first":
-			return ai.Result{
-				Stop:    "stop",
-				Usage:   ai.Usage{Input: 100, CachedInput: 40, Output: 20, CostUSD: 0.01},
-				Message: ai.Message{Role: "assistant", Content: "first done"},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("first done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 100, CachedInput: 40, Output: 20, CostUSD: 0.01}}, nil
 		case "second":
-			return ai.Result{
-				Stop:    "stop",
-				Usage:   ai.Usage{Input: 220, CachedInput: 150, Output: 35, CostUSD: 0.02},
-				Message: ai.Message{Role: "assistant", Content: "second done"},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("second done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 220, CachedInput: 150, Output: 35, CostUSD: 0.02}}, nil
 		case "run-fork":
-			return ai.Result{
-				Stop:    "stop",
-				Usage:   ai.Usage{Input: 500, CachedInput: 100, Output: 50, CostUSD: 0.05},
-				Message: ai.Message{Role: "assistant", Content: "fork done"},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("fork done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 500, CachedInput: 100, Output: 50, CostUSD: 0.05}}, nil
 		case "delegate":
-			return ai.Result{
-				Stop:  "tool_calls",
-				Usage: ai.Usage{Input: 10, CachedInput: 0, Output: 5, CostUSD: 0.001},
-				Message: ai.Message{
-					Role:  "assistant",
-					Calls: []ai.Call{{ID: "d1", Type: "function", Function: ai.Function{Name: "delegate", Arguments: `{"prompt":"sub work","role":"researcher"}`}}},
-				},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "delegate", `{"prompt":"sub work","role":"researcher"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 10, CachedInput: 0, Output: 5, CostUSD: 0.001}}, nil
 		default:
-			return ai.Result{
-				Stop:    "stop",
-				Usage:   ai.Usage{Input: 20, CachedInput: 10, Output: 10, CostUSD: 0.002},
-				Message: ai.Message{Role: "assistant", Content: "third done"},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("third done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 20, CachedInput: 10, Output: 10, CostUSD: 0.002}}, nil
 		}
 	})
-	c.Engine.Providers["child-model"] = funcProvider(func(_ context.Context, _ ai.Request, _ ai.Emit) (ai.Result, error) {
-		return ai.Result{
-			Stop:    "stop",
-			Usage:   ai.Usage{Input: 1000, CachedInput: 200, Output: 80, CostUSD: 0.04},
-			Message: ai.Message{Role: "assistant", Content: "child done"},
-		}, nil
+	c.Models["child-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("child done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 1000, CachedInput: 200, Output: 80, CostUSD: 0.04}}, nil
 	})
 	settings := DefaultRuntimeSettings()
 	settings.RoleModels = map[string]RoleModelConfig{
@@ -694,117 +639,95 @@ func TestSessionGlobalUsageAccounting(t *testing.T) {
 	assertUsage("child", childSnap.Usage, 1000, 200, 80, 0.04)
 }
 
-func TestMigrateV5ToV6CompactionFirstKeptAndRestart(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "v5.db")
-	ws := filepath.Join(dir, "ws")
-	if err := os.MkdirAll(ws, 0o700); err != nil {
-		t.Fatal(err)
-	}
+func TestCompactionFirstKeptAndRestartV7(t *testing.T) {
+	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "target.go"), []byte("package p\nconst Version = 6\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	realWS, _ := filepath.EvalSymlinks(ws)
-
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v5SQL := `
-CREATE TABLE workspace(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL);
-CREATE TABLE session(id TEXT PRIMARY KEY, workspace TEXT REFERENCES workspace, title TEXT, model TEXT, created INTEGER DEFAULT(unixepoch()), leaf_id INTEGER REFERENCES entry(id));
-CREATE TABLE run(id TEXT PRIMARY KEY, session TEXT REFERENCES session, key TEXT NOT NULL, prompt TEXT, status TEXT, created INTEGER DEFAULT(unixepoch()), finished INTEGER, workdir TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', UNIQUE(session,key));
-CREATE TABLE task(id TEXT PRIMARY KEY, run TEXT REFERENCES run, kind TEXT, input TEXT, policy TEXT, state TEXT, attempt INTEGER DEFAULT 0, approved INTEGER DEFAULT 0);
-CREATE TABLE entry(id INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT REFERENCES run, body TEXT, tokens INTEGER, stop TEXT, parent_id INTEGER REFERENCES entry(id), kind TEXT NOT NULL DEFAULT 'message', prefix_hash TEXT NOT NULL DEFAULT '');
-CREATE TABLE event(seq INTEGER PRIMARY KEY, session TEXT REFERENCES session, run TEXT, task TEXT, kind TEXT, data TEXT, created INTEGER DEFAULT(unixepoch()));
-CREATE TABLE profile(session TEXT PRIMARY KEY REFERENCES session,parent TEXT,effort TEXT,mode TEXT);
-CREATE TABLE branch_state(entry_id INTEGER PRIMARY KEY REFERENCES entry(id),session TEXT NOT NULL REFERENCES session(id),goal TEXT NOT NULL DEFAULT '',facts_json TEXT NOT NULL DEFAULT '[]',done_json TEXT NOT NULL DEFAULT '[]',active_json TEXT NOT NULL DEFAULT '[]',todo_json TEXT NOT NULL DEFAULT '[]',dead_ends_json TEXT NOT NULL DEFAULT '[]',created INTEGER DEFAULT(unixepoch()));
-INSERT INTO workspace VALUES('w', ?);
-INSERT INTO session VALUES('s-v5','w','Legacy V5','m',1000,3);
-INSERT INTO profile VALUES('s-v5','','','trust');
-INSERT INTO run VALUES('r0','s-v5','k0','initial goal','completed',1000,1001,'','');
-INSERT INTO entry VALUES(1,'s-v5','r0','{"role":"user","content":"initial goal"}',10,'',NULL,'message','h1');
-INSERT INTO entry VALUES(2,'s-v5','r0','{"role":"assistant","content":"done step 0"}',10,'stop',1,'message','h2');
-INSERT INTO entry VALUES(3,'s-v5','r0','{"role":"user","content":"<session_state>Goal: initial goal</session_state>"}',10,'compaction',2,'compaction','h3');
-INSERT INTO branch_state(entry_id,session,goal,facts_json,done_json,active_json,todo_json,dead_ends_json)
-VALUES(3,'s-v5','initial goal','["legacy v5 fact"]','["step 0"]','[]','[]','[]');
-PRAGMA user_version=5;
-`
-	if _, err := db.Exec(v5SQL, realWS); err != nil {
-		db.Close()
-		t.Fatal(err)
-	}
-	db.Close()
-
+	dbPath := filepath.Join(t.TempDir(), "v7.db")
 	var mu sync.Mutex
 	turn := 0
-	var lastMsgs []ai.Message
+	var lastMsgs []ai.ChatMessage
 	cfg := Config{
 		Path:          dbPath,
 		Roots:         map[string]string{"w": ws},
-		CompactTokens: 800,
-		Engine: agent.Engine{
-			Providers: map[string]ai.Provider{
-				"m": funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-					if q.DisableTools {
-						return ai.Result{
-							Stop: "stop",
-							Message: ai.Message{
-								Role:    "assistant",
-								Content: "## Goal\ninitial goal\n\n## Progress\n### Done\n- [x] step 0\n- [x] inspected target.go\n\n## Key Decisions\n- **Keep Version=6**: verified in target.go\n",
-							},
-						}, nil
-					}
-					mu.Lock()
-					turn++
-					n := turn
-					lastMsgs = append([]ai.Message(nil), q.Messages...)
-					mu.Unlock()
-					if n == 1 {
-						return ai.Result{
-							Stop: "tool_calls",
-							Message: ai.Message{
-								Role:  "assistant",
-								Calls: []ai.Call{{ID: "c1", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"target.go"}`}}},
-							},
-						}, nil
-					}
-					if n == 2 {
-						return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: strings.Repeat("analysis padding ", 220)}}, nil
-					}
-					return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "post-v6-compact ok"}}, nil
-				}),
-			},
-			Tools: tools.Files(),
-		},
+		CompactTokens: 800, Models: map[string]ModelEndpoint{
+			"m": modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+				if len(ai.GetCurrentTools(q.Messages)) == 0 {
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("## Goal\ninitial goal\n\n## Progress\n### Done\n- [x] step 0\n- [x] inspected target.go\n\n## Key Decisions\n- **Keep Version=6**: verified in target.go\n")}, StopReason: ai.StopStop}, nil
+				}
+				mu.Lock()
+				turn++
+				n := turn
+				lastMsgs = append([]ai.ChatMessage(nil), q.Messages...)
+				mu.Unlock()
+				if n == 1 {
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"target.go"}`)}, StopReason: ai.StopToolUse}, nil
+				}
+				if n == 2 {
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock(strings.Repeat("analysis padding ", 220))}, StopReason: ai.StopStop}, nil
+				}
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("post-v6-compact ok")}, StopReason: ai.StopStop}, nil
+			}),
+		}, Tools: testFileTools(),
 	}
 
 	r := start(t, cfg)
 	ctx := t.Context()
+	sid, err := r.Create(ctx, Session{Workspace: "w", Model: "m", Mode: "trust", Title: "Compact V7"})
+	if err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	var compactEntryID int64
+	if err := r.tx(ctx, func(tx *sql.Tx) error {
+		runID := "seed-compact-run"
+		if _, e := tx.Exec("INSERT INTO run(id,session,key,prompt,status,created,finished) VALUES(?,?,?,?,?,1000,1001)", runID, sid, "k0", "initial goal", "completed"); e != nil {
+			return e
+		}
+		j := job{Session: sid, Run: runID}
+		if _, e := j.entryKind(tx, "message", userTextMessage("initial goal"), 10, "stop"); e != nil {
+			return e
+		}
+		if _, e := j.entryKind(tx, "message", assistantTextMessage("done step 0"), 10, "stop"); e != nil {
+			return e
+		}
+		cid, e := j.entryKind(tx, "compaction", userTextMessage("<session_state>Goal: initial goal</session_state>"), 10, "compaction")
+		if e != nil {
+			return e
+		}
+		compactEntryID = cid
+		_, e = tx.Exec(`INSERT INTO branch_state(entry_id,session,goal,facts_json,done_json,active_json,todo_json,dead_ends_json)
+			VALUES(?,?,'initial goal','["legacy v5 fact"]','["step 0"]','[]','[]','[]')`, cid, sid)
+		return e
+	}); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
 	var ver int
-	if err := r.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 6 {
+	if err := r.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != 7 {
 		r.Close()
-		t.Fatalf("expected user_version=6 after migration, got %d err=%v", ver, err)
+		t.Fatalf("expected user_version=7, got %d err=%v", ver, err)
 	}
-	if _, err := r.Submit(ctx, "s-v5", "k1", "inspect target.go"); err != nil {
-		r.Close()
-		t.Fatal(err)
-	}
-	wait(t, r, "s-v5", "completed")
-	if _, err := r.Submit(ctx, "s-v5", "k2", "finish after compaction"); err != nil {
+	if _, err := r.Submit(ctx, sid, "k1", "inspect target.go"); err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	wait(t, r, "s-v5", "completed")
+	wait(t, r, sid, "completed")
+	if _, err := r.Submit(ctx, sid, "k2", "finish after compaction"); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	wait(t, r, sid, "completed")
 
 	var firstKept int64
 	var summaryMD, readJSON string
 	if err := r.db.QueryRow(`SELECT first_kept_entry_id, summary_md, read_files_json
-		FROM branch_state WHERE session='s-v5' ORDER BY entry_id DESC LIMIT 1`).Scan(&firstKept, &summaryMD, &readJSON); err != nil {
+		FROM branch_state WHERE session=? ORDER BY entry_id DESC LIMIT 1`, sid).Scan(&firstKept, &summaryMD, &readJSON); err != nil {
 		r.Close()
 		t.Fatal(err)
 	}
-	if firstKept <= 3 || !strings.Contains(summaryMD, "Keep Version=6") || !strings.Contains(readJSON, "target.go") {
+	if firstKept <= compactEntryID || !strings.Contains(summaryMD, "Keep Version=6") || !strings.Contains(readJSON, "target.go") {
 		r.Close()
 		t.Fatalf("unexpected v6 branch_state: firstKept=%d summaryMD=%q readJSON=%q", firstKept, summaryMD, readJSON)
 	}
@@ -813,23 +736,23 @@ PRAGMA user_version=5;
 	// Restart runtime and verify v6 state + cut-point projection survive cleanly.
 	r2 := start(t, cfg)
 	defer r2.Close()
-	st, err := r2.BranchState(ctx, "s-v5")
+	st, err := r2.BranchState(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st.Goal != "initial goal" || !strings.Contains(strings.Join(st.Facts, " "), "Keep Version=6") {
 		t.Fatalf("BranchState lost v6 summary facts across restart: %+v", st)
 	}
-	if _, err := r2.Submit(ctx, "s-v5", "k3", "after restart"); err != nil {
+	if _, err := r2.Submit(ctx, sid, "k3", "after restart"); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, r2, "s-v5", "completed")
+	wait(t, r2, sid, "completed")
 	mu.Lock()
-	msgs := append([]ai.Message(nil), lastMsgs...)
+	msgs := append([]ai.ChatMessage(nil), lastMsgs...)
 	mu.Unlock()
 	foundSummary := false
 	for _, m := range msgs {
-		if isCompactionSummaryContent(m.Content) && strings.Contains(m.Content, "<read-files>\ntarget.go\n</read-files>") {
+		if isCompactionSummaryContent(ai.MessageText(m)) && strings.Contains(ai.MessageText(m), "<read-files>\ntarget.go\n</read-files>") {
 			foundSummary = true
 		}
 	}
@@ -857,23 +780,23 @@ func TestFailedAndCancelledRunEntriesSurviveContinuation(t *testing.T) {
 		switch n {
 		case 1:
 			// Run 1 Turn 1: inspect demo file.
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_read1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\ndata: [DONE]\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_read1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 		case 2:
 			// Run 1 Turn 2: edit demo file.
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_edit1\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\",\\\"content\\\":\\\"edited-in-run1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\ndata: [DONE]\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_edit1\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\",\\\"content\\\":\\\"edited-in-run1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 		case 3:
 			// Run 1 Turn 3: unrecoverable 400 error -> run.status becomes 'failed'!
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprint(w, `{"error":{"message":"bad request"}}`)
 		default:
 			// Run 2 ("继续"): verify all committed turns from failed Run 1 are present + interrupted tool call if any is repaired.
-			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"resumed cleanly\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"resumed cleanly\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}
 	}))
 	defer srv.Close()
 
 	c := config(t)
-	c.Engine.Providers["http-m"] = ai.Chat{URL: srv.URL}
+	c.Models["http-m"] = nativeChatEndpoint(srv.URL)
 	r := start(t, c)
 	defer r.Close()
 	ctx := t.Context()
@@ -894,10 +817,7 @@ func TestFailedAndCancelledRunEntriesSurviveContinuation(t *testing.T) {
 		if err := tx.QueryRow("SELECT id FROM run WHERE session=? ORDER BY rowid DESC LIMIT 1", id).Scan(&runID); err != nil {
 			return err
 		}
-		return (job{Session: id, Run: runID}).entry(tx, ai.Message{
-			Role:  "assistant",
-			Calls: []ai.Call{{ID: "call_interrupted", Type: "function", Function: ai.Function{Name: "read", Arguments: `{"path":"demo"}`}}},
-		}, 5, "tool_calls")
+		return (job{Session: id, Run: runID}).entry(tx, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("call_interrupted", "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, 5, "tool_calls")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -907,7 +827,7 @@ func TestFailedAndCancelledRunEntriesSurviveContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := wait(t, r, id, "completed")
-	if got := snap.Entries[len(snap.Entries)-1].Message.Content; got != "resumed cleanly" {
+	if got := ai.MessageText(snap.Entries[len(snap.Entries)-1].Message); got != "resumed cleanly" {
 		t.Fatalf("expected clean continuation reply, got %q", got)
 	}
 
@@ -947,45 +867,31 @@ func TestPiStyleSplitTurnAndMultiEpochCompaction(t *testing.T) {
 	var mu sync.Mutex
 	compactionCalls := 0
 	var sawPreviousSummaryTag bool
-	var finalTurnMsgs []ai.Message
+	var finalTurnMsgs []ai.ChatMessage
 	readStep := 0
 
-	c.Engine.Providers["pi-m"] = funcProvider(func(_ context.Context, q ai.Request, _ ai.Emit) (ai.Result, error) {
-		if q.DisableTools {
+	c.Models["pi-m"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
+		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			mu.Lock()
 			compactionCalls++
 			n := compactionCalls
-			if strings.Contains(q.Messages[0].Content, "<previous-summary>") {
+			if strings.Contains(ai.MessageText(q.Messages[0]), "<previous-summary>") {
 				sawPreviousSummaryTag = true
 			}
 			mu.Unlock()
-			return ai.Result{
-				Stop: "stop",
-				Message: ai.Message{
-					Role:    "assistant",
-					Content: fmt.Sprintf("## Goal\nRefactor 6 modules\n\n## Progress\n### Done\n- [x] Epoch %d checkpoint\n\n## Next Steps\n1. Continue remaining modules\n", n),
-				},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock(fmt.Sprintf("## Goal\nRefactor 6 modules\n\n## Progress\n### Done\n- [x] Epoch %d checkpoint\n\n## Next Steps\n1. Continue remaining modules\n", n))}, StopReason: ai.StopStop}, nil
 		}
 		mu.Lock()
 		readStep++
 		step := readStep
-		finalTurnMsgs = append([]ai.Message(nil), q.Messages...)
+		finalTurnMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 		mu.Unlock()
 		if step <= 6 {
-			return ai.Result{
-				Stop: "tool_calls",
-				Message: ai.Message{
-					Role: "assistant",
-					Calls: []ai.Call{{
-						ID:       fmt.Sprintf("call_%d", step),
-						Type:     "function",
-						Function: ai.Function{Name: "read", Arguments: fmt.Sprintf(`{"path":"f%d.go"}`, step)},
-					}},
-				},
-			}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock(fmt.Sprintf("call_%d", step),
+
+				"read", fmt.Sprintf(`{"path":"f%d.go"}`, step))}, StopReason: ai.StopToolUse}, nil
 		}
-		return ai.Result{Stop: "stop", Message: ai.Message{Role: "assistant", Content: "all 6 modules refactored"}}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("all 6 modules refactored")}, StopReason: ai.StopStop}, nil
 	})
 
 	r := start(t, c)
@@ -1003,7 +909,7 @@ func TestPiStyleSplitTurnAndMultiEpochCompaction(t *testing.T) {
 	mu.Lock()
 	cc := compactionCalls
 	sawPrev := sawPreviousSummaryTag
-	msgs := append([]ai.Message(nil), finalTurnMsgs...)
+	msgs := append([]ai.ChatMessage(nil), finalTurnMsgs...)
 	mu.Unlock()
 
 	if cc < 2 || !sawPrev {
@@ -1012,10 +918,10 @@ func TestPiStyleSplitTurnAndMultiEpochCompaction(t *testing.T) {
 
 	// Verify final turn wire sequence: [system..., user(<summary>), assistant(call_k), tool(result_k), ...]
 	nonSys := 0
-	var summaryMsg ai.Message
-	var firstAfterSummary ai.Message
+	var summaryMsg ai.ChatMessage
+	var firstAfterSummary ai.ChatMessage
 	for _, m := range msgs {
-		if m.Role == "system" {
+		if m.GetRole() == "system" {
 			continue
 		}
 		if nonSys == 0 {
@@ -1025,14 +931,14 @@ func TestPiStyleSplitTurnAndMultiEpochCompaction(t *testing.T) {
 		}
 		nonSys++
 	}
-	if !isCompactionSummaryContent(summaryMsg.Content) {
-		t.Fatalf("expected first non-system message to be Pi <summary>, got role=%s content=%q", summaryMsg.Role, summaryMsg.Content)
+	if !isCompactionSummaryContent(ai.MessageText(summaryMsg)) {
+		t.Fatalf("expected first non-system message to be Pi <summary>, got role=%s content=%q", summaryMsg.GetRole(), ai.MessageText(summaryMsg))
 	}
-	if firstAfterSummary.Role != "assistant" || len(firstAfterSummary.Calls) == 0 {
+	if firstAfterSummary.GetRole() != "assistant" || len(assistantToolCalls(firstAfterSummary)) == 0 {
 		t.Fatalf("expected split-turn cut point to land cleanly on an assistant tool_call entry right after <summary>, got %+v", firstAfterSummary)
 	}
 	// Cumulative <read-files> must track earlier summarized files f1.go, f2.go, ...
-	if !strings.Contains(summaryMsg.Content, "<read-files>") || !strings.Contains(summaryMsg.Content, "f1.go") {
-		t.Fatalf("expected cumulative <read-files> containing f1.go in summary:\n%s", summaryMsg.Content)
+	if !strings.Contains(ai.MessageText(summaryMsg), "<read-files>") || !strings.Contains(ai.MessageText(summaryMsg), "f1.go") {
+		t.Fatalf("expected cumulative <read-files> containing f1.go in summary:\n%s", ai.MessageText(summaryMsg))
 	}
 }

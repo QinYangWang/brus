@@ -8,13 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
 	"github.com/QinYangWang/brus/components/lucide"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -28,7 +29,6 @@ const (
 
 type conversationState struct {
 	expanded         map[string]*ui.Signal[bool]
-	toolExpandMode   int
 	traceAutoState   map[string]bool
 	traceUserToggled map[string]bool
 	traceWasWorking  map[string]bool
@@ -63,27 +63,26 @@ func conversationStateFor(a *app) *conversationState {
 
 func (a *app) conversation() {
 	a.init()
-	dcomp.ConversationWithFindBar(a.listScroll, a.tr("scrollToBottom"), a.findBarView, func(clearance *ui.Signal[float32]) {
+	isEmpty := func() bool {
+		a.rev.Get()
+		return len(a.snap.Entries) == 0 && a.partialSig.Get() == ""
+	}
+	components.ConversationCenteredEmpty(a.listScroll, a.tr("scrollToBottom"), isEmpty, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(0, 0, 24, 0)).Children(func() {
+			components.BrusLogoMark(72)
+		})
+	}, func(clearance *ui.Signal[float32]) {
 		ui.DynamicOn(func() *ui.ScrollState { a.rev.Get(); return a.listScroll }, func(scroll *ui.ScrollState) {
-			ui.DynamicOn(func() bool { a.rev.Get(); return len(a.snap.Entries) == 0 && a.partialSig.Get() == "" }, func(empty bool) {
-				if !empty {
-					a.conversationTurns(scroll, clearance)
-					return
-				}
-				dcomp.ConversationEmpty(clearance, func() { a.conversationEmpty(); a.conversationFooter() })
-			})
+			a.conversationTurns(scroll, clearance)
 		})
 	}, func() {
 		a.subagentRunningDock()
 		a.subagentStatusDock()
 		a.prompt()
+		ui.Show(isEmpty, a.conversationFooter)
 	})
-	dcomp.BindSubagentClock(a.subagentClock)
+	components.BindSubagentClock(a.subagentClock)
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if a.findOpenSig.Peek() {
-			a.closeFindBar()
-			return
-		}
 		if a.snap.Session.Parent == "" || a.recording != "" || a.page != "" {
 			return
 		}
@@ -109,7 +108,7 @@ func (a *app) subagentRunningDock() {
 				ExitDuration: 160 * time.Millisecond, ExitEase: ui.EaseOut,
 			}),
 		).Children(func() {
-			dcomp.SubagentRunningBar(dcomp.SubagentRunningBarProps{
+			components.SubagentRunningBar(components.SubagentRunningBarProps{
 				Label: func() string {
 					a.rev.Get()
 					items := a.runningSubagentItems(time.Now())
@@ -120,13 +119,13 @@ func (a *app) subagentRunningDock() {
 				},
 				Hint: a.tr("subagentCapsuleA11y"),
 				Open: a.subagentCapsuleOpen,
-				Items: func() []dcomp.SubagentRunningBarItem {
+				Items: func() []components.SubagentRunningBarItem {
 					a.rev.Get()
 					items := a.runningSubagentItems(time.Now())
-					list := make([]dcomp.SubagentRunningBarItem, 0, len(items))
+					list := make([]components.SubagentRunningBarItem, 0, len(items))
 					for _, it := range items {
 						id := it.ChildID
-						list = append(list, dcomp.SubagentRunningBarItem{
+						list = append(list, components.SubagentRunningBarItem{
 							ChildID: id, Title: it.Title,
 							MetaFunc: func() string {
 								a.rev.Get()
@@ -159,7 +158,7 @@ func (a *app) subagentStatusDock() {
 			a.rev.Get()
 			s := a.snap.Session
 			st := subagentStateFromStatus(s.Status)
-			dcomp.SubagentStatusBar(dcomp.SubagentStatusBarProps{
+			components.SubagentStatusBar(components.SubagentStatusBarProps{
 				StatusLabel: a.subagentStateLabel(st),
 				ElapsedFunc: func() string { return sessionRunElapsed(a.snap, a.subagentNow()) },
 				Model:       shortModelName(s.Model),
@@ -218,7 +217,7 @@ func (a *app) conversationFooter() {
 	})
 	ui.Show(func() bool {
 		a.rev.Get()
-		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "files" && a.sideShowingChange())
+		return a.snap.Approval != "" && !(a.sideOpen && canonicalSideTab(a.sideTab) == "review" && a.sideShowingChange())
 	}, func() {
 		ui.Column().Style(
 			style.Enter(style.Opacity(0), style.Translate(0, 8)),
@@ -333,38 +332,8 @@ func (a *app) conversationStatusPill(status string) {
 	display.StatusBadge(a.statusName(status), color)
 }
 
-func (a *app) conversationEmpty() {
-	ui.DynamicOn(func() struct {
-		lang int
-		busy bool
-	} {
-		a.rev.Get()
-		return struct {
-			lang int
-			busy bool
-		}{a.langSig.Get(), a.busy}
-	}, func(_ struct {
-		lang int
-		busy bool
-	}) {
-		ui.Column().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(4)).Children(func() {
-			display.Text(a.tr("emptyConvTitle")).Style(style.FontWeight(style.Semibold), style.FontSize(22), style.FixedLineHeight(28), style.LetterSpacing(-0.4), style.Margin(0, 0, 12, 8))
-			icons := []*ui.SVG{lucide.Code, lucide.Search, lucide.CheckCircle}
-			for i, key := range []string{"sug1", "sug2", "sug3"} {
-				key := key
-				suggestion := a.tr(key)
-				dcomp.StarterRow(icons[i], suggestion, "conversation-suggestion:"+key, a.busy, func() {
-					a.input = suggestion
-					setSig(a.inputSig, suggestion)
-					a.bump()
-				})
-			}
-		})
-	})
-}
-
 func (a *app) toolOutput(state *conversationState, entry durable.Entry, index int) {
-	content := entry.Message.Content
+	content := ai.MessageText(entry.Message)
 	preview, long := foldToolOutput(content)
 	if !long {
 		display.Text(content).Selectable()
@@ -379,7 +348,7 @@ func (a *app) toolOutput(state *conversationState, entry durable.Entry, index in
 	if open.Peek() {
 		label = a.tr("collapseToolOut")
 	}
-	dcomp.CollapsibleOutput(open, label, fmt.Sprintf(a.tr("toolOutputLines"), strings.Count(content, "\n")+1), content, preview)
+	components.CollapsibleOutput(open, label, fmt.Sprintf(a.tr("toolOutputLines"), strings.Count(content, "\n")+1), content, preview)
 }
 
 func foldToolOutput(content string) (string, bool) {

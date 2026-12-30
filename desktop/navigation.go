@@ -6,14 +6,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QinYangWang/brus/components"
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/display"
+	"github.com/QinYangWang/brus/components/dogart"
 	"github.com/QinYangWang/brus/components/layout"
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/nav"
 	"github.com/QinYangWang/brus/components/overlay"
-	dcomp "github.com/QinYangWang/brus/desktop/components"
-	"github.com/QinYangWang/brus/desktop/dogart"
 	"github.com/QinYangWang/brus/durable"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -107,6 +107,14 @@ func (a *app) switchTarget(target Target) {
 	a.connection = "Connecting…"
 	a.panel, a.model, a.workspace, a.mode = 0, 0, 0, modeTrust
 	a.diff, a.code = nil, nil
+	a.sideGit, a.sideGitDiffs = nil, nil
+	a.sideGitAutoKey, a.sideGitLoading, a.sideGitPending = "", false, false
+	a.sideDiffPath, a.sideFileDiff, a.sideFileCode = "", nil, nil
+	a.sideDiffLoading, a.sideDiffBinary = false, false
+	a.sideGitSeq++
+	a.sideTreeSeq++
+	a.sideDiffReqSeq++
+	a.sideFileReqSeq++
 	a.snap, a.info = durable.Snapshot{}, durable.Info{}
 	a.sessions, a.added = nil, nil
 	a.rt = runtimeSettingsState{}
@@ -193,6 +201,11 @@ func (a *app) applyLocation(target navLocation, draft draftState) {
 			a.chosen = true
 			for _, sess := range a.sessions {
 				if sess.ID == target.session {
+					if sess.Workspace != "" {
+						if wi := slices.Index(a.info.Workspaces, sess.Workspace); wi >= 0 {
+							a.workspace = wi
+						}
+					}
 					if mi := slices.Index(a.info.Models, sess.Model); mi >= 0 {
 						a.model = mi
 					}
@@ -503,7 +516,6 @@ func (a *app) view() {
 				action.IconButton(lucide.Close, a.tr("closeSettings")).OnClick(func() { a.settings("") })
 				return
 			}
-			a.conversationToolbarControls()
 			if !a.summaryOpen {
 				action.IconButton(lucide.Summary, a.tr("summary"), action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(style.Width(28), style.Height(28), style.Padding(0)).OnClick(func() {
 					a.toggleSummary()
@@ -573,7 +585,7 @@ func (a *app) view() {
 			case 1:
 				a.summaryPanel()
 			case 2:
-				a.sidePanel(func() float32 { return min(float32(540), max(float32(340), size.Get().Width*0.36)) })
+				a.sidePanel(func() float32 { return min(float32(920), max(float32(620), size.Get().Width*0.5)) })
 			}
 		})
 	}, func() bool {
@@ -641,7 +653,7 @@ func (a *app) sessionNav() {
 			})
 			ui.DynamicOn(squadKey.Get, func(string) {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-					dcomp.SidebarSectionHeader(a.tr("squad"), func() {
+					components.SidebarSectionHeader(a.tr("squad"), func() {
 						action.IconButton(lucide.Plus, a.tr("newSquadMember"), action.ButtonProps{
 							Variant: action.Transparent,
 							Size:    action.SizeIconSM,
@@ -657,7 +669,7 @@ func (a *app) sessionNav() {
 						})
 					})
 					if len(a.squad) == 0 {
-						dcomp.SquadRow(dcomp.SquadRowProps{
+						components.SquadRow(components.SquadRowProps{
 							Avatar:   dogart.DefaultAvatar(),
 							Title:    a.tr("newSquadMember"),
 							Subtitle: a.tr("newSquadMemberSub"),
@@ -667,7 +679,7 @@ func (a *app) sessionNav() {
 					} else {
 						for _, member := range a.squad {
 							member := member
-							dcomp.SquadRow(dcomp.SquadRowProps{
+							components.SquadRow(components.SquadRowProps{
 								Avatar:   member.Avatar,
 								Title:    member.Name,
 								Subtitle: a.squadMemberSubtitle(member),
@@ -708,7 +720,7 @@ func (a *app) sessionNav() {
 			})
 			ui.DynamicOn(projKey.Get, func(string) {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-					dcomp.ProjectsSectionHeader(a.tr("projects"), a.allProjectsCollapsed(), a.toggleCollapseAllProjects, func() {
+					components.ProjectsSectionHeader(a.tr("projects"), a.allProjectsCollapsed(), a.toggleCollapseAllProjects, func() {
 						action.IconButton(lucide.Sliders, a.tr("projectOptions"), action.ButtonProps{
 							Variant: action.Transparent,
 							Size:    action.SizeIconSM,

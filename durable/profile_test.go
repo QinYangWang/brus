@@ -2,13 +2,10 @@ package durable
 
 import (
 	"context"
+	"github.com/QinYangWang/brus/ai"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/QinYangWang/brus/agent"
-	"github.com/QinYangWang/brus/ai"
-	"github.com/QinYangWang/brus/tools"
 )
 
 type captureProvider struct {
@@ -16,19 +13,25 @@ type captureProvider struct {
 	seen []string
 }
 
-func (p *captureProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	p.mu.Lock()
-	p.seen = append(p.seen, q.Model+"|"+q.Effort)
-	p.mu.Unlock()
-	return ai.Result{Message: ai.Message{Role: "assistant", Content: "done"}, Stop: "stop"}, nil
+func (p *captureProvider) Stream(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
+	streamOut := ai.NewAssistantEventStream()
+	go func() {
+		__msg, __err := func() (ai.AssistantMessage, error) {
+			p.mu.Lock()
+			p.seen = append(p.seen, model.ID+"|"+string(opts.ThinkingLevel))
+			p.mu.Unlock()
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
+		}()
+		finishAssistantStream(streamOut, __msg, __err)
+	}()
+	return streamOut
 }
 
 func TestScheduleAppliesProfileToExistingSession(t *testing.T) {
 	p := &captureProvider{}
 	cfg := Config{
-		Path:   ":memory:",
-		Roots:  map[string]string{"w": t.TempDir()},
-		Engine: agent.Engine{Providers: map[string]ai.Provider{"m1": p, "m2": p}, Tools: tools.Files()},
+		Path:  ":memory:",
+		Roots: map[string]string{"w": t.TempDir()}, Models: map[string]ModelEndpoint{"m1": namedStreamEndpoint("m1", p.Stream), "m2": namedStreamEndpoint("m2", p.Stream)}, Tools: testFileTools(),
 	}
 	r, err := Open(cfg)
 	if err != nil {

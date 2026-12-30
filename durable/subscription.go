@@ -792,91 +792,22 @@ func (r *Runtime) saveSubscriptionRecord(ctx context.Context, item SubscriptionC
 	return spec, nil
 }
 
-// --- Subscription provider adapter with token refresh ---
-
-type subscriptionProvider struct {
-	runtime *Runtime
-	recID   string
-	spec    ProviderSpec
-}
-
-func (s *subscriptionProvider) Stream(ctx context.Context, q ai.Request, emit ai.Emit) (ai.Result, error) {
-	rec, err := s.runtime.providers.resolve(ctx, s.recID)
-	if err != nil {
-		return ai.Result{}, err
-	}
-	var cred subscriptionCredentials
-	_ = json.Unmarshal([]byte(rec.Secret), &cred)
-	cred, err = s.runtime.ensureSubscriptionToken(ctx, rec, cred)
-	if err != nil {
-		return ai.Result{}, err
-	}
-	switch rec.SubType {
-	case "chatgpt":
-		headers := map[string]string{
-			"OpenAI-Beta": "responses=experimental",
-			"originator":  "codex_cli_rs",
-		}
-		if cred.AccountID != "" {
-			headers["chatgpt-account-id"] = cred.AccountID
-		}
-		p := ai.Responses{Chat: ai.Chat{
-			URL:     "https://chatgpt.com/backend-api/codex/responses",
-			Key:     cred.AccessToken,
-			Headers: headers,
-		}}
-		// The subscription backend accepts a subset of Responses fields.
-		q.MaxOutputTokens = 0
-		q.Messages = ensureLeadingSystem(q.Messages, "You are Brus, a helpful coding agent.")
-		return p.Stream(ctx, q, emit)
-	case "claude":
-		p := ai.Anthropic{Chat: ai.Chat{URL: "https://api.anthropic.com/v1/messages", Key: "oauth:" + cred.AccessToken}}
-		q.Messages = ensureClaudeSystem(q.Messages)
-		return p.Stream(ctx, q, emit)
-	case "copilot":
-		secret := cred.AccessToken
-		if cred.GitHubToken != "" {
-			// Session tokens last ~30m; re-exchange when near expiry.
-			claims := decodeJWTClaims(secret)
-			exp, _ := claims["exp"].(float64)
-			if exp == 0 || time.Now().Unix() > int64(exp)-120 {
-				if tok, _, _, err := exchangeCopilotToken(ctx, cred.GitHubToken); err == nil {
-					secret = tok
-				}
-			}
-		}
-		headers := map[string]string{
-			"Editor-Version":         "vscode/1.99.0",
-			"Editor-Plugin-Version":  "copilot/1.300.0",
-			"Copilot-Integration-Id": "vscode-chat",
-		}
-		p := ai.Chat{URL: "https://api.githubcopilot.com/chat/completions", Key: secret, Headers: headers}
-		return p.Stream(ctx, q, emit)
-	default:
-		p, err := BuildProvider(rec, q.Model)
-		if err != nil {
-			return ai.Result{}, err
-		}
-		return p.Stream(ctx, q, emit)
-	}
-}
-
-func ensureLeadingSystem(msgs []ai.Message, fallback string) []ai.Message {
+func ensureLeadingSystem(msgs []ai.ChatMessage, fallback string) []ai.ChatMessage {
 	for _, m := range msgs {
-		if m.Role == "system" && strings.TrimSpace(m.Content) != "" {
+		if sys, ok := ai.AsSystem(m); ok && sys != nil && strings.TrimSpace(sys.Content) != "" {
 			return msgs
 		}
 	}
-	return append([]ai.Message{{Role: "system", Content: fallback}}, msgs...)
+	return append([]ai.ChatMessage{ai.SystemMessage{Role: "system", Content: fallback}}, msgs...)
 }
 
-func ensureClaudeSystem(msgs []ai.Message) []ai.Message {
+func ensureClaudeSystem(msgs []ai.ChatMessage) []ai.ChatMessage {
 	for _, m := range msgs {
-		if m.Role == "system" && strings.Contains(m.Content, "Claude Code") {
+		if sys, ok := ai.AsSystem(m); ok && sys != nil && strings.Contains(sys.Content, "Claude Code") {
 			return msgs
 		}
 	}
-	return append([]ai.Message{{Role: "system", Content: "You are Claude Code, Anthropic's official CLI for Claude."}}, msgs...)
+	return append([]ai.ChatMessage{ai.SystemMessage{Role: "system", Content: "You are Claude Code, Anthropic's official CLI for Claude."}}, msgs...)
 }
 
 func (r *Runtime) ensureSubscriptionToken(ctx context.Context, rec providerRecord, cred subscriptionCredentials) (subscriptionCredentials, error) {
@@ -963,8 +894,4 @@ func (r *Runtime) persistSubscriptionCredentials(id string, cred subscriptionCre
 	// Removal raced a refresh. Do not leave the refreshed token on disk.
 	_ = r.providers.secrets.Delete(r.providers.secretKey(id))
 	return errors.New("provider has been removed")
-}
-
-func subscriptionProviderForRecord(r *Runtime, rec providerRecord) ai.Provider {
-	return &subscriptionProvider{runtime: r, recID: rec.ID, spec: rec.ProviderSpec}
 }

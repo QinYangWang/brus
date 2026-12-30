@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QinYangWang/brus/agent"
 	"github.com/QinYangWang/brus/ai"
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/durable"
@@ -29,7 +28,14 @@ func TestReviewEndToEnd(t *testing.T) {
 			if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			r, err := durable.Open(durable.Config{Path: filepath.Join(t.TempDir(), "test.db"), Roots: map[string]string{"demo": root}, Engine: agent.Engine{Providers: map[string]ai.Provider{"test-model": testutil.Offline{}}, Tools: tools.Files()}})
+			r, err := durable.Open(durable.Config{
+				Path:  filepath.Join(t.TempDir(), "test.db"),
+				Roots: map[string]string{"demo": root},
+				Tools: tools.Builtins(tools.Options{}),
+				Models: map[string]durable.ModelEndpoint{
+					"test-model": {Model: ai.Model{ID: "test-model", Name: "test-model", API: ai.APIOpenAICompletions}, Stream: testutil.Offline{}.Stream},
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +107,7 @@ func TestReviewEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait(func() bool { return a.snap.Approval != "" })
-			if !a.sideOpen || canonicalSideTab(a.sideTab) != "files" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "default exec" || a.snap.Change.Proposed != "hello" {
+			if !a.sideOpen || canonicalSideTab(a.sideTab) != "review" || a.panel != 0 || a.snap.Change == nil || a.snap.Change.Original != "default exec" || a.snap.Change.Proposed != "hello" {
 				t.Fatal(a.snap.Change)
 			}
 			if b, e := os.ReadFile(path); e != nil || string(b) != "default exec" {
@@ -126,7 +132,7 @@ func TestReviewEndToEnd(t *testing.T) {
 			v.Type("check attachment")
 			v.Key(0, ui.KeyEnter)
 			wait(func() bool { return len(a.snap.Entries) >= 5 && a.snap.Session.Status == "completed" && !a.busy })
-			content := a.snap.Entries[4].Message.Content
+			content := ai.MessageText(a.snap.Entries[4].Message)
 			if !strings.Contains(content, "hello") || !strings.Contains(content, "example.txt") || !strings.Contains(content, "check attachment") || strings.Contains(content, root) || a.input != "" || len(a.files) > 0 {
 				t.Fatal("attachment submission or draft reset failed")
 			}
@@ -137,13 +143,11 @@ func TestReviewEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			v.Frame()
-			if err = v.Click(testTr(a, "pickerEffortSlider")); err != nil {
+			if err = v.Click(testTr(a, "pickerEffortTitle")); err != nil {
 				t.Fatal(err)
 			}
 			v.Frame()
-			v.Key(0, ui.KeyEnd)
-			v.Frame()
-			if err = v.Click(testTr(a, "pickerTriggerLabel")); err != nil {
+			if err = v.Click("High"); err != nil {
 				t.Fatal(err)
 			}
 			v.Frame()
