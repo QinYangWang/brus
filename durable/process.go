@@ -118,7 +118,7 @@ func clipText(text string, n int) string {
 
 func isSelfBoundedTool(name string) bool {
 	switch name {
-	case "process", "output", "read", "grep", "glob", "list", "code", "git_status", "git_diff", "context", "tools_search":
+	case "process", "output", "Read", "Grep", "Glob", "list", "code", "git_status", "git_diff", "context", "tools_search":
 		return true
 	}
 	return false
@@ -145,7 +145,7 @@ func (r *Runtime) formatToolOutput(l *outputLog, name, text string) string {
 	if isSelfBoundedTool(name) {
 		return text
 	}
-	if name == "bash" {
+	if name == "Bash" {
 		if l.data.Len() == 0 || (l.data.Len() <= 8192 && !strings.Contains(text, "[truncated")) {
 			return text
 		}
@@ -278,7 +278,7 @@ func (r *Runtime) startProcess(ctx context.Context, s step, root, raw string) (s
 		defer cancel()
 		code, duration, timedOut := 0, int64(0), false
 		bg = tools.WithRuntime(bg, tools.RuntimeHooks{Capture: l.append, Exit: func(c int, elapsed int64, timeout bool) { code, duration, timedOut = c, elapsed, timeout }})
-		bash := tools.Builtins(tools.Options{})["bash"]
+		bash := tools.Builtins(tools.Options{})["Bash"]
 		res := bash.ExecuteCall(bg, root, raw, nil)
 		status := "completed"
 		switch {

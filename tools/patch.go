@@ -87,7 +87,7 @@ func patchPath(s, prefix string) (string, error) {
 		}
 	}
 	b, _ := json.Marshal(map[string]string{"path": p})
-	if ProtectedPathsGate()(context.Background(), agent.ToolGateInput{ToolName: "edit", Arguments: string(b)}).Decision == agent.GateBlock {
+	if ProtectedPathsGate()(context.Background(), agent.ToolGateInput{ToolName: "Edit", Arguments: string(b)}).Decision == agent.GateBlock {
 		return "", errors.New("protected patch path")
 	}
 	return p, nil

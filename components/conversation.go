@@ -107,7 +107,7 @@ func conversationShell(scroll *ui.ScrollState, jumpLabel string, centerEmpty fun
 		})
 		overlay := ui.Column().Style(s.Dynamic(func() s.Attr {
 			if centered() {
-				return s.Of(s.Width(s.Fill), s.Padding(0, conversationGutter, composerBottom, 0))
+				return s.Of(s.Width(s.Fill), s.Padding(0, conversationGutter, composerBottom, conversationGutter))
 			}
 			return s.Of(s.Position(s.Absolute), s.Left(conversationGutter), s.Right(conversationGutter), s.Bottom(composerBottom))
 		}))
@@ -115,7 +115,7 @@ func conversationShell(scroll *ui.ScrollState, jumpLabel string, centerEmpty fun
 			column := conversationColumn()
 			column.Children(func() {
 				ui.Show(func() bool { return !centered() }, func() {
-					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(-composerBottom), s.Height(composerBottom+16), s.Background(s.Palette.Surface))
+					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(-composerBottom), s.Height(composerBottom+16), s.Background(s.Palette.Background))
 				})
 				prompt()
 			})

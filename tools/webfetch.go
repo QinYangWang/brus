@@ -99,7 +99,7 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 		}
 	}
 	return agent.Tool{
-		Name:        "web_fetch",
+		Name:        "WebFetch",
 		Description: "Fetch an HTTP/HTTPS URL and return readable text or markdown.",
 		Parameters: map[string]any{
 			"type": "object",
@@ -115,7 +115,7 @@ func webFetchTool(customClient *http.Client, allowPrivate bool) agent.Tool {
 		Execute: func(ctx context.Context, _ string, raw string, _ func(string)) (agent.ToolResult, error) {
 			var a webFetchArgs
 			if err := json.Unmarshal([]byte(raw), &a); err != nil {
-				return agent.ToolResult{}, errors.New("invalid web_fetch arguments")
+				return agent.ToolResult{}, errors.New("invalid WebFetch arguments")
 			}
 			parsed, err := url.Parse(strings.TrimSpace(a.URL))
 			if err != nil {

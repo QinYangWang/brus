@@ -77,8 +77,6 @@ func TestSystemPromptInjection(t *testing.T) {
 	for _, want := range []string{
 		"You are Brus",
 		"minimal steps",
-		"<tools>",
-		"- read:",
 		"<rules>",
 		"Inspect only what is needed",
 		"<project_context>",
@@ -90,6 +88,9 @@ func TestSystemPromptInjection(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("system prompt missing %q:\n%s", want, prompt)
 		}
+	}
+	if strings.Contains(prompt, "<tools>") {
+		t.Fatal("duplicate tool list")
 	}
 	if strings.Contains(strings.ToLower(prompt), "local-first") {
 		t.Fatalf("prompt must not emphasize local-first:\n%s", prompt)
@@ -160,7 +161,7 @@ func (p *batchProvider) Stream(ctx context.Context, model ai.Model, q ai.Transcr
 			}
 			p.mu.Unlock()
 			if n == 1 {
-				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"a"}`), callBlock("c2", "read", `{"path":"b"}`)}, StopReason: ai.StopToolUse}, nil
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "Read", `{"path":"a"}`), callBlock("c2", "Read", `{"path":"b"}`)}, StopReason: ai.StopToolUse}, nil
 			}
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
 		}()
@@ -176,7 +177,7 @@ func TestParallelSafeToolTasksKeepHistoryOrder(t *testing.T) {
 	closeRelease := func() { once.Do(func() { close(release) }) }
 	defer closeRelease()
 	registry := testFileTools()
-	read := registry["read"]
+	read := registry["Read"]
 	original := read.Execute
 	read.Execute = func(ctx context.Context, dir string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 		var a struct{ Path string }
@@ -192,7 +193,7 @@ func TestParallelSafeToolTasksKeepHistoryOrder(t *testing.T) {
 		}
 		return original(ctx, dir, raw, __nativeEmit)
 	}
-	registry["read"] = read
+	registry["Read"] = read
 	provider := &batchProvider{}
 	c := config(t)
 	c.Tools = registry
@@ -243,7 +244,7 @@ func (p *lengthProvider) Stream(ctx context.Context, model ai.Model, q ai.Transc
 			n := p.calls
 			p.mu.Unlock()
 			if n == 1 {
-				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("partial"), callBlock("c1", "read", `{"path":"a"}`), callBlock("c2", "read", `{"path":"a","`)}, StopReason: ai.StopLength}, nil
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("partial"), callBlock("c1", "Read", `{"path":"a"}`), callBlock("c2", "Read", `{"path":"a","`)}, StopReason: ai.StopLength}, nil
 			}
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop}, nil
 		}()
@@ -255,13 +256,13 @@ func (p *lengthProvider) Stream(ctx context.Context, model ai.Model, q ai.Transc
 func TestLengthStopSkipsTools(t *testing.T) {
 	var executed atomic.Int32
 	registry := testFileTools()
-	read := registry["read"]
+	read := registry["Read"]
 	original := read.Execute
 	read.Execute = func(ctx context.Context, dir string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 		executed.Add(1)
 		return original(ctx, dir, raw, __nativeEmit)
 	}
-	registry["read"] = read
+	registry["Read"] = read
 	provider := &lengthProvider{}
 	c := config(t)
 	c.Tools = registry

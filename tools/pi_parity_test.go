@@ -12,20 +12,19 @@ import (
 	"github.com/QinYangWang/brus/agent"
 )
 
-func TestBuiltinsEightSchemasAndGuidelines(t *testing.T) {
+func TestBuiltinsSchemasAndGuidelines(t *testing.T) {
 	b := Builtins(Options{})
-	if len(b) != 8 {
-		t.Fatalf("expected 8 built-in tools, got %d: %v", len(b), keysOf(b))
+	if len(b) != 7 {
+		t.Fatalf("expected 7 built-in tools, got %d: %v", len(b), keysOf(b))
 	}
 	wantProps := map[string][]string{
-		"read":      {"path", "offset", "limit"},
-		"bash":      {"command", "timeout"},
-		"edit":      {"path", "edits"},
-		"write":     {"path", "content"},
-		"grep":      {"pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"},
-		"find":      {"pattern", "path", "limit"},
-		"ls":        {"path", "limit"},
-		"web_fetch": {"url", "max_chars"},
+		"Read":     {"path", "offset", "limit"},
+		"Bash":     {"command", "timeout"},
+		"Edit":     {"path", "edits"},
+		"Write":    {"path", "content"},
+		"Grep":     {"pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"},
+		"Glob":     {"pattern", "path", "limit"},
+		"WebFetch": {"url", "max_chars"},
 	}
 	for name, keys := range wantProps {
 		tool := b[name]
@@ -41,18 +40,18 @@ func TestBuiltinsEightSchemasAndGuidelines(t *testing.T) {
 				t.Fatalf("%s schema missing property %q", name, k)
 			}
 		}
-		if name != "web_fetch" {
+		if name != "WebFetch" {
 			if _, hasAddProp := tool.Parameters["additionalProperties"]; hasAddProp {
 				t.Fatalf("%s Pi schema must not set additionalProperties: %v", name, tool.Parameters)
 			}
 		}
-		if name == "grep" || name == "find" || name == "ls" {
+		if name == "Grep" || name == "Glob" {
 			if len(tool.Guidelines) != 0 {
 				t.Fatalf("%s upstream guidelines should be empty, got %v", name, tool.Guidelines)
 			}
 			continue
 		}
-		if len(tool.Guidelines) == 0 && name != "web_fetch" {
+		if len(tool.Guidelines) == 0 && name != "WebFetch" {
 			t.Fatalf("%s has no guidelines", name)
 		}
 		for _, g := range tool.Guidelines {
@@ -61,7 +60,7 @@ func TestBuiltinsEightSchemasAndGuidelines(t *testing.T) {
 			}
 		}
 	}
-	editReq := b["edit"].Parameters["required"]
+	editReq := b["Edit"].Parameters["required"]
 	if fmt.Sprint(editReq) != "[path edits]" {
 		t.Fatalf("edit required fields = %v, want [path edits]", editReq)
 	}
@@ -72,7 +71,7 @@ func TestBuiltinsEditSchemaAndExecution(t *testing.T) {
 	writeTestFile(t, filepath.Join(ws, "sub", "crlf.txt"), "one\r\ntwo\r\nthree\r\n")
 	b := Builtins(Options{})
 
-	res := b["edit"].ExecuteCall(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"two","newText":"TWO"}]}`, nil)
+	res := b["Edit"].ExecuteCall(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"two","newText":"TWO"}]}`, nil)
 	if res.IsError || strings.HasPrefix(res.Content, "error:") {
 		t.Fatalf("edit ExecuteCall failed: %+v", res)
 	}
@@ -80,7 +79,7 @@ func TestBuiltinsEditSchemaAndExecution(t *testing.T) {
 	if string(bb) != "one\r\nTWO\r\nthree\r\n" {
 		t.Fatalf("CRLF not preserved: %q", string(bb))
 	}
-	res2, err := b["edit"].Execute(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"three","newText":"THREE"}]}`, nil)
+	res2, err := b["Edit"].Execute(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"three","newText":"THREE"}]}`, nil)
 	if err != nil || res2.IsError {
 		t.Fatalf("edit Execute failed: %v %+v", err, res2)
 	}
@@ -88,34 +87,34 @@ func TestBuiltinsEditSchemaAndExecution(t *testing.T) {
 	if !ok || !strings.Contains(det.Patch, "@@ -") || det.FirstChangedLine != 3 || !strings.Contains(det.Diff, "+3 THREE") {
 		t.Fatalf("unexpected edit details: %+v", res2.Details)
 	}
-	if _, err := b["edit"].Execute(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"missing-xyz","newText":"q"}]}`, nil); err == nil || !strings.Contains(err.Error(), "old text not found") {
+	if _, err := b["Edit"].Execute(t.Context(), ws, `{"path":"sub/crlf.txt","edits":[{"oldText":"missing-xyz","newText":"q"}]}`, nil); err == nil || !strings.Contains(err.Error(), "old text not found") {
 		t.Fatalf("expected not-found error, got %v", err)
 	}
 	writeTestFile(t, filepath.Join(ws, "dup.txt"), "same\nsame\n")
-	if _, err := b["edit"].Execute(t.Context(), ws, `{"path":"dup.txt","edits":[{"oldText":"same","newText":"x"}]}`, nil); err == nil || !strings.Contains(err.Error(), "expected 1 match, found 2") {
+	if _, err := b["Edit"].Execute(t.Context(), ws, `{"path":"dup.txt","edits":[{"oldText":"same","newText":"x"}]}`, nil); err == nil || !strings.Contains(err.Error(), "expected 1 match, found 2") {
 		t.Fatalf("expected ambiguity error, got %v", err)
 	}
-	if _, err := b["edit"].Execute(t.Context(), ws, `{"path":"does-not-exist.txt","edits":[{"oldText":"a","newText":"b"}]}`, nil); err == nil {
+	if _, err := b["Edit"].Execute(t.Context(), ws, `{"path":"does-not-exist.txt","edits":[{"oldText":"a","newText":"b"}]}`, nil); err == nil {
 		t.Fatal("edit on missing path must fail")
 	}
-	wRes := b["write"].ExecuteCall(t.Context(), ws, `{"path":"deep/nested/new.txt","content":"hello"}`, nil)
+	wRes := b["Write"].ExecuteCall(t.Context(), ws, `{"path":"deep/nested/new.txt","content":"hello"}`, nil)
 	if wRes.IsError || !strings.Contains(wRes.Content, "5 bytes") {
 		t.Fatalf("write failed: %+v", wRes)
 	}
 	for _, badTimeout := range []string{`0`, `-1`, `3000000`} {
-		r := b["bash"].ExecuteCall(t.Context(), ws, `{"command":"echo x","timeout":`+badTimeout+`}`, nil)
+		r := b["Bash"].ExecuteCall(t.Context(), ws, `{"command":"echo x","timeout":`+badTimeout+`}`, nil)
 		if !r.IsError || !strings.HasPrefix(r.Content, "error:") {
 			t.Fatalf("expected error result for timeout %s, got %+v", badTimeout, r)
 		}
 	}
-	br := b["bash"].ExecuteCall(t.Context(), ws, `{"command":"printf hi","timeout":5}`, nil)
+	br := b["Bash"].ExecuteCall(t.Context(), ws, `{"command":"printf hi","timeout":5}`, nil)
 	if br.IsError || br.Content != "hi" {
 		t.Fatalf("clean bash output expected, got %+v", br)
 	}
 	if bdet, ok := br.Details.(BashToolDetails); !ok || bdet.ExitCode != 0 {
 		t.Fatalf("bash Details missing exit code: %+v", br.Details)
 	}
-	failOut := b["bash"].ExecuteCall(t.Context(), ws, `{"command":"echo boom; exit 3"}`, nil)
+	failOut := b["Bash"].ExecuteCall(t.Context(), ws, `{"command":"echo boom; exit 3"}`, nil)
 	if !failOut.IsError || !strings.HasPrefix(failOut.Content, "error: Command exited with code 3") {
 		t.Fatalf("nonzero exit result mismatch: %+v", failOut)
 	}
@@ -124,7 +123,7 @@ func TestBuiltinsEditSchemaAndExecution(t *testing.T) {
 func TestEditRejectsTopLevelAliases(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "a.txt"), "alpha beta\n")
-	edit := Builtins(Options{})["edit"]
+	edit := Builtins(Options{})["Edit"]
 	props := edit.Parameters["properties"].(map[string]any)
 	if len(props) != 2 || props["format"] != nil || props["oldText"] != nil || props["newText"] != nil {
 		t.Fatalf("edit top-level schema must only expose path and edits: %v", props)
@@ -154,14 +153,13 @@ func TestEditRejectsTopLevelAliases(t *testing.T) {
 func TestBuiltinsAllSchemasPassAgentValidation(t *testing.T) {
 	b := Builtins(Options{})
 	cases := map[string][]string{
-		"read":      {`{"path":"a.txt"}`, `{"path":"a.txt","offset":2,"limit":10}`},
-		"bash":      {`{"command":"ls"}`, `{"command":"ls","timeout":1.5}`},
-		"edit":      {`{"path":"a.txt","edits":[{"oldText":"a","newText":"b"}]}`, `{"path":"a.txt","edits":"[{\"oldText\":\"a\",\"newText\":\"b\"}]"}`},
-		"write":     {`{"path":"a.txt","content":""}`},
-		"grep":      {`{"pattern":"x"}`, `{"pattern":"x","path":"sub","glob":"*.go","ignoreCase":true,"literal":true,"context":2,"limit":5}`, `{"pattern":"x","limit":0}`},
-		"find":      {`{"pattern":"*.go"}`, `{"pattern":"*.go","path":"sub","limit":20}`},
-		"ls":        {`{}`, `{"path":"sub","limit":10}`},
-		"web_fetch": {`{"url":"https://example.com"}`},
+		"Read":     {`{"path":"a.txt"}`, `{"path":"a.txt","offset":2,"limit":10}`},
+		"Bash":     {`{"command":"ls"}`, `{"command":"ls","timeout":1.5}`},
+		"Edit":     {`{"path":"a.txt","edits":[{"oldText":"a","newText":"b"}]}`, `{"path":"a.txt","edits":"[{\"oldText\":\"a\",\"newText\":\"b\"}]"}`},
+		"Write":    {`{"path":"a.txt","content":""}`},
+		"Grep":     {`{"pattern":"x"}`, `{"pattern":"x","path":"sub","glob":"*.go","ignoreCase":true,"literal":true,"context":2,"limit":5}`, `{"pattern":"x","limit":0}`},
+		"Glob":     {`{"pattern":"*.go"}`, `{"pattern":"*.go","path":"sub","limit":20}`},
+		"WebFetch": {`{"url":"https://example.com"}`},
 	}
 	for name, raws := range cases {
 		for _, raw := range raws {
@@ -170,7 +168,7 @@ func TestBuiltinsAllSchemasPassAgentValidation(t *testing.T) {
 			}
 		}
 	}
-	if _, err := agent.ValidateToolArguments(b["edit"], `{"path":"a.txt"}`); err == nil {
+	if _, err := agent.ValidateToolArguments(b["Edit"], `{"path":"a.txt"}`); err == nil {
 		t.Fatal("edit {path} must fail schema validation without edits")
 	}
 }
@@ -182,7 +180,7 @@ func TestPiTildeAndFileURLInsideWorkspace(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "note.txt"), "tilde ok\n")
 	t.Setenv("HOME", ws)
-	read := Builtins(Options{})["read"]
+	read := Builtins(Options{})["Read"]
 	res, err := read.Execute(t.Context(), ws, `{"path":"~/note.txt"}`, nil)
 	if err != nil || !strings.Contains(res.Content, "tilde ok") {
 		t.Fatalf("tilde path inside workspace failed: %q %v", res.Content, err)
@@ -213,7 +211,7 @@ func TestPiConcurrentFindAndGrepRaceRegression(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for n := 0; n < 4; n++ {
-				if _, err := b["find"].Execute(t.Context(), ws, `{"pattern":"*.go","limit":50}`, nil); err != nil {
+				if _, err := b["Glob"].Execute(t.Context(), ws, `{"pattern":"*.go","limit":50}`, nil); err != nil {
 					t.Error(err)
 					return
 				}
@@ -222,7 +220,7 @@ func TestPiConcurrentFindAndGrepRaceRegression(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for n := 0; n < 4; n++ {
-				if _, err := b["grep"].Execute(t.Context(), ws, `{"pattern":"needle","glob":"*.go","limit":30}`, nil); err != nil {
+				if _, err := b["Grep"].Execute(t.Context(), ws, `{"pattern":"needle","glob":"*.go","limit":30}`, nil); err != nil {
 					t.Error(err)
 					return
 				}
@@ -246,13 +244,13 @@ func TestBuiltinsEndToEndExecuteCall(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{"write", `{"path":"out/new.txt","content":"hello world\n"}`, "saved"},
-		{"edit", `{"path":"out/new.txt","edits":[{"oldText":"hello","newText":"hi"}]}`, "edited"},
-		{"read", `{"path":"out/new.txt"}`, "hi world"},
-		{"ls", `{"path":"out"}`, "new.txt"},
-		{"find", `{"pattern":"*.txt","path":"out"}`, "new.txt"},
-		{"grep", `{"pattern":"needle","path":"notes.txt"}`, "notes.txt:3: needle here"},
-		{"bash", `{"command":"printf pi-ok"}`, "pi-ok"},
+		{"Write", `{"path":"out/new.txt","content":"hello world\n"}`, "saved"},
+		{"Edit", `{"path":"out/new.txt","edits":[{"oldText":"hello","newText":"hi"}]}`, "edited"},
+		{"Read", `{"path":"out/new.txt"}`, "hi world"},
+		{"Read", `{"path":"out"}`, "new.txt"},
+		{"Glob", `{"pattern":"*.txt","path":"out"}`, "new.txt"},
+		{"Grep", `{"pattern":"needle","path":"notes.txt"}`, "notes.txt:3: needle here"},
+		{"Bash", `{"command":"printf pi-ok"}`, "pi-ok"},
 	}
 	for _, tc := range calls {
 		res := reg[tc.name].ExecuteCall(t.Context(), ws, tc.raw, nil)

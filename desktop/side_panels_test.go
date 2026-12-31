@@ -345,7 +345,7 @@ func TestLargeTextBinaryAndHistoricalWriteToolFilePreview(t *testing.T) {
 					Message: ai.AssistantMessage{
 						Role: "assistant",
 						Content: []ai.ContentBlock{
-							ai.NewToolCall("call-1", "write", map[string]any{
+							ai.NewToolCall("call-1", "Write", map[string]any{
 								"path":    "./sub/historical.go",
 								"content": "package sub\n// v1\n",
 							}),
@@ -356,7 +356,7 @@ func TestLargeTextBinaryAndHistoricalWriteToolFilePreview(t *testing.T) {
 					Message: ai.AssistantMessage{
 						Role: "assistant",
 						Content: []ai.ContentBlock{
-							ai.NewToolCall("call-2", "write", map[string]any{
+							ai.NewToolCall("call-2", "Write", map[string]any{
 								"path":    "sub/historical.go",
 								"content": "package sub\n// latest write\n",
 							}),

@@ -19,7 +19,7 @@ func TestRemoteStopProcessSessionScope(t *testing.T) {
 			msg := ai.AssistantMessage{Role: "assistant", StopReason: ai.StopStop, Content: []ai.ContentBlock{ai.TextBlock("done")}}
 			if ai.MessageText(tc.Messages[len(tc.Messages)-1]) == "start" {
 				msg.StopReason = ai.StopToolUse
-				msg.Content = []ai.ContentBlock{ai.NewToolCall("bash-call", "bash", map[string]any{"command": "sleep 60", "background": true})}
+				msg.Content = []ai.ContentBlock{ai.NewToolCall("bash-call", "Bash", map[string]any{"command": "sleep 60", "background": true})}
 			}
 			return ai.NewImmediateAssistantStream(msg, nil)
 		},

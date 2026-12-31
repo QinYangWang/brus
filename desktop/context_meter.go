@@ -65,6 +65,7 @@ func (a *app) contextMeterProps() *components.ContextMeterProps {
 		Labels: components.ContextMeterLabels{
 			Trigger:     a.tr("ctxMeterTrigger"),
 			Title:       a.tr("ctxTitle"),
+			WindowTitle: a.tr("ctxWindowTitle"),
 			UsageFormat: a.tr("ctxUsageFormat"),
 			System:      a.tr("ctxSystem"),
 			Tools:       a.tr("ctxTools"),

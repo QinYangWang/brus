@@ -61,8 +61,8 @@ func workflowConfig(t *testing.T, handler func(turn int, tc ai.TranscriptContext
 	for k, v := range tools.RuntimeTools(true) {
 		c.Tools[k] = v
 	}
-	c.Tools["bash"] = testBashTool()
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Bash"] = testBashTool()
+	c.Tools["Agent"] = tools.Delegate()
 	c.Tools["code"] = tools.Code()
 	c.BeforeToolCall = tools.ProtectedPathsGate("restricted/*")
 	return c
@@ -249,7 +249,7 @@ func TestConcurrentChildrenAbort(t *testing.T) {
 		if last.GetRole() == "toolResult" {
 			return workflowDone("waiting"), nil
 		}
-		v := workflowCall("delegate", `{"prompt":"child","background":true}`)
+		v := workflowCall("Agent", `{"prompt":"child","background":true}`)
 		other := assistantToolCalls(v)[0]
 		other.ID = "other"
 		v.Content = append(v.Content, other)
@@ -278,7 +278,7 @@ func TestConcurrentChildrenAbort(t *testing.T) {
 func TestProcessWakeupAndIsolation(t *testing.T) {
 	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		if n == 0 {
-			return workflowCall("bash", `{"command":"sleep 0.3; printf hello","background":true}`)
+			return workflowCall("Bash", `{"command":"sleep 0.3; printf hello","background":true}`)
 		}
 		return workflowDone("done")
 	})
@@ -358,9 +358,9 @@ func TestProcessStopAndFailure(t *testing.T) {
 		c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 			if n == 0 {
 				if stop {
-					return workflowCall("bash", `{"command":"sleep 60","background":true}`)
+					return workflowCall("Bash", `{"command":"sleep 60","background":true}`)
 				}
-				return workflowCall("bash", `{"command":"exit 7","background":true}`)
+				return workflowCall("Bash", `{"command":"exit 7","background":true}`)
 			}
 			if n == 1 && stop {
 				last := ai.MessageText(q.Messages[len(q.Messages)-1])
@@ -403,7 +403,7 @@ func TestAsyncChildResumesOnlyOnce(t *testing.T) {
 		case strings.Contains(ai.MessageText(last), "child answer"):
 			return workflowDone("final"), nil
 		default:
-			return workflowCall("delegate", `{"prompt":"research","background":true}`), nil
+			return workflowCall("Agent", `{"prompt":"research","background":true}`), nil
 		}
 	})
 	r := start(t, c)

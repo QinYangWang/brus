@@ -35,8 +35,8 @@ func TestBuildSystemPromptSections(t *testing.T) {
 	}
 
 	list := []agent.Tool{
-		{Name: "read", Description: "Read files"},
-		{Name: "edit", Description: "Edit files"},
+		{Name: "Read", Description: "Read files"},
+		{Name: "Edit", Description: "Edit files"},
 		{Name: "snap", Description: "Take a snapshot", Guidelines: []string{"Use snap before edits."}},
 	}
 	opts := agent.PromptOptions{
@@ -59,8 +59,6 @@ func TestBuildSystemPromptSections(t *testing.T) {
 	prompt := agent.BuildSystemPrompt(opts)
 	for _, want := range []string{
 		"custom preamble",
-		"<tools>\n- edit:",
-		"- snap: Take a snapshot",
 		"<rules>",
 		"Use snap before edits.",
 		"Keep answers short.",
@@ -77,7 +75,7 @@ func TestBuildSystemPromptSections(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	if strings.Index(prompt, "<tools>") > strings.Index(prompt, "<rules>") || strings.Index(prompt, "<rules>") > strings.Index(prompt, "<project_context>") {
+	if strings.Contains(prompt, "<tools>") || strings.Contains(prompt, "Take a snapshot") || strings.Index(prompt, "<rules>") > strings.Index(prompt, "<project_context>") {
 		t.Fatalf("section order changed:\n%s", prompt)
 	}
 	if strings.Contains(blocks[0], "/tmp/work") || strings.Contains(blocks[0], "override instruction") {
@@ -87,9 +85,9 @@ func TestBuildSystemPromptSections(t *testing.T) {
 
 func TestDefaultBlock0MinimalNoLocalFirst(t *testing.T) {
 	list := []agent.Tool{
-		{Name: "read", Description: "Read files"},
-		{Name: "edit", Description: "Edit files"},
-		{Name: "bash", Description: "Run shell commands"},
+		{Name: "Read", Description: "Read files"},
+		{Name: "Edit", Description: "Edit files"},
+		{Name: "Bash", Description: "Run shell commands"},
 	}
 	blocks := agent.BuildPromptBlocks(agent.PromptOptions{
 		Tools: list,
@@ -160,7 +158,7 @@ func TestLoadAgentPromptAndBounds(t *testing.T) {
 
 func TestDelegatePromptDiscouragesDefaultDelegation(t *testing.T) {
 	p := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools: []agent.Tool{{Name: "delegate", Description: "Delegate a task"}},
+		Tools: []agent.Tool{{Name: "Agent", Description: "Delegate a task"}},
 	})
 	if !strings.Contains(p, "Investigate and make changes directly yourself by default") {
 		t.Fatalf("expected conservative delegate guideline, got:\n%s", p)
@@ -169,9 +167,9 @@ func TestDelegatePromptDiscouragesDefaultDelegation(t *testing.T) {
 
 func TestPromptShellRuleNoSandbox(t *testing.T) {
 	prompt := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools: []agent.Tool{{Name: "bash", Description: "run"}},
+		Tools: []agent.Tool{{Name: "Bash", Description: "run"}},
 	})
-	if !strings.Contains(prompt, "bash runs commands directly in the workspace") {
+	if !strings.Contains(prompt, "Bash runs commands directly in the workspace") {
 		t.Fatalf("system prompt missing bash rule:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "bypass_sandbox") {
@@ -209,7 +207,7 @@ func TestSkillFrontmatterDisableModelInvocationForkAndBudget(t *testing.T) {
 	}
 
 	prompt := agent.BuildSystemPrompt(agent.PromptOptions{
-		Tools:  []agent.Tool{{Name: "read", Description: "read"}},
+		Tools:  []agent.Tool{{Name: "Read", Description: "Read"}},
 		Skills: skills,
 	})
 	if strings.Contains(prompt, "manual-only") {

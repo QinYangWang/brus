@@ -16,7 +16,7 @@ func TestGroupTurnsAndTraceRows(t *testing.T) {
 	base := time.Date(2026, 12, 18, 17, 28, 0, 0, time.Local).Unix()
 	entries := []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: ai.NewUserMessage("Question one")},
-		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: assistantMsg("", callMsg("c1", "edit", `{"path":"main.go","edits":[{"oldText":"a\nb","newText":"x\ny\nz"}]}`), callMsg("c2", "bash", `{"command":"go test ./..."}`))},
+		{ID: 2, RunID: "r1", Status: "completed", Created: base - 15, Finished: base, Message: assistantMsg("", callMsg("c1", "Edit", `{"path":"main.go","edits":[{"oldText":"a\nb","newText":"x\ny\nz"}]}`), callMsg("c2", "Bash", `{"command":"go test ./..."}`))},
 		{ID: 3, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: toolMsg("c1", "ok")},
 		{ID: 4, RunID: "r1", Status: "completed", Created: base - 10, Finished: base, Message: toolMsg("c2", "PASS")},
 		{ID: 5, RunID: "r1", Status: "completed", Created: base - 2, Finished: base, Message: assistantMsg("**Answer**")},
@@ -121,8 +121,9 @@ func TestConversationDragToEndWithFloatingPrompt(t *testing.T) {
 		if !ok || !copyOK || !inputOK || action.Y+action.H > input.Y-16 {
 			t.Fatalf("last reply obscured: %v %v %v", reply, action, input)
 		}
-		// The text editor is inset by the card's 14 DIP horizontal padding and 1 DIP border.
-		if reply.X != input.X-15 || reply.W != input.W+30 {
+		// The text editor is inset by the card's 10 DIP padding (p-2.5) plus the
+		// field wrapper's 6 DIP padding (px-1.5) on each side, with no border.
+		if reply.X != input.X-16 || reply.W != input.W+32 {
 			t.Fatalf("mismatched columns: %v %v", reply, input)
 		}
 		return input
@@ -175,7 +176,7 @@ func TestDuplicateTraceRowKeysAndPersistedFailureReason(t *testing.T) {
 		Error:   "turn limit",
 		Entries: []durable.Entry{
 			{ID: 1, RunID: "r1", Status: "failed", Message: ai.NewUserMessage("check")},
-			{ID: 2, RunID: "r1", Status: "failed", Message: assistantMsg("", callMsg("c1", "read", `{"path":"durable/store.go"}`), callMsg("c2", "read", `{"path":"durable/store.go"}`))},
+			{ID: 2, RunID: "r1", Status: "failed", Message: assistantMsg("", callMsg("c1", "Read", `{"path":"durable/store.go"}`), callMsg("c2", "Read", `{"path":"durable/store.go"}`))},
 			{ID: 3, RunID: "r1", Status: "failed", Message: toolMsg("c1", "part 1")},
 			{ID: 4, RunID: "r1", Status: "failed", Message: toolMsg("c2", "part 2")},
 		},
@@ -215,7 +216,7 @@ func TestCompactionIsNotAUserPrompt(t *testing.T) {
 }
 
 func TestTraceIncludesBatchReadTargets(t *testing.T) {
-	call := callMsg("", "read", `{"sections":[{"path":"main.go","symbol":"Run"},{"path":"cfg","offset":3}]}`)
+	call := callMsg("", "Read", `{"sections":[{"path":"main.go","symbol":"Run"},{"path":"cfg","offset":3}]}`)
 	if row := buildTraceRowForCall(call, turnTrace{}, "en"); row.detail != "main.go#Run, cfg:3" {
 		t.Fatal(row.detail)
 	}

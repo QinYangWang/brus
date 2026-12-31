@@ -104,6 +104,8 @@ type app struct {
 	sideTerms              map[string]*components.TerminalSession
 	newTerminal            func(dir string) (*components.TerminalSession, error)
 	promptFocus            bool
+	machineMenu            components.MenuPickerState
+	projectMenu            components.MenuPickerState
 	epoch                  int
 	collapsedProjects      map[string]bool
 	pinnedProjects         []string

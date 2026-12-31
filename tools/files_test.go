@@ -17,11 +17,11 @@ func TestBoundary(t *testing.T) {
 	}
 	b := Builtins(Options{})
 	cases := map[string]string{
-		"read":  `{"path":%q}`,
-		"write": `{"path":%q,"content":"changed"}`,
-		"edit":  `{"path":%q,"edits":[{"oldText":"private","newText":"changed"}]}`,
+		"Read":  `{"path":%q}`,
+		"Write": `{"path":%q,"content":"changed"}`,
+		"Edit":  `{"path":%q,"edits":[{"oldText":"private","newText":"changed"}]}`,
 	}
-	for _, name := range []string{"read", "write", "edit"} {
+	for _, name := range []string{"Read", "Write", "Edit"} {
 		for _, p := range []string{"link", "../secret"} {
 			raw := fmt.Sprintf(cases[name], p)
 			res := b[name].ExecuteCall(t.Context(), d, raw, nil)
@@ -46,25 +46,25 @@ func TestWorkspaceAbsolutePathsAndSymlinkEscape(t *testing.T) {
 
 	b := Builtins(Options{})
 	absTarget := filepath.Join(ws, "sub", "note.txt")
-	if res := b["write"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"content":"alpha"}`, absTarget), nil); res.IsError {
+	if res := b["Write"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"content":"alpha"}`, absTarget), nil); res.IsError {
 		t.Fatalf("write abs in workspace failed: %+v", res)
 	}
-	if res := b["edit"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"edits":[{"oldText":"alpha","newText":"beta"}]}`, absTarget), nil); res.IsError {
+	if res := b["Edit"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q,"edits":[{"oldText":"alpha","newText":"beta"}]}`, absTarget), nil); res.IsError {
 		t.Fatalf("edit abs in workspace failed: %+v", res)
 	}
-	got := b["read"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q}`, absTarget), nil)
+	got := b["Read"].ExecuteCall(t.Context(), ws, fmt.Sprintf(`{"path":%q}`, absTarget), nil)
 	if got.IsError || got.Content != "beta" {
 		t.Fatalf("read abs in workspace = %q, isError=%v", got.Content, got.IsError)
 	}
 
-	for _, name := range []string{"read", "write", "edit"} {
+	for _, name := range []string{"Read", "Write", "Edit"} {
 		var rawTmpl string
 		switch name {
-		case "read":
+		case "Read":
 			rawTmpl = `{"path":%q}`
-		case "write":
+		case "Write":
 			rawTmpl = `{"path":%q,"content":"x"}`
-		case "edit":
+		case "Edit":
 			rawTmpl = `{"path":%q,"edits":[{"oldText":"secret","newText":"x"}]}`
 		}
 		for _, bad := range []string{outsideFile, linkPath} {
@@ -89,21 +89,21 @@ func TestSkillsReadAndMultiEdit(t *testing.T) {
 	os.WriteFile(filepath.Join(d, "a.txt"), []byte("alpha\nbeta\ngamma\n"), 0o600)
 
 	b := Builtins(Options{SkillsDirs: []string{skills}})
-	lsRes := b["ls"].ExecuteCall(t.Context(), d, `{"path":"."}`, nil)
+	lsRes := b["Read"].ExecuteCall(t.Context(), d, `{"path":"."}`, nil)
 	if lsRes.IsError || !strings.Contains(lsRes.Content, "sub/") || !strings.Contains(lsRes.Content, "a.txt") {
-		t.Fatalf("ls dir = %+v", lsRes)
+		t.Fatalf("read dir = %+v", lsRes)
 	}
-	skOut := b["read"].ExecuteCall(t.Context(), d, `{"path":"@skills/demo/SKILL.md"}`, nil)
+	skOut := b["Read"].ExecuteCall(t.Context(), d, `{"path":"@skills/demo/SKILL.md"}`, nil)
 	if skOut.IsError || !strings.Contains(skOut.Content, "Demo Skill") {
 		t.Fatalf("skill read = %+v", skOut)
 	}
 	for _, bad := range []string{"@skills/demo/escape.md", "@skills/../secret.txt"} {
-		if res := b["read"].ExecuteCall(t.Context(), d, fmt.Sprintf(`{"path":%q}`, bad), nil); !res.IsError {
+		if res := b["Read"].ExecuteCall(t.Context(), d, fmt.Sprintf(`{"path":%q}`, bad), nil); !res.IsError {
 			t.Fatalf("expected rejection for %s", bad)
 		}
 	}
 
-	ed := b["edit"].ExecuteCall(t.Context(), d, `{"path":"a.txt","edits":[{"oldText":"alpha","newText":"ALPHA"},{"oldText":"gamma","newText":"GAMMA"}]}`, nil)
+	ed := b["Edit"].ExecuteCall(t.Context(), d, `{"path":"a.txt","edits":[{"oldText":"alpha","newText":"ALPHA"},{"oldText":"gamma","newText":"GAMMA"}]}`, nil)
 	if ed.IsError {
 		t.Fatalf("multi edit failed: %+v", ed)
 	}
@@ -116,7 +116,7 @@ func TestSkillsReadAndMultiEdit(t *testing.T) {
 func TestPiStyleEditToleranceBOMCRLFFuzzyAndOverlap(t *testing.T) {
 	d := t.TempDir()
 	b := Builtins(Options{})
-	edit := b["edit"]
+	edit := b["Edit"]
 
 	p := filepath.Join(d, "win.txt")
 	orig := "\ufefffirst line\r\nsecond \"quoted\" line   \r\nthird line\r\n"
@@ -152,11 +152,11 @@ func TestBuiltinsEditLimitCaps(t *testing.T) {
 	d := t.TempDir()
 	b := Builtins(Options{})
 	big := strings.Repeat("a", maxWriteBytes+1)
-	if _, err := b["write"].Execute(t.Context(), d, fmt.Sprintf(`{"path":"big.txt","content":%q}`, big), nil); err == nil {
+	if _, err := b["Write"].Execute(t.Context(), d, fmt.Sprintf(`{"path":"big.txt","content":%q}`, big), nil); err == nil {
 		t.Fatal("write over 1 MiB should fail")
 	}
 	os.WriteFile(filepath.Join(d, "big.txt"), []byte(big), 0o600)
-	if _, err := b["edit"].Execute(t.Context(), d, `{"path":"big.txt","edits":[{"oldText":"a","newText":"b"}]}`, nil); err == nil {
+	if _, err := b["Edit"].Execute(t.Context(), d, `{"path":"big.txt","edits":[{"oldText":"a","newText":"b"}]}`, nil); err == nil {
 		t.Fatal("edit on >1 MiB file should fail")
 	}
 }
@@ -172,7 +172,7 @@ func TestPreviewEditMatchesExecute(t *testing.T) {
 	if e != nil || planned != "first\r\nnext\r\nnext\r\n" {
 		t.Fatal(planned, e)
 	}
-	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), d, raw, nil)
+	res := Builtins(Options{})["Edit"].ExecuteCall(t.Context(), d, raw, nil)
 	if res.IsError {
 		t.Fatalf("edit failed: %+v", res)
 	}

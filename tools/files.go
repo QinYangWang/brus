@@ -417,23 +417,21 @@ func prepareEditArguments(args map[string]any) map[string]any {
 
 func editTool() agent.Tool {
 	return agent.Tool{
-		Name:        "edit",
-		Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+		Name:        "Edit",
+		Description: "Batch exact replacements in one file. Each oldText must be short, unique and non-overlapping in the original. Merge nearby changes.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
+				"path": map[string]any{"type": "string"},
 				"edits": map[string]any{
-					"type":        "array",
-					"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+					"type": "array",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"oldText": map[string]any{
-								"type":        "string",
-								"description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+								"type": "string",
 							},
-							"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
+							"newText": map[string]any{"type": "string"},
 						},
 						"required": []string{"oldText", "newText"},
 					},
@@ -441,11 +439,8 @@ func editTool() agent.Tool {
 			},
 			"required": []string{"path", "edits"},
 		},
-		Replay: agent.Verify,
-		Guidelines: []string{
-			"Use edit for targeted changes. Batch changes to one file in a single call.",
-			"Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
-		},
+		Replay:           agent.Verify,
+		Guidelines:       []string{"Use Edit instead of python/sed."},
 		PrepareArguments: prepareEditArguments,
 		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 			text, details, err := runEditFile(ctx, root, raw)

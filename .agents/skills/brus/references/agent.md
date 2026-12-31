@@ -2,6 +2,8 @@
 
 Part of the [brus skill](../SKILL.md). Related: [ai](ai.md), [tools](tools.md), [durable](durable.md).
 
+Tool descriptions and schemas travel in provider declarations only. BuildPromptSections keeps usage rules and custom guidelines without duplicating the tool list.
+
 One stateful `Agent` loop (`core_agent.go`, `core_loop.go`, `core_tools.go`, `core_types.go`, `tool.go`, `validate.go`, `gate.go`, `prompt.go`):
 
 - Construct with `NewAgent(opts AgentOptions) *Agent`. `AgentOptions` is fully typed (no `any` hooks): `Model ai.Model`, `StreamFn ai.StreamFunc` (defaults to `ai.Stream`), `SystemPrompt`, `ThinkingLevel`, `Tools []Tool`, `Messages []AgentMessage` (`type AgentMessage = ai.ChatMessage`), `Root`, `MaxOutputTokens`, `MaxTurns` (default `DefaultMaxTurns = 200`), `SessionID`, `ConvertToLLM`, `TransformContext`, `BeforeToolCall`, `AfterToolCall`, `PrepareRequest`, `PrepareNextTurn`, `SteeringMode`, `FollowUpMode` (`QueueOneAtATime` / `QueueAll`), `ToolExecution` (`ToolExecutionParallel` default / `ToolExecutionSequential`), `Approve`, `GetAPIKey`, `StreamOptions`.

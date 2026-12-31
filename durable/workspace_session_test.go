@@ -353,7 +353,7 @@ func TestEditMultipleEditsAndDynamicShellModes(t *testing.T) {
 	c := config(t)
 	os.WriteFile(filepath.Join(c.Roots["w"], "a.txt"), []byte("foo 1\nfoo 2\n"), 0o600)
 	c.Models["script"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("e1", "edit", `{"path":"a.txt","edits":[{"oldText":"foo 1","newText":"bar 1"},{"oldText":"foo 2","newText":"bar 2"}]}`),
+		call: callBlock("e1", "Edit", `{"path":"a.txt","edits":[{"oldText":"foo 1","newText":"bar 1"},{"oldText":"foo 2","newText":"bar 2"}]}`),
 	}).Stream)
 	r := start(t, c)
 	defer r.Close()
@@ -374,16 +374,16 @@ func TestEditMultipleEditsAndDynamicShellModes(t *testing.T) {
 	// 2. Dynamic Classify + SandboxWrite policy on a shell-like tool.
 	c2 := config(t)
 	c2.Models["ro"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("s1", "bash", `{"command":"printf ok"}`),
+		call: callBlock("s1", "Bash", `{"command":"printf ok"}`),
 	}).Stream)
 	c2.Models["mut_ask"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("s2", "bash", `{"command":"touch created.txt"}`),
+		call: callBlock("s2", "Bash", `{"command":"touch created.txt"}`),
 	}).Stream)
 	c2.Models["mut_write"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("s3", "bash", `{"command":"touch auto.txt"}`),
+		call: callBlock("s3", "Bash", `{"command":"touch auto.txt"}`),
 	}).Stream)
 	c2.Models["danger_write"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("s4", "bash", `{"command":"curl https://example.com"}`),
+		call: callBlock("s4", "Bash", `{"command":"curl https://example.com"}`),
 	}).Stream)
 	r2 := start(t, c2)
 	defer r2.Close()

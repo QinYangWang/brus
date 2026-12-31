@@ -11,11 +11,8 @@ import (
 
 	"github.com/QinYangWang/brus/client"
 	"github.com/QinYangWang/brus/components"
-	"github.com/QinYangWang/brus/components/action"
-	"github.com/QinYangWang/brus/components/display"
 	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/durable"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -81,6 +78,7 @@ func (a *app) isActiveSession() bool {
 
 func (a *app) prompt() {
 	a.init()
+	a.watchWorkspaceGit(false)
 	opts := a.promptOptions()
 	components.PromptInput(a.inputSig, opts)
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
@@ -343,41 +341,160 @@ func (a *app) promptOptions() components.PromptOptions {
 		},
 	}
 
-	opts.HeaderVisible = func() bool {
+	wsLabel := func() string {
+		a.rev.Get()
+		if len(a.info.Workspaces) > 0 {
+			idx := a.workspace
+			if idx < 0 || idx >= len(a.info.Workspaces) {
+				idx = 0
+			}
+			if name := a.info.Workspaces[idx]; name != "" {
+				return name
+			}
+		}
+		if a.sessionProject != "" {
+			return a.sessionProject
+		}
+		return a.tr("chooseProject")
+	}
+	hostLabel := func() string {
+		a.rev.Get()
+		if name := a.hostName(a.host); name != "" {
+			return name
+		}
+		return a.tr("hostLocal")
+	}
+	menuDisabled := func() bool {
+		a.rev.Get()
+		return a.busy || a.picking
+	}
+
+	opts.FooterVisible = func() bool {
 		a.rev.Get()
 		return a.snap.Session.ID == ""
 	}
-	opts.Header = func() {
-		ui.Dynamic(func() {
-			a.rev.Get()
-			hostLabel := a.hostName(a.host)
-			if hostLabel == "" {
-				hostLabel = a.tr("hostLocal")
-			}
-			if len(a.targets) > 1 {
-				action.Button(hostLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Device}).Style(style.Height(24), style.Padding(0, 6), style.FontSize(12.5), style.TextColor(style.Palette.Text)).Disabled(a.busy || a.picking).OnClick(func() { a.show("add-project") })
-			} else {
-				ui.Row().Style(style.Height(24), style.Align(style.Center), style.Gap(5), style.Padding(0, 4)).Children(func() {
-					display.IconMuted(lucide.Device, 14)
-					display.Text(hostLabel).Style(style.FontSize(12.5), style.TextColor(style.Palette.Text))
-				})
-			}
-
-			wsName := ""
-			if len(a.info.Workspaces) > 0 {
-				idx := a.workspace
-				if idx < 0 || idx >= len(a.info.Workspaces) {
-					idx = 0
+	opts.Footer = func() {
+		components.MenuPicker(components.MenuPickerProps{
+			LabelFunc: hostLabel,
+			Icon:      lucide.Device,
+			ItemIcon:  lucide.Device,
+			Tooltip:   a.tr("switchDeviceSection"),
+			Disabled:  menuDisabled,
+			State:     &a.machineMenu,
+			OnOpen: func() {
+				a.projectMenu.Close()
+				st := &a.promptState
+				if st.Open != nil {
+					st.Open.Set(false)
 				}
-				wsName = a.info.Workspaces[idx]
-			}
-			projLabel := wsName
-			if projLabel == "" {
-				projLabel = a.tr("chooseProject")
-			}
-			action.Button(projLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Icon: lucide.Folder}).Style(style.Height(24), style.Padding(0, 6), style.MaxWidth(180), style.Shrink(1), style.MinWidth(44), style.FontSize(12.5), style.TextColor(style.Palette.TextMuted)).Tooltip(a.tr("chooseProjectTip") + wsName).Disabled(a.busy || a.picking).OnClick(func() { a.show("choose-project") })
-
+			},
+			ItemsFunc: func() []components.MenuPickerItem {
+				a.rev.Get()
+				ts := a.targetList()
+				out := make([]components.MenuPickerItem, 0, len(ts))
+				cur := a.host
+				if cur == "" && len(ts) > 0 {
+					cur = ts[0].Name
+				}
+				for _, t := range ts {
+					name := a.hostName(t.Name)
+					if name == "" {
+						name = t.Name
+					}
+					out = append(out, components.MenuPickerItem{Value: t.Name, Label: name, Checked: t.Name == cur})
+				}
+				return out
+			},
+			OnPick: func(value string) {
+				for _, t := range a.targetList() {
+					if t.Name == value {
+						a.switchTarget(t)
+						return
+					}
+				}
+			},
+			Text: components.MenuPickerText{
+				SearchPlaceholder: a.tr("phDevices"),
+				SearchLabel:       a.tr("phDevices"),
+				Empty:             a.tr("noMatches"),
+			},
+			Width:           264,
+			TriggerMaxWidth: 200,
 		})
+
+		components.MenuPicker(components.MenuPickerProps{
+			LabelFunc: wsLabel,
+			Icon:      lucide.Folder,
+			ItemIcon:  lucide.Folder,
+			Tooltip:   a.tr("chooseProjectTip") + wsLabel(),
+			Disabled:  menuDisabled,
+			State:     &a.projectMenu,
+			OnOpen: func() {
+				a.machineMenu.Close()
+				st := &a.promptState
+				if st.Open != nil {
+					st.Open.Set(false)
+				}
+			},
+			ItemsFunc: func() []components.MenuPickerItem {
+				a.rev.Get()
+				cur := wsLabel()
+				out := make([]components.MenuPickerItem, 0, len(a.info.Workspaces))
+				for _, ws := range a.info.Workspaces {
+					out = append(out, components.MenuPickerItem{Value: ws, Label: ws, Checked: ws == cur})
+				}
+				return out
+			},
+			OnPick: func(value string) {
+				a.choose(value, true)
+				a.navigate(navLocation{fresh: true, workspace: value}, false)
+			},
+			ActionsFunc: func() []components.MenuPickerAction {
+				return []components.MenuPickerAction{
+					{
+						Label: a.tr("createProject"),
+						Icon:  lucide.FolderPlus,
+						Run: func() {
+							a.openCreateProjectDialog()
+						},
+					},
+					{
+						Label: a.tr("chooseLocalFolder"),
+						Icon:  lucide.Folder,
+						Run: func() {
+							a.pickLocalProjectFolder()
+						},
+					},
+				}
+			},
+			Text: components.MenuPickerText{
+				SearchPlaceholder: a.tr("phWorkspaces"),
+				SearchLabel:       a.tr("phWorkspaces"),
+				Empty:             a.tr("noProjectFound"),
+			},
+			Width:           280,
+			TriggerMaxWidth: 200,
+		})
+	}
+
+	opts.BranchFunc = func() string {
+		a.rev.Get()
+		if a.sideGit != nil {
+			return a.sideGit.Branch
+		}
+		return ""
+	}
+	opts.ProjectFunc = func() string { return wsLabel() }
+	opts.AttachmentsFunc = func() []components.PromptAttachment {
+		a.rev.Get()
+		out := make([]components.PromptAttachment, 0, len(a.files)+len(a.images))
+		for _, f := range a.files {
+			out = append(out, components.PromptAttachment{Name: f.name})
+		}
+		for _, im := range a.images {
+			out = append(out, components.PromptAttachment{Name: im.name, Kind: components.AttachmentImage, Data: im.data})
+		}
+		return out
 	}
 
 	return opts

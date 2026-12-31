@@ -23,7 +23,7 @@ func TestSummaryActivityLifecycle(t *testing.T) {
 		switch ai.MessageText(q.Messages[len(q.Messages)-1]) {
 		case "start":
 			m.StopReason = ai.StopToolUse
-			m.Content = []ai.ContentBlock{callMsg("agent", "delegate", `{"prompt":"Check retries","background":true}`), callMsg("job", "bash", `{"command":"sleep 60","background":true}`)}
+			m.Content = []ai.ContentBlock{callMsg("agent", "Agent", `{"prompt":"Check retries","background":true}`), callMsg("job", "Bash", `{"command":"sleep 60","background":true}`)}
 		case "Check retries":
 			<-ctx.Done()
 			return ai.NewImmediateAssistantStream(m, ctx.Err())
@@ -31,7 +31,7 @@ func TestSummaryActivityLifecycle(t *testing.T) {
 		return ai.NewImmediateAssistantStream(m, nil)
 	}
 	ts := tools.Builtins(tools.Options{})
-	ts["delegate"] = tools.Delegate()
+	ts["Agent"] = tools.Delegate()
 	r, err := durable.Open(durable.Config{Path: ":memory:", Roots: map[string]string{"demo": t.TempDir()}, Tools: ts, Workers: 4, Models: map[string]durable.ModelEndpoint{"test": {Model: ai.Model{ID: "test", API: ai.APIOpenAICompletions}, Stream: stream}}})
 	if err != nil {
 		t.Fatal(err)

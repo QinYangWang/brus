@@ -178,7 +178,7 @@ func TestEditPreviewErrorReturnsToolErrorAndSelfHeals(t *testing.T) {
 	p := filepath.Join(c.Roots["w"], "f.txt")
 	os.WriteFile(p, []byte("hello world\n"), 0o600)
 
-	prov := &sequenceProvider{results: []ai.AssistantMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("bad", "edit", `{"path":"f.txt","edits":[{"oldText":"missing","newText":"new"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("good", "edit", `{"path":"f.txt","edits":[{"oldText":"hello","newText":"HELLO"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("fixed")}, StopReason: ai.StopStop}}}
+	prov := &sequenceProvider{results: []ai.AssistantMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("bad", "Edit", `{"path":"f.txt","edits":[{"oldText":"missing","newText":"new"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("good", "Edit", `{"path":"f.txt","edits":[{"oldText":"hello","newText":"HELLO"}]}`)}, StopReason: ai.StopToolUse}, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("fixed")}, StopReason: ai.StopStop}}}
 	c.Models["seq"] = streamEndpoint(prov.Stream)
 	r := start(t, c)
 	defer r.Close()
@@ -196,7 +196,7 @@ func TestEditPreviewErrorReturnsToolErrorAndSelfHeals(t *testing.T) {
 
 func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 	c := config(t)
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	var mu sync.Mutex
 	var childSawDelegate bool
 	childTurns := 0
@@ -212,7 +212,7 @@ func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 		if isChildReq {
 			mu.Lock()
 			for _, tl := range ai.GetCurrentTools(q.Messages) {
-				if tl.Name == "delegate" {
+				if tl.Name == "Agent" {
 					childSawDelegate = true
 				}
 			}
@@ -221,7 +221,7 @@ func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 			mu.Unlock()
 			if n == 1 {
 				// Even if a model forces a nested delegate call, child must get a tool error, not fail.
-				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("nd", "delegate", `{"prompt":"nested"}`)}, StopReason: ai.StopToolUse}, nil
+				return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("nd", "Agent", `{"prompt":"nested"}`)}, StopReason: ai.StopToolUse}, nil
 			}
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("child ok")}, StopReason: ai.StopStop}, nil
 		}
@@ -230,7 +230,7 @@ func TestChildSessionCropsDelegateAndHandlesNestedCall(t *testing.T) {
 		n := parentTurns
 		mu.Unlock()
 		if n == 1 {
-			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "delegate", `{"prompt":"subtask"}`)}, StopReason: ai.StopToolUse}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "Agent", `{"prompt":"subtask"}`)}, StopReason: ai.StopToolUse}, nil
 		}
 		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("parent done")}, StopReason: ai.StopStop}, nil
 	})
@@ -396,7 +396,7 @@ func TestDoomLoopDetectionNudgesAndStops(t *testing.T) {
 		if len(ai.GetCurrentTools(q.Messages)) == 0 {
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("stopped repeated loop")}, StopReason: ai.StopStop}, nil
 		}
-		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock(fmt.Sprintf("c%d", calls), "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, nil
+		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock(fmt.Sprintf("c%d", calls), "Read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -481,7 +481,7 @@ func TestReasoningReplayAndCachedInputAccounting(t *testing.T) {
 		}
 		mu.Unlock()
 		if n == 1 {
-			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.ThinkingBlock("first check demo"), callBlock("r1", "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 100, Output: 20, CachedInput: 60}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.ThinkingBlock("first check demo"), callBlock("r1", "Read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 100, Output: 20, CachedInput: 60}}, nil
 		}
 		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 140, Output: 10, CachedInput: 100}}, nil
 	})
@@ -541,7 +541,7 @@ func TestNativeWireReasoningContentReplay(t *testing.T) {
 
 func TestSessionGlobalUsageAccounting(t *testing.T) {
 	c := config(t)
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	c.Models["main-model"] = modelEndpointFunc(func(ctx context.Context, q ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		last := ""
 		if len(q.Messages) > 0 {
@@ -558,7 +558,7 @@ func TestSessionGlobalUsageAccounting(t *testing.T) {
 		case "run-fork":
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("fork done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 500, CachedInput: 100, Output: 50, CostUSD: 0.05}}, nil
 		case "delegate":
-			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "delegate", `{"prompt":"sub work","role":"researcher"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 10, CachedInput: 0, Output: 5, CostUSD: 0.001}}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("d1", "Agent", `{"prompt":"sub work","role":"researcher"}`)}, StopReason: ai.StopToolUse, Usage: ai.Usage{Input: 10, CachedInput: 0, Output: 5, CostUSD: 0.001}}, nil
 		default:
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("third done")}, StopReason: ai.StopStop, Usage: ai.Usage{Input: 20, CachedInput: 10, Output: 10, CostUSD: 0.002}}, nil
 		}
@@ -662,7 +662,7 @@ func TestCompactionFirstKeptAndRestartV7(t *testing.T) {
 				lastMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 				mu.Unlock()
 				if n == 1 {
-					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"target.go"}`)}, StopReason: ai.StopToolUse}, nil
+					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "Read", `{"path":"target.go"}`)}, StopReason: ai.StopToolUse}, nil
 				}
 				if n == 2 {
 					return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock(strings.Repeat("analysis padding ", 220))}, StopReason: ai.StopStop}, nil
@@ -817,7 +817,7 @@ func TestFailedAndCancelledRunEntriesSurviveContinuation(t *testing.T) {
 		if err := tx.QueryRow("SELECT id FROM run WHERE session=? ORDER BY rowid DESC LIMIT 1", id).Scan(&runID); err != nil {
 			return err
 		}
-		return (job{Session: id, Run: runID}).entry(tx, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("call_interrupted", "read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, 5, "tool_calls")
+		return (job{Session: id, Run: runID}).entry(tx, ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("call_interrupted", "Read", `{"path":"demo"}`)}, StopReason: ai.StopToolUse}, 5, "tool_calls")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +889,7 @@ func TestPiStyleSplitTurnAndMultiEpochCompaction(t *testing.T) {
 		if step <= 6 {
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock(fmt.Sprintf("call_%d", step),
 
-				"read", fmt.Sprintf(`{"path":"f%d.go"}`, step))}, StopReason: ai.StopToolUse}, nil
+				"Read", fmt.Sprintf(`{"path":"f%d.go"}`, step))}, StopReason: ai.StopToolUse}, nil
 		}
 		return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("all 6 modules refactored")}, StopReason: ai.StopStop}, nil
 	})

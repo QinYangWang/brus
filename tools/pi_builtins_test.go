@@ -30,29 +30,29 @@ func writeTestFile(t *testing.T, path, content string) {
 
 func TestBuiltinsRegistryAndPolicies(t *testing.T) {
 	b := Builtins(Options{})
-	if len(b) != 8 {
-		t.Fatalf("expected 8 built-in tools, got %d: %v", len(b), keysOf(b))
+	if len(b) != 7 {
+		t.Fatalf("expected 7 built-in tools, got %d: %v", len(b), keysOf(b))
 	}
-	for _, name := range []string{"read", "write", "edit", "grep", "find", "ls", "bash", "web_fetch"} {
+	for _, name := range []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebFetch"} {
 		tool, ok := b[name]
 		if !ok || tool.Name != name {
 			t.Fatalf("missing or mismatched tool %q: ok=%v", name, ok)
 		}
 	}
-	for _, name := range []string{"read", "grep", "find", "ls", "web_fetch"} {
+	for _, name := range []string{"Read", "Grep", "Glob", "WebFetch"} {
 		if p := b[name].PolicyFor(`{"path":"."}`); p != agent.Safe {
 			t.Fatalf("%s expected Safe policy, got %s", name, p)
 		}
 	}
-	for _, name := range []string{"write", "edit"} {
+	for _, name := range []string{"Write", "Edit"} {
 		if p := b[name].PolicyFor(`{"path":"a"}`); p != agent.Verify {
 			t.Fatalf("%s expected Verify policy, got %s", name, p)
 		}
 	}
-	if p := b["bash"].PolicyFor(`{"command":"pwd"}`); p != agent.Safe {
+	if p := b["Bash"].PolicyFor(`{"command":"pwd"}`); p != agent.Safe {
 		t.Fatalf("read-only bash should be Safe, got %s", p)
 	}
-	if p := b["bash"].PolicyFor(`{"command":"rm -rf out"}`); p != agent.Never {
+	if p := b["Bash"].PolicyFor(`{"command":"rm -rf out"}`); p != agent.Never {
 		t.Fatalf("mutating bash should be Never, got %s", p)
 	}
 }
@@ -60,7 +60,7 @@ func TestBuiltinsRegistryAndPolicies(t *testing.T) {
 func TestReadImagesAndResize(t *testing.T) {
 	ws := t.TempDir()
 	b := Builtins(Options{})
-	read := b["read"]
+	read := b["Read"]
 
 	pngPath := filepath.Join(ws, "pic.png")
 	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
@@ -163,7 +163,7 @@ func TestPiReadPaginationAndLimits(t *testing.T) {
 		fmt.Fprintf(&sb, "line-%04d\n", i)
 	}
 	writeTestFile(t, filepath.Join(ws, "big.txt"), sb.String())
-	read := Builtins(Options{})["read"]
+	read := Builtins(Options{})["Read"]
 
 	p1, err := read.Execute(t.Context(), ws, `{"path":"big.txt"}`, nil)
 	if err != nil {
@@ -224,7 +224,7 @@ func TestPiGrepFormatAndBoundaries(t *testing.T) {
 	writeTestFile(t, filepath.Join(ws, "ignored", "x.go"), "hit ignored\n")
 	writeTestFile(t, filepath.Join(ws, "skip.log"), "hit log\n")
 	writeTestFile(t, filepath.Join(ws, ".git", "config.go"), "hit git\n")
-	grep := Builtins(Options{})["grep"]
+	grep := Builtins(Options{})["Grep"]
 
 	reOut, err := grep.Execute(t.Context(), ws, `{"pattern":"a+b","path":"sub/a.go"}`, nil)
 	if err != nil || !strings.Contains(reOut.Content, "a.go:5: aaab") || strings.Contains(reOut.Content, "a+b\n") {
@@ -301,7 +301,7 @@ func TestPiGrepFormatAndBoundaries(t *testing.T) {
 	}
 }
 
-func TestPiFindAndLsParityAndBoundaries(t *testing.T) {
+func TestPiFindAndDirectoryReadParityAndBoundaries(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "src", "main.go"), "package main\n")
 	writeTestFile(t, filepath.Join(ws, "src", "lib.ts"), "export {}\n")
@@ -312,7 +312,7 @@ func TestPiFindAndLsParityAndBoundaries(t *testing.T) {
 	writeTestFile(t, filepath.Join(ws, "ignored", "skip.go"), "skip\n")
 	writeTestFile(t, filepath.Join(ws, ".git", "head.go"), "git\n")
 
-	find := Builtins(Options{})["find"]
+	find := Builtins(Options{})["Glob"]
 	out, err := find.Execute(t.Context(), ws, `{"pattern":"*.go"}`, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -342,45 +342,42 @@ func TestPiFindAndLsParityAndBoundaries(t *testing.T) {
 		t.Fatalf("find no-results = %q err=%v", noneOut.Content, err)
 	}
 
-	ls := Builtins(Options{})["ls"]
-	lsOut, err := ls.Execute(t.Context(), ws, `{}`, nil)
+	read := Builtins(Options{})["Read"]
+	lsOut, err := read.Execute(t.Context(), ws, `{"path":"."}`, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"src/", ".dotfile", ".gitignore", ".git/"} {
 		if !strings.Contains(lsOut.Content, want) {
-			t.Fatalf("ls missing %q: %q", want, lsOut.Content)
+			t.Fatalf("read missing %q: %q", want, lsOut.Content)
 		}
 	}
 	if strings.Index(lsOut.Content, ".dotfile") > strings.Index(lsOut.Content, "src/") {
-		t.Fatalf("ls should sort alphabetically: %q", lsOut.Content)
+		t.Fatalf("read should sort alphabetically: %q", lsOut.Content)
 	}
-	if subLs, err := ls.Execute(t.Context(), ws, `{"path":"src"}`, nil); err != nil || !strings.Contains(subLs.Content, "main.go") {
-		t.Fatalf("ls src dir failed: %q %v", subLs.Content, err)
+	if subLs, err := read.Execute(t.Context(), ws, `{"path":"src"}`, nil); err != nil || !strings.Contains(subLs.Content, "main.go") {
+		t.Fatalf("read src dir failed: %q %v", subLs.Content, err)
 	}
 	os.Mkdir(filepath.Join(ws, "emptydir"), 0o755)
-	if emptyOut, err := ls.Execute(t.Context(), ws, `{"path":"emptydir"}`, nil); err != nil || emptyOut.Content != "(empty directory)" {
-		t.Fatalf("empty ls = %q err=%v", emptyOut.Content, err)
+	if emptyOut, err := read.Execute(t.Context(), ws, `{"path":"emptydir"}`, nil); err != nil || emptyOut.Content != "(empty directory)" {
+		t.Fatalf("empty read = %q err=%v", emptyOut.Content, err)
 	}
-	limLs, err := ls.Execute(t.Context(), ws, `{"limit":1}`, nil)
+	limLs, err := read.Execute(t.Context(), ws, `{"path":".","limit":1}`, nil)
 	if err != nil || !strings.Contains(limLs.Content, "entries limit reached") {
-		t.Fatalf("ls limit notice missing: %q %v", limLs.Content, err)
+		t.Fatalf("read limit notice missing: %q %v", limLs.Content, err)
 	}
-	if _, err := ls.Execute(t.Context(), ws, `{"path":"src/main.go"}`, nil); err == nil || !strings.Contains(err.Error(), "Not a directory") {
-		t.Fatalf("ls on file should fail with Not a directory: %v", err)
+	if _, err := read.Execute(t.Context(), ws, `{"path":"src/main.go"}`, nil); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ls.Execute(t.Context(), ws, `{"path":"missing-dir"}`, nil); err == nil {
-		t.Fatal("ls missing dir should fail")
+	if _, err := read.Execute(t.Context(), ws, `{"path":"missing-dir"}`, nil); err == nil {
+		t.Fatal("read missing dir should fail")
 	}
 
 	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(ws, "outside-link")); err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range []agent.Tool{find, ls} {
-		for _, badPath := range []string{outside, "../..", "outside-link"} {
+	for _, tool := range []agent.Tool{find, read} {
+		for _, badPath := range []string{outside, "../.."} {
 			raw := fmt.Sprintf(`{"pattern":"*","path":%q}`, badPath)
-			if tool.Name == "ls" {
+			if tool.Name == "Read" {
 				raw = fmt.Sprintf(`{"path":%q}`, badPath)
 			}
 			if _, err := tool.Execute(t.Context(), ws, raw, nil); err == nil {
@@ -390,11 +387,24 @@ func TestPiFindAndLsParityAndBoundaries(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		raw := `{"pattern":"*"}`
-		if tool.Name == "ls" {
-			raw = `{}`
+		if tool.Name == "Read" {
+			raw = `{"path":"."}`
 		}
 		if _, err := tool.Execute(ctx, ws, raw, nil); err == nil {
 			t.Fatalf("%s ignored cancellation", tool.Name)
+		}
+	}
+}
+
+func TestFindAndReadRejectDirectorySymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws, "outside-link")); err != nil {
+		t.Fatal(err)
+	}
+	b := Builtins(Options{})
+	for name, raw := range map[string]string{"Glob": `{"path":"outside-link","pattern":"*"}`, "Read": `{"path":"outside-link"}`} {
+		if !b[name].ExecuteCall(t.Context(), ws, raw, nil).IsError {
+			t.Errorf("%s allowed symlink escape", name)
 		}
 	}
 }

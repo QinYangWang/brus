@@ -156,9 +156,9 @@ func TestCompactionTailRetentionFactsAndRunBoundary(t *testing.T) {
 		mu.Unlock()
 		switch n {
 		case 1:
-			return workflowCall("read", `{"path":"a.go"}`), nil
+			return workflowCall("Read", `{"path":"a.go"}`), nil
 		case 2:
-			return workflowCall("read", `{"path":"b.go"}`), nil
+			return workflowCall("Read", `{"path":"b.go"}`), nil
 		case 3:
 			// Finish Run 1 at ~2700 tokens (> 55% of 4000, < 4000 threshold).
 			return workflowDone("run 1 complete"), nil
@@ -311,7 +311,7 @@ func TestSessionWidePinsAndAnnotatedIDRecall(t *testing.T) {
 		}
 		switch n {
 		case 1:
-			return workflowCall("read", `{"path":"demo"}`)
+			return workflowCall("Read", `{"path":"demo"}`)
 		case 2:
 			return workflowCall("context", `{"action":"pin","query":"s.Padding order is top,right,bottom,left"}`)
 		case 3:
@@ -362,7 +362,7 @@ func TestSessionWidePinsAndAnnotatedIDRecall(t *testing.T) {
 	if !run2SawPin {
 		t.Fatal("expected session-wide pin from run 1 to persist into run 2")
 	}
-	if !strings.Contains(recallAnnotated, "[tool:read demo]") || !strings.Contains(recallAnnotated, "hello") {
+	if !strings.Contains(recallAnnotated, "[tool:Read demo]") || !strings.Contains(recallAnnotated, "hello") {
 		t.Fatalf("expected annotated tool origin in recall output, got %q", recallAnnotated)
 	}
 	if !strings.Contains(recallByID, "hello") {
@@ -383,11 +383,11 @@ func TestFormatOutputPreservesBatchReadAndBashHeadTail(t *testing.T) {
 	sRead := step{job: job{ID: "read-task", Session: "sess"}}
 	ctxRead, logRead := r.bindRuntime(t.Context(), sRead)
 	bigBatch := "--- \"a.go\" ---\n" + strings.Repeat("a", 18000) + "\n--- \"b.go\" ---\n" + strings.Repeat("b", 18000) + "\nTAIL_MARKER"
-	readTool := agent.Tool{Name: "read", Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
+	readTool := agent.Tool{Name: "Read", Replay: agent.Safe, Execute: func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
 		return toolResultFromText(bigBatch, nil)
 	}}
 	readRes := readTool.ExecuteCall(ctxRead, ".", `{}`, nil)
-	readText := r.formatToolOutput(logRead, "read", readRes.Content)
+	readText := r.formatToolOutput(logRead, "Read", readRes.Content)
 	if readText != bigBatch {
 		t.Fatalf("batch read output was unexpectedly truncated (%d vs %d bytes)", len(readText), len(bigBatch))
 	}
@@ -410,7 +410,7 @@ func TestFormatOutputPreservesBatchReadAndBashHeadTail(t *testing.T) {
 	}
 	bashTool := testBashTool()
 	bashRes := bashTool.ExecuteCall(ctxBash, ws, `{"command":"cat big.log"}`, nil)
-	msgBash := r.formatToolOutput(logBash, "bash", bashRes.Content)
+	msgBash := r.formatToolOutput(logBash, "Bash", bashRes.Content)
 	for _, want := range []string{"HEAD_START", "TAIL_END", "FAIL: TestHiddenInMiddle", "output id=bash-task"} {
 		if !strings.Contains(msgBash, want) {
 			t.Fatalf("bash FormatOutput missing %q:\n%s", want, msgBash)

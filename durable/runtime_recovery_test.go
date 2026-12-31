@@ -291,7 +291,7 @@ func TestBackgroundProcessCloseAndReopenRecovery(t *testing.T) {
 		if len(q.Messages) > 0 && q.Messages[len(q.Messages)-1].GetRole() == "toolResult" {
 			return workflowDone("waiting on job")
 		}
-		return workflowCall("bash", `{"command":"sleep 30","background":true}`)
+		return workflowCall("Bash", `{"command":"sleep 30","background":true}`)
 	})
 	r := start(t, c)
 	id, _ := submitWorkflow(t, r, "trust")
@@ -354,7 +354,7 @@ func TestInterruptedChildRecoveryLimitResumesParentOnce(t *testing.T) {
 			parentCalls.Add(1)
 			return workflowDone("parent resumed after child failure"), nil
 		}
-		return workflowCall("delegate", `{"prompt":"child job","role":"researcher"}`), nil
+		return workflowCall("Agent", `{"prompt":"child job","role":"researcher"}`), nil
 	})
 	r := start(t, c)
 	id, _ := submitWorkflow(t, r, "read")

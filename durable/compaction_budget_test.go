@@ -61,7 +61,7 @@ func TestCompactionBoundedAcrossEpochs(t *testing.T) {
 			res = withThinking(res, strings.Repeat("old-reasoning", 1000))
 			return res
 		case 4:
-			return workflowCall("read", `{"path":"demo"}`)
+			return workflowCall("Read", `{"path":"demo"}`)
 		case 5:
 			res := workflowDone("ok")
 			res.Usage = ai.Usage{Input: 25, Output: 9}
@@ -117,7 +117,7 @@ func TestHistoryCountsReasoningAndPreservesLargeToolResult(t *testing.T) {
 	c := workflowConfig(t, func(n int, q ai.TranscriptContext, opts ai.StreamOptions) ai.AssistantMessage {
 		switch n {
 		case 0:
-			return workflowCall("read", `{"path":"demo"}`)
+			return workflowCall("Read", `{"path":"demo"}`)
 		case 1:
 			if !(len(ai.GetCurrentTools(q.Messages)) == 0) {
 				t.Error("expected compaction")
@@ -166,7 +166,7 @@ func TestHistoryBudgetReplay(t *testing.T) {
 			if turns > 40 {
 				return workflowDone("done")
 			}
-			return workflowCall("read", fmt.Sprintf(`{"path":"file%d"}`, turns))
+			return workflowCall("Read", fmt.Sprintf(`{"path":"file%d"}`, turns))
 		})
 		c.CompactTokens = threshold
 		for i := 1; i <= 40; i++ {
@@ -243,7 +243,7 @@ func TestPriorRunUnsignedReasoningStripped(t *testing.T) {
 		turn++
 		switch turn {
 		case 1:
-			res := workflowCall("read", `{"path":"demo"}`)
+			res := workflowCall("Read", `{"path":"demo"}`)
 			res = withThinking(res, "RUN1-EPHEMERAL-THINKING")
 
 			return res
@@ -292,7 +292,7 @@ func TestCompactionDedupAndTailStripsReasoningAndClipsProse(t *testing.T) {
 		case 1:
 			return workflowCall("context", `{"action":"pin","query":"PINNED-INVARIANT"}`)
 		case 2:
-			return workflowCall("read", `{"path":"demo"}`)
+			return workflowCall("Read", `{"path":"demo"}`)
 		case 3:
 			res := workflowDone(verboseAssistant)
 			res = withThinking(res, strings.Repeat("tail-thought ", 100))
@@ -412,7 +412,7 @@ func TestPreCompactionTailKeepsAtomicMultiCallTurn(t *testing.T) {
 		}
 		turn++
 		if turn == 1 {
-			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "read", `{"path":"f1.go"}`), callBlock("c2", "read", `{"path":"f2.go"}`), callBlock("c3", "read", `{"path":"f3.go"}`)}, StopReason: ai.StopToolUse}, nil
+			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("c1", "Read", `{"path":"f1.go"}`), callBlock("c2", "Read", `{"path":"f2.go"}`), callBlock("c3", "Read", `{"path":"f3.go"}`)}, StopReason: ai.StopToolUse}, nil
 		}
 		postMsgs = append([]ai.ChatMessage(nil), q.Messages...)
 		return workflowDone("done"), nil

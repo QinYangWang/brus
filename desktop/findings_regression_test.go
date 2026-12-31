@@ -249,7 +249,7 @@ func TestBangShellEndToEndEmbeddedAndRemote(t *testing.T) {
 			r, err := durable.Open(durable.Config{
 				Path:  filepath.Join(t.TempDir(), "brus.db"),
 				Roots: map[string]string{"demo": ws},
-				Tools: map[string]agent.Tool{"bash": tools.Builtins(tools.Options{})["bash"]},
+				Tools: map[string]agent.Tool{"Bash": tools.Builtins(tools.Options{})["Bash"]},
 				Models: map[string]durable.ModelEndpoint{
 					"m1": {Model: ai.Model{ID: "m1", Name: "m1", API: ai.APIOpenAICompletions}, Stream: model.Stream},
 				},

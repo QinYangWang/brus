@@ -42,8 +42,8 @@ func TestMCP(t *testing.T) {
 
 func TestBashSandboxPolicyAndSession(t *testing.T) {
 	d := t.TempDir()
-	b := Builtins(Options{WorkspaceRoot: d})["bash"]
-	if b.Name != "bash" {
+	b := Builtins(Options{WorkspaceRoot: d})["Bash"]
+	if b.Name != "Bash" {
 		t.Fatalf("unexpected bash name %q", b.Name)
 	}
 	if p := b.PolicyFor(`{"command":"touch blocked.txt"}`); p == agent.Safe {
@@ -66,7 +66,7 @@ func TestBashStripsParentSecrets(t *testing.T) {
 	t.Setenv("BRUS_TOKEN", "super-secret-brus-token")
 	t.Setenv("OPENAI_API_KEY", "sk-super-secret-openai-key")
 
-	b := Builtins(Options{WorkspaceRoot: ws})["bash"]
+	b := Builtins(Options{WorkspaceRoot: ws})["Bash"]
 	if got := b.ExecuteCall(t.Context(), ws, `{"command":"printf ok"}`, nil).Content; got != "ok" {
 		t.Fatalf("expected ok, got %q", got)
 	}
@@ -157,7 +157,7 @@ func TestResolveShellWorkdirAllowsWorkspaceAbsAndBlocksEscape(t *testing.T) {
 }
 
 func TestBashSchemaTimeoutAndProcessGroupKill(t *testing.T) {
-	b := Builtins(Options{})["bash"]
+	b := Builtins(Options{})["Bash"]
 	props, ok := b.Parameters["properties"].(map[string]any)
 	if !ok {
 		t.Fatalf("unexpected bash schema: %+v", b.Parameters)
@@ -195,12 +195,12 @@ func TestBashBackgroundViaRuntimeHooks(t *testing.T) {
 			return "job-1 started", nil
 		},
 	}
-	res := Builtins(Options{})["bash"].ExecuteCall(WithRuntime(t.Context(), h), ws, `{"command":"sleep 10","background":true}`, nil)
+	res := Builtins(Options{})["Bash"].ExecuteCall(WithRuntime(t.Context(), h), ws, `{"command":"sleep 10","background":true}`, nil)
 	if res.IsError || !strings.Contains(res.Content, "job-1 started") || !strings.Contains(started, "sleep 10") {
 		t.Fatalf("unexpected background result: %+v started=%q", res, started)
 	}
 	// Without runtime Start hook background is refused.
-	noHook := Builtins(Options{})["bash"].ExecuteCall(t.Context(), ws, `{"command":"sleep 10","background":true}`, nil)
+	noHook := Builtins(Options{})["Bash"].ExecuteCall(t.Context(), ws, `{"command":"sleep 10","background":true}`, nil)
 	if !noHook.IsError {
 		t.Fatalf("expected background error without runtime Start, got %+v", noHook)
 	}

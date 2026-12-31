@@ -114,7 +114,7 @@ func testFileTools() map[string]agent.Tool {
 }
 
 func testBashTool() agent.Tool {
-	return tools.Builtins(tools.Options{})["bash"]
+	return tools.Builtins(tools.Options{})["Bash"]
 }
 
 func toolResultFromText(text string, err error) (agent.ToolResult, error) {

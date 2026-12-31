@@ -29,7 +29,7 @@ func ProtectedPathsGate(extra ...string) agent.ToolGate {
 		}
 	}
 	return func(_ context.Context, in agent.ToolGateInput) agent.ToolGateResult {
-		if in.ToolName != "write" && in.ToolName != "edit" {
+		if in.ToolName != "Write" && in.ToolName != "Edit" {
 			return agent.ToolGateResult{Decision: agent.GateAllow}
 		}
 		var a struct {

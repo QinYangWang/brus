@@ -14,9 +14,9 @@ func TestStopProcessIsolatedAndConcurrent(t *testing.T) {
 	c := workflowConfig(t, func(n int, _ ai.TranscriptContext, _ ai.StreamOptions) ai.AssistantMessage {
 		switch n {
 		case 0:
-			return workflowCall("bash", `{"command":"sleep 60","background":true}`)
+			return workflowCall("Bash", `{"command":"sleep 60","background":true}`)
 		case 1:
-			return workflowCall("bash", `{"command":"sleep 61","background":true}`)
+			return workflowCall("Bash", `{"command":"sleep 61","background":true}`)
 		default:
 			return workflowDone("done")
 		}
@@ -88,11 +88,11 @@ func TestProcessHistoryAcrossRunsAndRestart(t *testing.T) {
 	c := workflowConfig(t, func(_ int, q ai.TranscriptContext, _ ai.StreamOptions) ai.AssistantMessage {
 		switch ai.MessageText(q.Messages[len(q.Messages)-1]) {
 		case "workflow unique marker":
-			return workflowCall("bash", `{"command":"printf 'hello'","background":true}`)
+			return workflowCall("Bash", `{"command":"printf 'hello'","background":true}`)
 		case "second":
-			return workflowCall("bash", `{"command":"exit 7","background":true}`)
+			return workflowCall("Bash", `{"command":"exit 7","background":true}`)
 		case "foreground":
-			return workflowCall("bash", `{"command":"printf local"}`)
+			return workflowCall("Bash", `{"command":"printf local"}`)
 		}
 		return workflowDone("done")
 	})

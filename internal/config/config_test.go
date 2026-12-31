@@ -180,10 +180,10 @@ func TestLocalMinimalPiCoreToolset(t *testing.T) {
 	defer r.Close()
 
 	builtins := tools.Builtins(tools.Options{})
-	if len(builtins) != 8 {
-		t.Fatalf("expected 8 built-in tools, got %d", len(builtins))
+	if len(builtins) != 7 {
+		t.Fatalf("expected 7 built-in tools, got %d", len(builtins))
 	}
-	for _, want := range []string{"read", "write", "edit", "grep", "find", "ls", "bash", "web_fetch"} {
+	for _, want := range []string{"Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebFetch"} {
 		if _, ok := builtins[want]; !ok {
 			t.Fatalf("missing core tool %q", want)
 		}

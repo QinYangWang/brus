@@ -153,10 +153,10 @@ func local(magpieKey string) (*durable.Runtime, error) {
 	}
 	registry := tools.Builtins(tools.Options{SkillsDirs: allSkillDirs})
 	if settings.Delegate {
-		registry["delegate"] = tools.Delegate()
+		registry["Agent"] = tools.Delegate()
 	}
 	if settings.AskUser {
-		registry["ask_user"] = tools.AskUser()
+		registry["AskUserQuestion"] = tools.AskUser()
 	}
 	if settings.ComputerUse {
 		for k, v := range tools.Computer(nil) {

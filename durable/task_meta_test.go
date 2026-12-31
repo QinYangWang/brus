@@ -9,7 +9,7 @@ import (
 func TestSnapshotDelegateTaskMeta(t *testing.T) {
 	c := config(t)
 	c.Workers = 1
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -21,7 +21,7 @@ func TestSnapshotDelegateTaskMeta(t *testing.T) {
 	delegateCallID := ""
 	for _, entry := range s.Entries {
 		for _, call := range assistantToolCalls(entry.Message) {
-			if call.Name == "delegate" {
+			if call.Name == "Agent" {
 				delegateCallID = call.ID
 			}
 		}

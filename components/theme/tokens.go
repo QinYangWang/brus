@@ -104,6 +104,42 @@ type ColorTokens struct {
 	BorderSubtle   s.Color
 	BorderStrong   s.Color
 	BorderInverted s.Color
+
+	// Composer panel & context limits surfaces (BoardUI semantic tokens)
+	ComposerCard       s.Color
+	ComposerHover      s.Color
+	ComposerTab        s.Color
+	ComposerAdd        s.Color
+	ComposerAddHover   s.Color
+	ComposerTileBorder s.Color
+	CardEdge           s.Color
+	LimitsSurface      s.Color
+	LimitsHover        s.Color
+	SeparatorStrong    s.Color
+	LabelSecondary     s.Color
+	LabelTertiary      s.Color
+	PlaceholderHint    s.Color
+	IconOnSend         s.Color
+	AccentBlue         s.Color
+	AccentBlueTop      s.Color
+	AccentBlueBottom   s.Color
+	AccentBlueHoverTop s.Color
+	AccentBlueHoverBot s.Color
+	UploadRing         s.Color
+	RingTrack          s.Color
+	RingValue          s.Color
+	ChartTrack         s.Color
+	ChartCursor        s.Color
+	ChartBlue          s.Color
+	ChartPurple        s.Color
+	ChartPink          s.Color
+	ChartYellow        s.Color
+	ChartEmerald       s.Color
+	ChartSky           s.Color
+	ChartTeal          s.Color
+	BadgeNeutral       s.Color
+	BadgeNeutralIcon   s.Color
+	BadgeOnImage       s.Color
 }
 
 var Colors = ColorTokens{
@@ -174,7 +210,50 @@ var Colors = ColorTokens{
 	BorderSubtle:   s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(255, 255, 255, 0.055)),
 	BorderStrong:   s.LightDark(s.RGBA(0, 0, 0, 0.15), s.RGBA(255, 255, 255, 0.17)),
 	BorderInverted: s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")),
+
+	// Composer panel & context limits surfaces
+	ComposerCard:       s.LightDark(s.Hex("#ffffff"), s.Hex("#262626")),
+	ComposerHover:      s.LightDark(s.Hex("#f7f7f7"), s.RGBA(64, 64, 64, 0.6)),
+	ComposerTab:        s.LightDark(s.Hex("#ebebeb"), s.RGBA(64, 64, 64, 0.5)),
+	ComposerAdd:        s.LightDark(s.Hex("#ebebeb"), s.Hex("#404040")),
+	ComposerAddHover:   s.LightDark(s.Hex("#d4d4d4"), s.Hex("#525252")),
+	ComposerTileBorder: s.LightDark(s.Hex("#ebebeb"), s.RGBA(255, 255, 255, 0.14)),
+	CardEdge:           s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(255, 255, 255, 0.06)),
+	LimitsSurface:      s.LightDark(s.Hex("#f7f7f7"), s.Hex("#171717")),
+	LimitsHover:        s.LightDark(s.Hex("#ebebeb"), s.Hex("#262626")),
+	SeparatorStrong:    s.LightDark(s.Hex("#ebebeb"), s.RGBA(64, 64, 64, 0.6)),
+	LabelSecondary:     s.Hex("#737373"),
+	LabelTertiary:      s.LightDark(s.Hex("#a3a3a3"), s.Hex("#525252")),
+	PlaceholderHint:    s.LightDark(s.Hex("#a3a3a3"), s.Hex("#525252")),
+	IconOnSend:         s.Hex("#ffffff"),
+	AccentBlue:         s.Hex("#2b7fff"),
+	AccentBlueTop:      s.Hex("#2b7fff"),
+	AccentBlueBottom:   s.Hex("#155dfc"),
+	AccentBlueHoverTop: s.Hex("#3392ff"),
+	AccentBlueHoverBot: s.Hex("#2b7fff"),
+	UploadRing:         s.Hex("#3392ff"),
+	RingTrack:          s.Hex("#d4d4d4"),
+	RingValue:          s.Hex("#737373"),
+	ChartTrack:         s.LightDark(s.Hex("#ebebeb"), s.Hex("#262626")),
+	ChartCursor:        s.LightDark(s.Hex("#d4d4d4"), s.Hex("#404040")),
+	ChartBlue:          s.Hex("#3392ff"),
+	ChartPurple:        s.Hex("#c27aff"),
+	ChartPink:          s.Hex("#fb64b6"),
+	ChartYellow:        s.Hex("#fdc700"),
+	ChartEmerald:       s.Hex("#00d492"),
+	ChartSky:           s.Hex("#00bcff"),
+	ChartTeal:          s.Hex("#00d5be"),
+	BadgeNeutral:       s.LightDark(s.RGBA(235, 235, 235, 0.5), s.RGBA(38, 38, 38, 0.5)),
+	BadgeNeutralIcon:   s.Hex("#737373"),
+	BadgeOnImage:       s.RGBA(255, 255, 255, 0.5),
 }
+
+// ShadowComposer is BoardUI's raw Figma elevation on the radius-24 composer card:
+// shadow-[0_1px_0.5px_rgba(0,0,0,0.02),0_4px_2px_rgba(0,0,0,0.02)].
+var ShadowComposer = s.Shadow(
+	s.BoxShadow{Y: 1, Blur: 0.5, Color: s.RGBA(0, 0, 0, 0.02)},
+	s.BoxShadow{Y: 4, Blur: 2, Color: s.RGBA(0, 0, 0, 0.02)},
+)
 
 // Package-level shadow color tokens (allocated once).
 var (

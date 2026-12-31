@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var sendIcon = lucide.Send
+var sendIcon = lucide.ArrowUp
 
 type PromptRichText struct {
 	Toggle, Toolbar                string
@@ -63,10 +63,15 @@ type PromptOptions struct {
 	RecentModels                                          []string
 	RecentModelsFunc                                      func() []string
 	Context                                               *ContextMeterProps
+	AttachmentsFunc                                       func() []PromptAttachment
+	Branch, Project                                       string
+	BranchFunc, ProjectFunc                               func() string
 	OnModel                                               func(string)
 	OnEffort                                              func(string)
 	Header                                                func()
 	HeaderVisible                                         func() bool
+	Footer                                                func()
+	FooterVisible                                         func() bool
 	Leading                                               func()
 	Attach                                                func()
 	Remove                                                func(int)
@@ -137,43 +142,10 @@ func (o PromptOptions) fileItems() []string {
 	return o.FileItems
 }
 
-func attachmentChips(o PromptOptions) {
-	ui.Show(func() bool { return len(o.files()) > 0 }, func() {
-		layout.ScrollAreaMax(62).Children(func() {
-			ui.Dynamic(func() {
-				files := o.files()
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-					for i, name := range files {
-						i, name := i, name
-						ui.Row().Key(i).Style(
-							s.Height(25),
-							s.MaxWidth(220),
-							s.Padding(0, 7),
-							s.Gap(5),
-							s.Align(s.Center),
-							s.Radius(theme.RadiusMD),
-							s.Background(theme.Colors.Component),
-						).Children(func() {
-							ui.Icon(lucide.FileText).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted))
-							ui.Text(name).Style(s.FontSize(11.5), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
-							if o.Remove != nil {
-								prefix := o.RemovePrefix
-								if prefix == "" {
-									prefix = "Remove "
-								}
-								b := action.ButtonSlot(prefix+name, action.ButtonProps{Variant: action.Transparent, Size: action.SizeXS}).Style(s.Width(18), s.Height(18), s.Radius(theme.RadiusSM), s.Padding(0)).Disabled(o.isBusy)
-								b.Children(func() {
-									ui.Icon(lucide.Close).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
-								})
-								b.OnClick(func() { o.Remove(i) })
-							}
-						})
-					}
-				})
-			})
-		})
-	})
-}
+var (
+	sendButtonGradient      = ui.LinearGradient{From: theme.Colors.AccentBlueTop, To: theme.Colors.AccentBlueBottom, Angle: 180}
+	sendButtonGradientHover = ui.LinearGradient{From: theme.Colors.AccentBlueHoverTop, To: theme.Colors.AccentBlueHoverBot, Angle: 180}
+)
 
 func filePicker(
 	anchor ui.Element,
@@ -325,8 +297,14 @@ func PromptInput(draft *ui.Signal[string], o PromptOptions) {
 		actionSt = &ComposerActionsState{}
 	}
 	actionSt.init()
+	hasAttachments := func() bool {
+		if o.AttachmentsFunc != nil {
+			return len(o.AttachmentsFunc()) > 0
+		}
+		return len(o.files()) > 0
+	}
 	canSend := func(text string) bool {
-		return !o.isBusy() && !o.isDisabled() && o.Submit != nil && (strings.TrimSpace(text) != "" || len(o.files()) > 0)
+		return !o.isBusy() && !o.isDisabled() && o.Submit != nil && (strings.TrimSpace(text) != "" || hasAttachments())
 	}
 	closeMenus := func() {
 		st.Open.Set(false)
@@ -339,6 +317,15 @@ func PromptInput(draft *ui.Signal[string], o PromptOptions) {
 		}
 		if o.HeaderVisible != nil {
 			return o.HeaderVisible()
+		}
+		return true
+	}
+	showFooter := func() bool {
+		if o.Footer == nil {
+			return false
+		}
+		if o.FooterVisible != nil {
+			return o.FooterVisible()
 		}
 		return true
 	}
@@ -380,425 +367,522 @@ func PromptInput(draft *ui.Signal[string], o PromptOptions) {
 	}
 	actLabels := o.actionLabels()
 
+	branchFn := func() string {
+		if o.BranchFunc != nil {
+			return o.BranchFunc()
+		}
+		return o.Branch
+	}
+	projectFn := func() string {
+		if o.ProjectFunc != nil {
+			return o.ProjectFunc()
+		}
+		return o.Project
+	}
+	showStatusTab := func() bool {
+		return showFooter() || o.Context != nil || branchFn() != "" || projectFn() != ""
+	}
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 		ui.Show(showHeader, func() {
-			ui.Box().Style(s.Width(s.Fill), s.Padding(0, 14), s.Margin(0, 0, -14, 0)).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(0, 14, 6, 14)).Children(func() {
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(6, 12, 18, 12),
+					s.Padding(6, 12),
 					s.Gap(10),
 					s.Align(s.Center),
 					s.Radius(theme.Radius3XL),
-					s.Background(theme.Colors.Card),
+					s.Background(theme.Colors.ComposerCard),
 					s.BorderWidth(1),
 					s.BorderColor(theme.Colors.BorderSubtle),
 				).Children(o.Header)
 			})
 		})
 
+		// ComposerStatusTab: 34px grey strip inset 28px on each side, rounded 16
+		// at the top only, hanging flush off the card's top edge.
+		ui.Show(showStatusTab, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(0, 28)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Height(34),
+					s.Padding(4, 8),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(12),
+					s.Radius(16, 16, 0, 0),
+					s.Background(theme.Colors.ComposerTab),
+				).Children(func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(12)).Children(func() {
+						ui.Show(func() bool { return branchFn() != "" }, func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.MaxWidth(180), s.NoShrink(true)).Children(func() {
+								ui.Icon(lucide.Git).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(theme.Colors.LabelSecondary))
+								ui.Text(branchFn).Style(s.FontSize(13), s.FixedLineHeight(18), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.MaxLines(1), s.Ellipsis("…"), s.MinWidth(0))
+							})
+						})
+						ui.Show(showFooter, func() {
+							if o.Footer != nil {
+								o.Footer()
+							}
+						}, func() {
+							ui.Show(func() bool { return projectFn() != "" }, func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0)).Children(func() {
+									ui.Icon(lucide.Folder).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(theme.Colors.LabelSecondary))
+									ui.Text(projectFn).Style(s.FontSize(13), s.FixedLineHeight(18), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.MaxLines(1), s.Ellipsis("…"), s.MinWidth(0))
+								})
+							})
+						})
+					})
+					if o.Context != nil {
+						ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							cp := *o.Context
+							cp.Open = st.ContextOpen
+							cp.Expanded = st.ContextExpanded
+							ContextMeter(cp)
+						})
+					}
+				})
+			})
+		})
+
+		// ComposerPanel card: radius 24, primary surface, p-2.5 (10px), no border,
+		// BoardUI's raw two-layer 2% shadow.
 		card := ui.Column().Style(
 			s.Width(s.Fill),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(theme.Colors.BorderDefault),
-			s.Radius(theme.Radius4XL),
-			s.Padding(12, 14, 10, 14),
-			s.Gap(8),
-			s.FocusWithin(s.BorderColor(theme.Colors.BorderStrong)),
+			s.Background(theme.Colors.ComposerCard),
+			s.Radius(theme.Radius5XL),
+			s.Padding(10),
+			s.Gap(0),
+			theme.ShadowComposer,
 		)
 		card.Children(func() {
-			attachmentChips(o)
+			attachmentTiles(o, st)
 
-			var input *ui.TextAreaElement
-			var inputEl ui.Element
-			focusInput := func() {
-				if inputEl.Valid() {
-					inputEl.Focus()
+			ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0), s.Gap(20)).Children(func() {
+				var input *ui.TextAreaElement
+				var inputEl ui.Element
+				focusInput := func() {
+					if inputEl.Valid() {
+						inputEl.Focus()
+					}
 				}
-			}
-			clearAction := func() {
-				tokenStart := actionSt.TokenStart.Peek()
-				actionSt.Open.Set(false)
-				if tokenStart >= 0 {
-					_, tokenEnd, ok := inlineSlashToken(draft.Peek(), tokenStart)
-					if ok {
-						if input != nil {
-							input.ReplaceText(tokenStart, tokenEnd, "")
-							input.SetTextSelection(tokenStart, tokenStart)
-						} else {
-							r := []rune(draft.Peek())
-							draft.Set(string(r[:tokenStart]) + string(r[tokenEnd:]))
+				clearAction := func() {
+					tokenStart := actionSt.TokenStart.Peek()
+					actionSt.Open.Set(false)
+					if tokenStart >= 0 {
+						_, tokenEnd, ok := inlineSlashToken(draft.Peek(), tokenStart)
+						if ok {
+							if input != nil {
+								input.ReplaceText(tokenStart, tokenEnd, "")
+								input.SetTextSelection(tokenStart, tokenStart)
+							} else {
+								r := []rune(draft.Peek())
+								draft.Set(string(r[:tokenStart]) + string(r[tokenEnd:]))
+							}
 						}
 					}
 				}
-			}
-			pickAction := func(it ComposerAction) {
-				if o.OnInlineInsert != nil {
-					if text, ok := o.OnInlineInsert(it.ID); ok {
-						actionSt.Open.Set(false)
-						if input != nil {
-							runes := []rune(draft.Peek())
-							input.ReplaceText(0, len(runes), text)
-							pos := len([]rune(text))
-							input.SetTextSelection(pos, pos)
-						} else {
-							draft.Set(text)
+				pickAction := func(it ComposerAction) {
+					if o.OnInlineInsert != nil {
+						if text, ok := o.OnInlineInsert(it.ID); ok {
+							actionSt.Open.Set(false)
+							if input != nil {
+								runes := []rune(draft.Peek())
+								input.ReplaceText(0, len(runes), text)
+								pos := len([]rune(text))
+								input.SetTextSelection(pos, pos)
+							} else {
+								draft.Set(text)
+							}
+							focusInput()
+							return
 						}
-						focusInput()
+					}
+					beforePickText := draft.Peek()
+					clearAction()
+					if o.OnAction != nil {
+						o.OnAction(it.ID)
+					}
+					if input != nil {
+						now := draft.Peek()
+						if now != beforePickText {
+							input.ReplaceText(0, len([]rune(beforePickText)), now)
+						}
+						pos := len([]rune(now))
+						input.SetTextSelection(pos, pos)
+					}
+					focusInput()
+				}
+				wrapSelection := func(before, after, placeholder string) {
+					if input == nil || o.isBusy() {
 						return
 					}
-				}
-				beforePickText := draft.Peek()
-				clearAction()
-				if o.OnAction != nil {
-					o.OnAction(it.ID)
-				}
-				if input != nil {
-					now := draft.Peek()
-					if now != beforePickText {
-						input.ReplaceText(0, len([]rune(beforePickText)), now)
-					}
-					pos := len([]rune(now))
-					input.SetTextSelection(pos, pos)
-				}
-				focusInput()
-			}
-			wrapSelection := func(before, after, placeholder string) {
-				if input == nil || o.isBusy() {
-					return
-				}
-				runes := []rune(draft.Peek())
-				start, end := input.TextSelection()
-				start = max(0, min(start, len(runes)))
-				end = max(start, min(end, len(runes)))
-				sel := string(runes[start:end])
-				if sel == "" {
-					sel = placeholder
-				}
-				repl := before + sel + after
-				input.ReplaceText(start, end, repl)
-				selStart := start + len([]rune(before))
-				input.SetTextSelection(selStart, selStart+len([]rune(sel)))
-				focusInput()
-			}
-			insertToken := func(token string) {
-				if input != nil {
 					runes := []rune(draft.Peek())
 					start, end := input.TextSelection()
 					start = max(0, min(start, len(runes)))
 					end = max(start, min(end, len(runes)))
-					input.ReplaceText(start, end, token)
-					pos := start + len([]rune(token))
-					input.SetTextSelection(pos, pos)
+					sel := string(runes[start:end])
+					if sel == "" {
+						sel = placeholder
+					}
+					repl := before + sel + after
+					input.ReplaceText(start, end, repl)
+					selStart := start + len([]rune(before))
+					input.SetTextSelection(selStart, selStart+len([]rune(sel)))
 					focusInput()
-					return
 				}
-				draft.Set(draft.Peek() + token)
-			}
-
-			ui.Show(func() bool { return st.Rich.Get() }, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
-					action.IconButton(lucide.Bold, richLabels.Bold, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Bold}).OnClick(func() {
-						wrapSelection("**", "**", "text")
-					})
-					action.IconButton(lucide.Italic, richLabels.Italic, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Italic}).OnClick(func() {
-						wrapSelection("*", "*", "text")
-					})
-					action.IconButton(lucide.Code, richLabels.Code, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Code}).OnClick(func() {
-						wrapSelection("`", "`", "code")
-					})
-					action.IconButton(lucide.Link, richLabels.Link, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Link}).OnClick(func() {
-						wrapSelection("[", "](https://)", "link")
-					})
-					action.IconButton(lucide.List, richLabels.List, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.List}).OnClick(func() {
-						wrapSelection("- ", "", "item")
-					})
-				})
-			})
-
-			pasteCtx := ui.Current()
-			input = ui.TextAreaBase(draft).Placeholder(o.Placeholder).Lines(1, 6).ReadOnly(o.isBusy).OnPaste(func(text string) bool {
-				if o.OnImagePaste == nil || pasteCtx == nil {
-					return false
-				}
-				b, err := pasteCtx.Clipboard().Data(transfer.PNG).Read(transfer.PNG)
-				if err != nil || len(b) == 0 {
-					return false
-				}
-				return o.OnImagePaste(b)
-			}).OnTextKey(func(k ui.TextKey) bool {
-				if input != nil && input.Composing() {
-					return false
-				}
-				if k.Mods == ui.Alt {
-					if k.Key == ui.KeyEnter && o.OnFollowUp != nil {
-						closeMenus()
-						o.OnFollowUp()
-						return true
-					}
-					if k.Key == ui.KeyUp && o.OnTakeBack != nil {
-						closeMenus()
-						o.OnTakeBack()
-						return true
-					}
-				}
-				if actionSt.Open.Peek() {
-					list := filterComposerActions(o.actions(), actionSt.Query.Peek())
-					switch k.Key {
-					case ui.KeyHome, ui.KeyLeft, ui.KeyRight, ui.KeyEnd:
-						actionSt.Open.Set(false)
-						return false
-					case ui.KeyEscape:
-						clearAction()
-						return true
-					case ui.KeyUp, ui.KeyDown:
-						if k.Mods == 0 && len(list) > 0 {
-							stepComposerActionIndex(actionSt, len(list), k.Key)
-							return true
-						}
-					case ui.KeyEnter:
-						if k.Mods == 0 {
-							if len(list) > 0 {
-								pickAction(list[max(0, min(actionSt.Index.Peek(), len(list)-1))])
-								return true
-							}
-							actionSt.Open.Set(false)
-						}
-					}
-				}
-				if k.Key == ui.KeyEscape {
-					if actionSt.Open.Peek() {
-						actionSt.Open.Set(false)
-						return true
-					}
-					if st.Mention.Open.Peek() {
-						st.Mention.Open.Set(false)
-						return true
-					}
-					if st.Open.Peek() {
-						st.Open.Set(false)
-						return true
-					}
-				}
-				if k.Key == ui.KeyEnter {
-					if st.Rich.Peek() {
-						if k.Mods == ui.Cmd || k.Mods == ui.Ctrl {
-							if text := k.Text(); canSend(text) {
-								o.Submit(text)
-								closeMenus()
-							}
-							return true
-						}
-						// Rich mode: plain or Shift+Enter inserts a newline.
-						return false
-					}
-					if k.Mods == 0 || k.Mods == ui.Cmd || k.Mods == ui.Ctrl {
-						if text := k.Text(); canSend(text) {
-							o.Submit(text)
-							closeMenus()
-						}
-						return true
-					}
-				}
-				return false
-			})
-			inputEl = input.Label(o.Label).Style(s.Padding(2, 2), s.FontSize(14), s.Width(s.Fill))
-			if o.Focus {
-				inputEl.AutoFocus()
-			}
-			if o.FocusSignal != nil {
-				ui.Watch(o.FocusSignal.Get, func(v, prev int) {
-					if v != prev {
+				insertToken := func(token string) {
+					if input != nil {
+						runes := []rune(draft.Peek())
+						start, end := input.TextSelection()
+						start = max(0, min(start, len(runes)))
+						end = max(start, min(end, len(runes)))
+						input.ReplaceText(start, end, token)
+						pos := start + len([]rune(token))
+						input.SetTextSelection(pos, pos)
 						focusInput()
-					}
-				})
-			}
-
-			triggering := false
-			ui.Watch(draft.Get, func(cur, prev string) {
-				if triggering || !inputEl.Focused() || input.Composing() || o.isBusy() {
-					return
-				}
-				if st.Mention.Open.Peek() || actionSt.Open.Peek() {
-					return
-				}
-				curRunes, prevRunes := []rune(cur), []rune(prev)
-				if o.hasActions() && strings.HasPrefix(strings.TrimLeftFunc(cur, unicode.IsSpace), "/") {
-					start := len(curRunes) - len([]rune(strings.TrimLeftFunc(cur, unicode.IsSpace)))
-					q, end, ok := inlineSlashToken(cur, start)
-					pos, _ := input.TextSelection()
-					if ok && end == len(curRunes) && pos == end && !strings.Contains(q, "/") {
-						st.Open.Set(false)
-						actionSt.TokenStart.Set(start)
-						actionSt.Query.Set(q)
-						actionSt.Index.Set(0)
-						actionSt.Open.Set(true)
-					}
-					return
-				}
-				if len(curRunes) != len(prevRunes)+1 {
-					return
-				}
-				start, _ := input.TextSelection()
-				if start < 1 || start > len(curRunes) {
-					return
-				}
-				typed := curRunes[start-1]
-				if typed != '@' || (start > 1 && !unicode.IsSpace(curRunes[start-2])) {
-					return
-				}
-				triggering = true
-				input.ReplaceText(start-1, start, "")
-				input.SetTextSelection(start-1, start-1)
-				triggering = false
-				actionSt.Open.Set(false)
-				st.Mention.Query.Set("")
-				st.Mention.Index.Set(0)
-				st.Mention.Open.Set(true)
-				if o.OnFileOpen != nil {
-					o.OnFileOpen()
-				}
-			})
-
-			ui.Watch(draft.Get, func(cur, _ string) {
-				if !actionSt.Open.Peek() {
-					return
-				}
-				q, tokenEnd, ok := inlineSlashToken(cur, actionSt.TokenStart.Peek())
-				// A path separator or trailing space means the user is typing a
-				// path or arguments, not filtering commands.
-				if !ok || strings.Contains(q, "/") || tokenEnd < len([]rune(cur)) {
-					actionSt.Open.Set(false)
-					return
-				}
-				if q != actionSt.Query.Peek() {
-					actionSt.Query.Set(q)
-				}
-			})
-
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-				plusLabel := o.AttachLabel
-				if plusLabel == "" {
-					plusLabel = "Add attachment"
-				}
-				if o.Attach != nil {
-					action.IconButton(lucide.Plus, plusLabel, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Style(s.Width(28), s.Height(28), s.Padding(0), s.Radius(theme.RadiusFull)).Disabled(o.isBusy).OnClick(func() {
-						closeMenus()
-						o.Attach()
-					})
-				}
-
-				aa := action.Button("Aa", action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Tooltip: richLabels.Toggle})
-				aa.Style(
-					s.Width(30),
-					s.Height(28),
-					s.Padding(0),
-					s.Radius(theme.RadiusMD),
-					s.Dynamic(func() s.Attr {
-						if st.Rich.Get() {
-							return s.Of(s.Background(theme.Colors.Component), s.TextColor(s.Palette.Text))
-						}
-						return s.Of(s.Background(s.Transparent), s.Hover(s.Background(theme.Colors.Component)))
-					}),
-				).Disabled(o.isBusy).OnClick(func() {
-					closeMenus()
-					st.Rich.Set(!st.Rich.Peek())
-					focusInput()
-				})
-
-				mentionBtn := action.IconButton(lucide.AtSign, mentionLabels.Trigger, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD, Tooltip: mentionLabels.Trigger}).Style(s.Width(28), s.Height(28), s.Padding(0), s.Radius(theme.RadiusFull)).Disabled(o.isBusy).OnClick(func() {
-					next := !st.Mention.Open.Peek()
-					actionSt.Open.Set(false)
-					st.Open.Set(false)
-					st.Mention.Query.Set("")
-					st.Mention.Index.Set(0)
-					st.Mention.Open.Set(next)
-					if next && o.OnFileOpen != nil {
-						o.OnFileOpen()
-					}
-				})
-				filePicker(mentionBtn, &st.Mention, mentionLabels, o.fileItems, func(rel string) {
-					if o.OnFileRef != nil {
-						o.OnFileRef(rel)
-					} else {
-						insertToken("@" + rel + " ")
-					}
-					focusInput()
-				}, focusInput)
-
-				ui.Show(o.hasActions, func() {
-					composerActionMenu(card, actionSt, actLabels, o.actions, pickAction, focusInput)
-				})
-
-				if o.Leading != nil {
-					o.Leading()
-				}
-				ui.Spacer()
-
-				if o.Context != nil {
-					cp := *o.Context
-					cp.Open = st.ContextOpen
-					ContextMeter(cp)
-				}
-				thinkingModelSelect(o, st, focusInput)
-
-				sendLabel := func() string {
-					if o.hasStop() {
-						if o.StopLabel != "" {
-							return o.StopLabel
-						}
-						return "Stop"
-					}
-					if o.SendLabel != "" {
-						return o.SendLabel
-					}
-					return "Send"
-				}
-				sendDisabled := func() bool {
-					if o.hasStop() {
-						return false
-					}
-					return !canSend(draft.Get())
-				}
-				sb := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Label(sendLabel).Tooltip(sendLabel).Disabled(sendDisabled).Style(
-					s.Width(32),
-					s.Height(32),
-					s.Radius(theme.RadiusFull),
-					s.Padding(0),
-					s.Dynamic(func() s.Attr {
-						if sendDisabled() {
-							return s.Of(s.Background(theme.Colors.Component), s.TextColor(theme.Colors.ForegroundTertiary))
-						}
-						return s.Of(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.Hover(s.Background(s.Palette.AccentHover)))
-					}),
-				)
-				sb.Children(func() {
-					fg := func() s.Color {
-						if sendDisabled() {
-							return theme.Colors.ForegroundDisabled
-						}
-						return s.Palette.AccentText
-					}
-					ui.DynamicOn(func() [2]bool { return [2]bool{o.isBusy() && !o.hasStop(), o.hasStop()} }, func(k [2]bool) {
-						if k[0] {
-							feedback.Spinner(feedback.SpinnerProps{Size: 14})
-						} else if k[1] {
-							ui.Box().Style(s.Width(10), s.Height(10), s.Radius(theme.RadiusXS), s.Background(fg))
-						} else {
-							ui.Icon(sendIcon).Style(s.Width(16), s.Height(16), s.TextColor(fg))
-						}
-					})
-				})
-				sb.OnClick(func() {
-					if sendDisabled() {
 						return
 					}
-					if o.hasStop() && o.Stop != nil {
-						o.Stop()
-					} else if o.Submit != nil {
-						o.Submit(draft.Peek())
-						closeMenus()
-					}
+					draft.Set(draft.Peek() + token)
+				}
+
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Show(func() bool { return st.Rich.Get() }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(0, 6), s.Align(s.Center), s.Gap(2)).Children(func() {
+							action.IconButton(lucide.Bold, richLabels.Bold, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Bold}).OnClick(func() {
+								wrapSelection("**", "**", "text")
+							})
+							action.IconButton(lucide.Italic, richLabels.Italic, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Italic}).OnClick(func() {
+								wrapSelection("*", "*", "text")
+							})
+							action.IconButton(lucide.Code, richLabels.Code, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Code}).OnClick(func() {
+								wrapSelection("`", "`", "code")
+							})
+							action.IconButton(lucide.Link, richLabels.Link, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.Link}).OnClick(func() {
+								wrapSelection("[", "](https://)", "link")
+							})
+							action.IconButton(lucide.List, richLabels.List, action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: richLabels.List}).OnClick(func() {
+								wrapSelection("- ", "", "item")
+							})
+						})
+					})
+
+					// px-1.5 around the field: 10px card padding + 6px here = 16px inset.
+					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 6)).Children(func() {
+						pasteCtx := ui.Current()
+						input = ui.TextAreaBase(draft).Placeholder(o.Placeholder).Lines(1, 10).ReadOnly(o.isBusy).OnPaste(func(text string) bool {
+							if o.OnImagePaste == nil || pasteCtx == nil {
+								return false
+							}
+							b, err := pasteCtx.Clipboard().Data(transfer.PNG).Read(transfer.PNG)
+							if err != nil || len(b) == 0 {
+								return false
+							}
+							return o.OnImagePaste(b)
+						}).OnTextKey(func(k ui.TextKey) bool {
+							if input != nil && input.Composing() {
+								return false
+							}
+							if k.Mods == ui.Alt {
+								if k.Key == ui.KeyEnter && o.OnFollowUp != nil {
+									closeMenus()
+									o.OnFollowUp()
+									return true
+								}
+								if k.Key == ui.KeyUp && o.OnTakeBack != nil {
+									closeMenus()
+									o.OnTakeBack()
+									return true
+								}
+							}
+							if actionSt.Open.Peek() {
+								list := filterComposerActions(o.actions(), actionSt.Query.Peek())
+								switch k.Key {
+								case ui.KeyHome, ui.KeyLeft, ui.KeyRight, ui.KeyEnd:
+									actionSt.Open.Set(false)
+									return false
+								case ui.KeyEscape:
+									clearAction()
+									return true
+								case ui.KeyUp, ui.KeyDown:
+									if k.Mods == 0 && len(list) > 0 {
+										stepComposerActionIndex(actionSt, len(list), k.Key)
+										return true
+									}
+								case ui.KeyEnter:
+									if k.Mods == 0 {
+										if len(list) > 0 {
+											pickAction(list[max(0, min(actionSt.Index.Peek(), len(list)-1))])
+											return true
+										}
+										actionSt.Open.Set(false)
+									}
+								}
+							}
+							if k.Key == ui.KeyEscape {
+								if actionSt.Open.Peek() {
+									actionSt.Open.Set(false)
+									return true
+								}
+								if st.Mention.Open.Peek() {
+									st.Mention.Open.Set(false)
+									return true
+								}
+								if st.Open.Peek() {
+									st.Open.Set(false)
+									return true
+								}
+							}
+							if k.Key == ui.KeyEnter {
+								if st.Rich.Peek() {
+									if k.Mods == ui.Cmd || k.Mods == ui.Ctrl {
+										if text := k.Text(); canSend(text) {
+											o.Submit(text)
+											closeMenus()
+										}
+										return true
+									}
+									// Rich mode: plain or Shift+Enter inserts a newline.
+									return false
+								}
+								if k.Mods == 0 || k.Mods == ui.Cmd || k.Mods == ui.Ctrl {
+									if text := k.Text(); canSend(text) {
+										o.Submit(text)
+										closeMenus()
+									}
+									return true
+								}
+							}
+							return false
+						})
+						inputEl = input.Label(o.Label).Style(
+							s.Padding(0),
+							s.FontSize(14),
+							s.FixedLineHeight(20),
+							s.Width(s.Fill),
+							s.PlaceholderColor(theme.Colors.PlaceholderHint),
+							s.CaretColor(theme.Colors.AccentBlue),
+						)
+						if o.Focus {
+							inputEl.AutoFocus()
+						}
+						if o.FocusSignal != nil {
+							ui.Watch(o.FocusSignal.Get, func(v, prev int) {
+								if v != prev {
+									focusInput()
+								}
+							})
+						}
+
+						triggering := false
+						ui.Watch(draft.Get, func(cur, prev string) {
+							if triggering || !inputEl.Focused() || input.Composing() || o.isBusy() {
+								return
+							}
+							if st.Mention.Open.Peek() || actionSt.Open.Peek() {
+								return
+							}
+							curRunes, prevRunes := []rune(cur), []rune(prev)
+							if o.hasActions() && strings.HasPrefix(strings.TrimLeftFunc(cur, unicode.IsSpace), "/") {
+								start := len(curRunes) - len([]rune(strings.TrimLeftFunc(cur, unicode.IsSpace)))
+								q, end, ok := inlineSlashToken(cur, start)
+								pos, _ := input.TextSelection()
+								if ok && end == len(curRunes) && pos == end && !strings.Contains(q, "/") {
+									st.Open.Set(false)
+									actionSt.TokenStart.Set(start)
+									actionSt.Query.Set(q)
+									actionSt.Index.Set(0)
+									actionSt.Open.Set(true)
+								}
+								return
+							}
+							if len(curRunes) != len(prevRunes)+1 {
+								return
+							}
+							start, _ := input.TextSelection()
+							if start < 1 || start > len(curRunes) {
+								return
+							}
+							typed := curRunes[start-1]
+							if typed != '@' || (start > 1 && !unicode.IsSpace(curRunes[start-2])) {
+								return
+							}
+							triggering = true
+							input.ReplaceText(start-1, start, "")
+							input.SetTextSelection(start-1, start-1)
+							triggering = false
+							actionSt.Open.Set(false)
+							st.Mention.Query.Set("")
+							st.Mention.Index.Set(0)
+							st.Mention.Open.Set(true)
+							if o.OnFileOpen != nil {
+								o.OnFileOpen()
+							}
+						})
+
+						ui.Watch(draft.Get, func(cur, _ string) {
+							if !actionSt.Open.Peek() {
+								return
+							}
+							q, tokenEnd, ok := inlineSlashToken(cur, actionSt.TokenStart.Peek())
+							// A path separator or trailing space means the user is typing a
+							// path or arguments, not filtering commands.
+							if !ok || strings.Contains(q, "/") || tokenEnd < len([]rune(cur)) {
+								actionSt.Open.Set(false)
+								return
+							}
+							if q != actionSt.Query.Peek() {
+								actionSt.Query.Set(q)
+							}
+						})
+
+					})
+				})
+
+				// Bottom control row: add, mention, rich toggle (and caller Leading)
+				// on the left; model picker and send on the right.
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
+						plusLabel := o.AttachLabel
+						if plusLabel == "" {
+							plusLabel = "Add attachment"
+						}
+						if o.Attach != nil {
+							addBtn := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeIcon}).Label(plusLabel).Tooltip(plusLabel)
+							addBtn.Disabled(o.isBusy).Style(
+								s.Width(36), s.Height(36), s.Padding(0),
+								s.Radius(theme.RadiusFull),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(theme.Colors.ComposerAdd),
+								s.Hover(s.Background(theme.Colors.ComposerAddHover)),
+								theme.FocusRing,
+							).Children(func() {
+								ui.Icon(lucide.Plus).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Text))
+							}).OnClick(func() {
+								closeMenus()
+								o.Attach()
+							})
+						}
+
+						mentionBtn := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Label(mentionLabels.Trigger).Tooltip(mentionLabels.Trigger)
+						mentionBtn.Disabled(o.isBusy).Style(
+							s.Width(32), s.Height(32), s.Padding(0),
+							s.Radius(theme.RadiusFull),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(s.Transparent),
+							s.Hover(s.Background(theme.Colors.ComposerHover)),
+						).Children(func() {
+							ui.Icon(lucide.AtSign).Style(s.Width(17), s.Height(17), s.TextColor(theme.Colors.LabelSecondary))
+						}).OnClick(func() {
+							next := !st.Mention.Open.Peek()
+							actionSt.Open.Set(false)
+							st.Open.Set(false)
+							st.Mention.Query.Set("")
+							st.Mention.Index.Set(0)
+							st.Mention.Open.Set(next)
+							if next && o.OnFileOpen != nil {
+								o.OnFileOpen()
+							}
+						})
+						filePicker(mentionBtn, &st.Mention, mentionLabels, o.fileItems, func(rel string) {
+							if o.OnFileRef != nil {
+								o.OnFileRef(rel)
+							} else {
+								insertToken("@" + rel + " ")
+							}
+							focusInput()
+						}, focusInput)
+
+						aa := action.Button("Aa", action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM, Tooltip: richLabels.Toggle})
+						aa.Style(
+							s.Width(32),
+							s.Height(32),
+							s.Padding(0),
+							s.Radius(theme.RadiusFull),
+							s.Dynamic(func() s.Attr {
+								if st.Rich.Get() {
+									return s.Of(s.Background(theme.Colors.ComposerAdd), s.TextColor(s.Palette.Text))
+								}
+								return s.Of(s.Background(s.Transparent), s.TextColor(theme.Colors.LabelSecondary), s.Hover(s.Background(theme.Colors.ComposerHover)))
+							}),
+						).Disabled(o.isBusy).OnClick(func() {
+							closeMenus()
+							st.Rich.Set(!st.Rich.Peek())
+							focusInput()
+						})
+
+						ui.Show(o.hasActions, func() {
+							composerActionMenu(card, actionSt, actLabels, o.actions, pickAction, focusInput)
+						})
+
+						if o.Leading != nil {
+							o.Leading()
+						}
+					})
+
+					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(16)).Children(func() {
+						thinkingModelSelect(o, st, focusInput)
+
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							sendLabel := func() string {
+								if o.hasStop() {
+									if o.StopLabel != "" {
+										return o.StopLabel
+									}
+									return "Stop"
+								}
+								if o.SendLabel != "" {
+									return o.SendLabel
+								}
+								return "Send"
+							}
+							sendDisabled := func() bool {
+								if o.hasStop() {
+									return false
+								}
+								return !canSend(draft.Get())
+							}
+							sb := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD}).Label(sendLabel).Tooltip(sendLabel).Disabled(sendDisabled).Style(
+								s.Width(36),
+								s.Height(36),
+								s.Radius(theme.RadiusFull),
+								s.Padding(0),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Opacity(func() float32 {
+									if sendDisabled() {
+										return 0.4
+									}
+									return 1
+								}),
+								ui.GradientFill(sendButtonGradient),
+								s.Hover(ui.GradientFill(sendButtonGradientHover)),
+								theme.FocusRing,
+							)
+							sb.Children(func() {
+								ui.DynamicOn(func() [2]bool { return [2]bool{o.isBusy() && !o.hasStop(), o.hasStop()} }, func(k [2]bool) {
+									if k[0] {
+										feedback.Spinner(feedback.SpinnerProps{Size: 15})
+									} else if k[1] {
+										ui.Box().Style(s.Width(10), s.Height(10), s.Radius(theme.RadiusXS), s.Background(theme.Colors.IconOnSend))
+									} else {
+										ui.Icon(sendIcon).Style(s.Width(20), s.Height(20), s.TextColor(theme.Colors.IconOnSend))
+									}
+								})
+							})
+							sb.OnClick(func() {
+								if sendDisabled() {
+									return
+								}
+								if o.hasStop() && o.Stop != nil {
+									o.Stop()
+								} else if o.Submit != nil {
+									o.Submit(draft.Peek())
+									closeMenus()
+								}
+							})
+						})
+					})
 				})
 			})
 		})

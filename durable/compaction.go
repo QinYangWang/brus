@@ -379,7 +379,7 @@ func extractToolFileOps(msgs []ai.ChatMessage, readSet, modSet map[string]bool) 
 				continue
 			}
 			switch tc.Name {
-			case "read", "code":
+			case "Read", "read", "code":
 				if p := strings.TrimSpace(a.Path); p != "" {
 					readSet[p] = true
 				}
@@ -393,7 +393,7 @@ func extractToolFileOps(msgs []ai.ChatMessage, readSet, modSet map[string]bool) 
 						readSet[p] = true
 					}
 				}
-			case "write", "edit":
+			case "Write", "Edit", "write", "edit":
 				if p := strings.TrimSpace(a.Path); p != "" {
 					modSet[p] = true
 				}
@@ -572,14 +572,14 @@ func projectBranchFactsWithMeta(t *sql.Tx, sessionID string, leafID int64) (Bran
 				}
 				raw := tc.RawArguments()
 				switch tc.Name {
-				case "bash":
+				case "Bash", "bash":
 					var a struct {
 						Command string `json:"command"`
 					}
 					if json.Unmarshal([]byte(raw), &a) == nil && strings.TrimSpace(a.Command) != "" {
 						recentCmds = appendUnique(recentCmds, "Ran: "+clipPreview(a.Command, 100))
 					}
-				case "read", "code":
+				case "Read", "read", "code":
 					var a struct {
 						Path     string   `json:"path"`
 						Paths    []string `json:"paths"`

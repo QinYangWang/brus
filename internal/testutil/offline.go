@@ -31,26 +31,26 @@ func (Offline) Stream(ctx context.Context, _ ai.Model, tc ai.TranscriptContext, 
 	lastText := ai.MessageText(last)
 	msg := ai.AssistantMessage{Role: "assistant"}
 	if last.GetRole() != "toolResult" {
-		name, path := "read", "."
+		name, path := "Read", "."
 		args := map[string]any{}
 		parts := strings.SplitN(strings.TrimSpace(lastText), " ", 3)
 		if len(parts) > 1 && parts[0] == "read" {
 			path = strings.TrimPrefix(lastText, "read ")
 		}
 		if len(parts) == 3 && parts[0] == "write" {
-			name, path = "write", parts[1]
+			name, path = "Write", parts[1]
 			args["content"] = parts[2]
 		}
 		args["path"] = path
 		if strings.HasPrefix(lastText, "delegate ") {
-			name = "delegate"
+			name = "Agent"
 			args = map[string]any{"prompt": strings.TrimPrefix(lastText, "delegate ")}
 		}
 		if strings.HasPrefix(lastText, "shell ") {
-			name = "bash"
+			name = "Bash"
 			args = map[string]any{"command": strings.TrimPrefix(lastText, "shell ")}
 		} else if strings.HasPrefix(lastText, "bash ") {
-			name = "bash"
+			name = "Bash"
 			args = map[string]any{"command": strings.TrimPrefix(lastText, "bash ")}
 		}
 		msg.Content = []ai.ContentBlock{ai.NewToolCall("offline", name, args)}

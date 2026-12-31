@@ -15,13 +15,12 @@ type Options struct {
 
 func Builtins(opts Options) map[string]agent.Tool {
 	return map[string]agent.Tool{
-		"read":      readTool(opts),
-		"write":     writeTool(),
-		"edit":      editTool(),
-		"grep":      grepTool(),
-		"find":      findTool(),
-		"ls":        lsTool(),
-		"bash":      bashTool(opts),
-		"web_fetch": WebFetch(),
+		"Read":     readTool(opts),
+		"Write":    writeTool(),
+		"Edit":     editTool(),
+		"Grep":     grepTool(),
+		"Glob":     findTool(),
+		"Bash":     bashTool(opts),
+		"WebFetch": WebFetch(),
 	}
 }

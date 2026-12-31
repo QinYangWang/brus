@@ -13,7 +13,7 @@ import (
 
 func TestWebFetchSchemaAndSafetyPolicy(t *testing.T) {
 	wf := WebFetch()
-	if wf.Name != "web_fetch" {
+	if wf.Name != "WebFetch" {
 		t.Fatalf("unexpected name %q", wf.Name)
 	}
 	if wf.Replay != agent.Safe {
@@ -32,7 +32,7 @@ func TestWebFetchSchemaAndSafetyPolicy(t *testing.T) {
 
 	// Gate fast-paths allow web_fetch without calling a model judge.
 	g := NewBeagleGate(nil, BeagleGateOptions{Enabled: true, BlockDangerous: true})
-	if res := g(t.Context(), agent.ToolGateInput{ToolName: "web_fetch", Arguments: `{"url":"https://example.com"}`}); res.Decision != agent.GateAllow {
+	if res := g(t.Context(), agent.ToolGateInput{ToolName: "WebFetch", Arguments: `{"url":"https://example.com"}`}); res.Decision != agent.GateAllow {
 		t.Fatalf("expected Beagle fast-path allow for web_fetch, got %+v", res)
 	}
 }

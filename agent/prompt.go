@@ -196,35 +196,11 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	var sections []PromptSection
 	sections = append(sections, PromptSection{Name: "preamble", Content: preamble})
 
-	var toolLines strings.Builder
+	// Tool declarations already reach the model via the provider API.
 	names := make(map[string]bool, len(tools))
-	// Schemas already carry detailed descriptions. Keep the shared prefix small.
-	labels := map[string]string{
-		"read": "Files and directories", "write": "Create or replace", "edit": "Targeted replacements",
-		"bash": "Run shell commands", "web_fetch": "Fetch web page text", "find": "Find paths", "ls": "List directory", "grep": "Search text",
-		"output": "Retrieve saved output", "process": "Manage jobs", "context": "Budget and history",
-		"tools_search": "Load optional tools",
-	}
 	for _, t := range tools {
-		name := t.Name
-		if name == "" {
-			continue
-		}
-		names[name] = true
-		desc := strings.Join(strings.Fields(t.Description), " ")
-		if label := labels[name]; label != "" {
-			desc = label
-		}
-		if desc == "" {
-			fmt.Fprintf(&toolLines, "- %s\n", name)
-		} else {
-			fmt.Fprintf(&toolLines, "- %s: %s\n", name, desc)
-		}
+		names[t.Name] = true
 	}
-	if toolLines.Len() == 0 {
-		toolLines.WriteString("(none)")
-	}
-	sections = append(sections, PromptSection{Name: "tools", Content: strings.TrimRight(toolLines.String(), "\n")})
 
 	var rules []string
 	seen := map[string]bool{}
@@ -238,18 +214,18 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 	}
 	addRule("Inspect only what is needed; answer directly when possible.")
 	shellName := ""
-	if names["bash"] {
-		shellName = "bash"
+	if names["Bash"] {
+		shellName = "Bash"
 	}
-	hasSearchTools := names["find"] || names["ls"] || names["grep"]
-	if names["read"] && shellName != "" && !hasSearchTools {
+	hasSearchTools := names["Glob"] || names["Grep"]
+	if names["Read"] && shellName != "" && !hasSearchTools {
 		addRule("Use " + shellName + " for search, git, builds, and tests (rg, find, ls, git; chain with &&, never ; before rm).")
 		addRule("Read before editing; batch independent calls in one turn.")
 	} else {
-		if names["read"] && hasSearchTools {
-			addRule("Start at named files or symbols; batch independent lookups in one turn.")
-		} else if names["read"] {
-			addRule("Use read (path/offset/limit) for files instead of cat or sed.")
+		if names["Read"] && hasSearchTools {
+			addRule("Batch independent lookups at named files or symbols.")
+		} else if names["Read"] {
+			addRule("Use Read (path/offset/limit) for files instead of cat or sed.")
 		} else if hasSearchTools {
 			addRule("Prefer native search tools.")
 		}
@@ -257,18 +233,17 @@ func BuildPromptSections(o PromptOptions) []PromptSection {
 			addRule(shellName + " runs commands directly in the workspace (chain with &&, never ; before rm).")
 		}
 	}
-	if names["write"] || names["edit"] {
-		addRule("Make targeted changes with edit (batch multiple hunks/files per turn, never python/sed). Verify affected behavior.")
-		addRule("For multi-file refactors, start editing incrementally after a quick inventory instead of reading every file upfront.")
+	if names["Write"] || names["Edit"] {
+		addRule("Read first. Batch targeted changes and verify results.")
 	}
-	if names["web_fetch"] {
-		addRule("Use web_fetch to read HTTP/HTTPS URLs instead of curl.")
+	if names["WebFetch"] {
+		addRule("Use WebFetch to read HTTP/HTTPS URLs instead of curl.")
 	}
-	if names["delegate"] {
-		addRule("Investigate and make changes directly yourself by default; use delegate only for independent read-only work that would bloat context or run in parallel.")
+	if names["Agent"] {
+		addRule("Investigate and make changes directly yourself by default; use Agent only for independent read-only work that would bloat context or run in parallel.")
 	}
-	if names["ask_user"] {
-		addRule("Use ask_user when ambiguous or conflicting requirements need user input.")
+	if names["AskUserQuestion"] {
+		addRule("Use AskUserQuestion when ambiguous or conflicting requirements need user input.")
 	}
 	var visibleSkills []SkillMeta
 	for _, sk := range o.Skills {

@@ -413,11 +413,11 @@ func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRow
 	}
 	row := traceRowView{icon: checkIcon, verb: name, mono: true, outputID: call.ID, callID: call.ID}
 	switch name {
-	case "delegate":
+	case "Agent", "delegate":
 		prompt := strArg("prompt")
 		row.verb, row.detail, row.subPrompt = "subagent", subagentPromptTitle(prompt, 72), prompt
 		row.isDelegate, row.icon = true, lucide.Sparkles
-	case "read":
+	case "Read", "read":
 		row.verb, row.detail = "Read", strArg("path")
 		if row.detail == "" {
 			var batch struct {
@@ -441,10 +441,10 @@ func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRow
 			}
 		}
 		row.icon = fileSearchIcon
-	case "ls", "find":
+	case "ls", "Glob", "find":
 		row.verb, row.detail = "List", strArg("path", "pattern")
 		row.icon = lucide.Folder
-	case "grep":
+	case "Grep", "grep":
 		q, path := strArg("pattern"), strArg("path")
 		row.detail = q
 		if path != "" {
@@ -453,7 +453,7 @@ func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRow
 		row.verb = translate(locale, "searched")
 		row.isSearch = true
 		row.icon = lucide.Search
-	case "write":
+	case "Write", "write":
 		p := strArg("path")
 		content := strArg("content")
 		row.verb, row.detail = "Write", p
@@ -461,7 +461,7 @@ func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRow
 		row.add = countNonEmptyLines(content)
 		row.hasAdd = true
 		row.icon = checkIcon
-	case "edit":
+	case "Edit", "edit":
 		row.verb, row.detail = "Edit", strArg("path")
 		row.isEdit = true
 		var add, del int
@@ -479,10 +479,12 @@ func buildTraceRowForCall(call ai.ToolCall, t turnTrace, locale string) traceRow
 		row.add, row.del = add, del
 		row.hasAdd = true
 		row.icon = checkIcon
-	case "bash":
+	case "Bash", "bash":
 		row.verb, row.detail = "Run", strArg("command")
 		row.icon = lucide.Terminal
-	case "ask_user":
+	case "WebFetch", "web_fetch":
+		row.verb = "WebFetch"
+	case "AskUserQuestion", "ask_user":
 		row.verb, row.detail = translate(locale, "askVerb"), strArg("question")
 		row.icon = lucide.HelpCircle
 	default:

@@ -299,6 +299,11 @@ func Open(cfg Config) (r *Runtime, err error) {
 		if e = rows.Err(); e != nil {
 			return e
 		}
+		if v != 0 {
+			if err := x.migratePendingToolNames(t); err != nil {
+				return err
+			}
+		}
 		if err := x.recoverJobs(t); err != nil {
 			return err
 		}
@@ -579,7 +584,7 @@ func (r *Runtime) Snapshot(ctx context.Context, id string, before int64) (v Snap
 				return e
 			}
 			var call ai.ToolCall
-			if s.Status == "waiting" && json.Unmarshal([]byte(rawInput), &call) == nil && call.Name == "ask_user" {
+			if s.Status == "waiting" && json.Unmarshal([]byte(rawInput), &call) == nil && call.Name == "AskUserQuestion" {
 				var q struct {
 					Question    string   `json:"question"`
 					Options     []string `json:"options"`

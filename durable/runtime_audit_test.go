@@ -416,9 +416,9 @@ func TestConcurrentSafeWorkersExecuteEachCallOnce(t *testing.T) {
 func TestAbortRecursiveIdempotentAndCancelsProcesses(t *testing.T) {
 	c := config(t)
 	c.Workers = 6
-	c.Tools["bash"] = testBashTool()
+	c.Tools["Bash"] = testBashTool()
 	c.Tools["output"] = agent.Tool{Name: "output"}
-	c.Tools["delegate"] = agent.Tool{Name: "delegate"}
+	c.Tools["Agent"] = agent.Tool{Name: "Agent"}
 	childModelStarted := make(chan struct{})
 	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 		for _, m := range req.Messages {
@@ -435,11 +435,11 @@ func TestAbortRecursiveIdempotentAndCancelsProcesses(t *testing.T) {
 		last := req.Messages[len(req.Messages)-1]
 		if last.GetRole() == "toolResult" {
 			if strings.HasPrefix(ai.MessageText(last), "started job id=") {
-				return workflowCall("delegate", `{"prompt":"child block","background":true,"role":"researcher"}`), nil
+				return workflowCall("Agent", `{"prompt":"child block","background":true,"role":"researcher"}`), nil
 			}
 			return workflowDone("parent waiting for background work"), nil
 		}
-		return workflowCall("bash", `{"command":"sleep 30","background":true}`), nil
+		return workflowCall("Bash", `{"command":"sleep 30","background":true}`), nil
 	})
 	r := start(t, c)
 	defer r.Close()
@@ -592,7 +592,7 @@ func TestQueuedInputConcurrentTakeAndInternalIsolation(t *testing.T) {
 
 func TestCommandNonzeroExitCompletesWithOutputAndContext(t *testing.T) {
 	c := config(t)
-	c.Tools["bash"] = testBashTool()
+	c.Tools["Bash"] = testBashTool()
 	var modelCalls atomic.Int32
 	var sawIncludeContext atomic.Bool
 	c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
@@ -741,7 +741,7 @@ func TestWatchNeverPublishesRolledBackEvents(t *testing.T) {
 }
 
 func TestOrderToolResultsFillsInterruptedCalls(t *testing.T) {
-	msgs := []ai.ChatMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("b", "read", "{}"), callBlock("a", "read", "{}"), callBlock("missing", "write", "{}")}, StopReason: ai.StopToolUse}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "a", ToolName: "", Content: textBlocks("A"), IsError: false}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "b", ToolName: "", Content: textBlocks("B"), IsError: false}, ai.NewUserMessage("continue")}
+	msgs := []ai.ChatMessage{ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{callBlock("b", "Read", "{}"), callBlock("a", "Read", "{}"), callBlock("missing", "Write", "{}")}, StopReason: ai.StopToolUse}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "a", ToolName: "", Content: textBlocks("A"), IsError: false}, ai.ToolResultMessage{Role: "toolResult", ToolCallID: "b", ToolName: "", Content: textBlocks("B"), IsError: false}, ai.NewUserMessage("continue")}
 
 	got := orderToolResults(msgs)
 	if len(got) != 5 || toolCallID(got[1]) != "b" || toolCallID(got[2]) != "a" || toolCallID(got[3]) != "missing" || ai.MessageText(got[3]) != "No result provided" || got[4].GetRole() != "user" {

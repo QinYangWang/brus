@@ -12,7 +12,7 @@ import (
 
 func TestComposerShellUsesApprovalsAndControlsContext(t *testing.T) {
 	c := config(t)
-	c.Tools["bash"] = agent.Tool{Name: "bash", Replay: agent.Never, Execute: func(_ context.Context, root string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
+	c.Tools["Bash"] = agent.Tool{Name: "Bash", Replay: agent.Never, Execute: func(_ context.Context, root string, raw string, __nativeEmit func(string)) (agent.ToolResult, error) {
 		canonical, _ := filepath.EvalSymlinks(c.Roots["w"])
 		if root != canonical || !strings.Contains(raw, "inspect") {
 			return toolResultFromText("error: wrong command", nil)
@@ -46,7 +46,7 @@ func TestComposerShellUsesApprovalsAndControlsContext(t *testing.T) {
 func TestCommandDeniedIncludeLabel(t *testing.T) {
 	t.Run("decide-deny-include-and-exclude", func(t *testing.T) {
 		c := config(t)
-		c.Tools["bash"] = testBashTool()
+		c.Tools["Bash"] = testBashTool()
 		c.Models["test-model"] = modelEndpointFunc(func(ctx context.Context, req ai.TranscriptContext, opts ai.StreamOptions) (ai.AssistantMessage, error) {
 			return ai.AssistantMessage{Role: "assistant", Content: []ai.ContentBlock{ai.TextBlock("ok")}, StopReason: ai.StopStop}, nil
 		})
@@ -90,7 +90,7 @@ func TestCommandDeniedIncludeLabel(t *testing.T) {
 	})
 	t.Run("gate-block-and-real-output", func(t *testing.T) {
 		c := config(t)
-		c.Tools["bash"] = testBashTool()
+		c.Tools["Bash"] = testBashTool()
 		blocked := true
 		c.BeforeToolCall = func(_ context.Context, in agent.ToolGateInput) agent.ToolGateResult {
 			if blocked {

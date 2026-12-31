@@ -264,7 +264,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 				ID: 2, RunID: "audit-r1", Status: "running", Created: now - 1,
 				Message: ai.AssistantMessage{
 					Role:       "assistant",
-					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Locate root cause**\n\n- Check `ui.Dynamic` remounts\n- Check collapse height\n- Check live switch\n- Confirm scroll anchor"), ai.ToolCall{Type: "toolCall", ID: "c1", Name: "bash", Arguments: map[string]any{"command": "go test ./..."}}},
+					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Locate root cause**\n\n- Check `ui.Dynamic` remounts\n- Check collapse height\n- Check live switch\n- Confirm scroll anchor"), ai.ToolCall{Type: "toolCall", ID: "c1", Name: "Bash", Arguments: map[string]any{"command": "go test ./..."}}},
 					StopReason: ai.StopToolUse,
 				},
 			})
@@ -300,7 +300,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			a.snap.Tasks = nil
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 3, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "bash", Content: []ai.ContentBlock{ai.TextBlock("PASS ok 0.8s")}},
+				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "Bash", Content: []ai.ContentBlock{ai.TextBlock("PASS ok 0.8s")}},
 			})
 			a.syncState()
 		}
@@ -330,7 +330,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 				ID: 4, RunID: "audit-r1", Status: "running", Created: now - 1,
 				Message: ai.AssistantMessage{
 					Role:       "assistant",
-					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Verify phase two**\n\n- Read `desktop/trace.go`\n- Verify keyed `ui.For`\n- Confirm no remount flicker"), ai.ToolCall{Type: "toolCall", ID: "c2", Name: "read", Arguments: map[string]any{"path": "desktop/trace.go"}}},
+					Content:    []ai.ContentBlock{ai.ThinkingBlock("**Verify phase two**\n\n- Read `desktop/trace.go`\n- Verify keyed `ui.For`\n- Confirm no remount flicker"), ai.ToolCall{Type: "toolCall", ID: "c2", Name: "Read", Arguments: map[string]any{"path": "desktop/trace.go"}}},
 					StopReason: ai.StopToolUse,
 				},
 			})
@@ -344,7 +344,7 @@ func RunMotionAudit(opts MotionAuditOptions) (MotionAuditReport, error) {
 			a.snap.Tasks = nil
 			a.snap.Entries = append(a.snap.Entries, durable.Entry{
 				ID: 5, RunID: "audit-r1", Status: "running", Created: now - 1,
-				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c2", ToolName: "read", Content: []ai.ContentBlock{ai.TextBlock("package desktop")}},
+				Message: ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c2", ToolName: "Read", Content: []ai.ContentBlock{ai.TextBlock("package desktop")}},
 			})
 			a.syncState()
 		}

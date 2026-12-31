@@ -10,7 +10,7 @@ import (
 )
 
 func (r *Runtime) beginCommand(t *sql.Tx, j job, v Submission) error {
-	name := "bash"
+	name := "Bash"
 	tool, ok := r.tools[name]
 	if !ok {
 		return errors.New("shell tool unavailable")

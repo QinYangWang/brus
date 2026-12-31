@@ -55,7 +55,7 @@ func TestReadImageDecompressionBombOmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	read := Builtins(Options{})["read"]
+	read := Builtins(Options{})["Read"]
 	for _, name := range []string{"bomb.png", "bomb.bmp"} {
 		start := time.Now()
 		res := read.ExecuteCall(t.Context(), ws, `{"path":"`+name+`"}`, nil)
@@ -90,13 +90,13 @@ func TestBashShellPolicyOutsidePathsNeverSafeInPiTools(t *testing.T) {
 	pi := Builtins(Options{WorkspaceRoot: ws})
 	for _, cmd := range []string{"cat /etc/hosts", `cat ../outside/secret.txt`, `awk 'BEGIN { "touch /tmp/x" | getline x }'`, `sed -n '1w /tmp/x' /etc/hosts`, `sed 's/a/b/e' inside.txt`, `rg --pre 'touch /tmp/x' a`, `sort -o /tmp/x inside.txt`, `git -c diff.external=touch diff`} {
 		raw, _ := json.Marshal(map[string]any{"command": cmd})
-		if p := pi["bash"].PolicyFor(string(raw)); p == agent.Safe {
+		if p := pi["Bash"].PolicyFor(string(raw)); p == agent.Safe {
 			t.Fatalf("pi bash Safe for %q", cmd)
 		}
 	}
 	for _, okCmd := range []string{"pwd", "cat inside.txt", "ls"} {
 		raw, _ := json.Marshal(map[string]any{"command": okCmd})
-		if p := pi["bash"].PolicyFor(string(raw)); p != agent.Safe {
+		if p := pi["Bash"].PolicyFor(string(raw)); p != agent.Safe {
 			t.Fatalf("expected Safe for %q, got %s", okCmd, p)
 		}
 	}
@@ -104,7 +104,7 @@ func TestBashShellPolicyOutsidePathsNeverSafeInPiTools(t *testing.T) {
 
 func TestPiBashTailTruncationFullSpillAndDetails(t *testing.T) {
 	ws := t.TempDir()
-	b := Builtins(Options{})["bash"]
+	b := Builtins(Options{})["Bash"]
 	if b.Timeout < time.Duration(maxPiBashTimeoutSeconds*float64(time.Second)) {
 		t.Fatalf("pi bash Tool.Timeout too small (%v); outer timeout could preempt command timeout", b.Timeout)
 	}
@@ -162,7 +162,7 @@ func TestPiBashTailTruncationFullSpillAndDetails(t *testing.T) {
 
 func TestPiBashTimeoutEmptyAndMalformedJSON(t *testing.T) {
 	ws := t.TempDir()
-	b := Builtins(Options{})["bash"]
+	b := Builtins(Options{})["Bash"]
 	empty, err := b.Execute(t.Context(), ws, `{"command":"true"}`, nil)
 	if err != nil || empty.IsError || empty.Content != "(no output)" {
 		t.Fatalf("empty success expected (no output), got %+v err=%v", empty, err)
@@ -192,7 +192,7 @@ func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 	if err != nil || preview != "one\nTWO\r\nthree\n" {
 		t.Fatalf("mixed EOL preview = %q err=%v", preview, err)
 	}
-	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"mixed.txt","edits":[{"oldText":"two","newText":"TWO"}]}`, nil); err != nil {
+	if _, err := pi["Edit"].Execute(t.Context(), ws, `{"path":"mixed.txt","edits":[{"oldText":"two","newText":"TWO"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(ws, "mixed.txt"))
@@ -201,7 +201,7 @@ func TestEditMixedEOLAndPreviewParity(t *testing.T) {
 	}
 
 	writeTestFile(t, filepath.Join(ws, "lone-crlf.txt"), "a\r\nb\nc\n")
-	if _, err := pi["edit"].Execute(t.Context(), ws, `{"path":"lone-crlf.txt","edits":[{"oldText":"b","newText":"B"}]}`, nil); err != nil {
+	if _, err := pi["Edit"].Execute(t.Context(), ws, `{"path":"lone-crlf.txt","edits":[{"oldText":"b","newText":"B"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
 	b2, _ := os.ReadFile(filepath.Join(ws, "lone-crlf.txt"))
@@ -219,11 +219,11 @@ func TestEditNoopReturnsError(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "a.txt"), "hello world\n")
 	pi := Builtins(Options{})
-	_, err := pi["edit"].Execute(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
+	_, err := pi["Edit"].Execute(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
 	if err == nil || !strings.Contains(err.Error(), "No changes made to a.txt") {
 		t.Fatalf("expected No changes made error, got %v", err)
 	}
-	msg := pi["edit"].ExecuteCall(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
+	msg := pi["Edit"].ExecuteCall(t.Context(), ws, `{"path":"a.txt","edits":[{"oldText":"world","newText":"world"}]}`, nil)
 	if !msg.IsError || !strings.HasPrefix(msg.Content, "error:") || !strings.Contains(msg.Content, "No changes made to a.txt") {
 		t.Fatalf("no-op edit ExecuteCall = %+v", msg)
 	}
@@ -303,7 +303,7 @@ func TestGitConfigEnvPrefixDeniedEndToEnd(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{"command": cmdStr})
 	tools := Builtins(Options{WorkspaceRoot: ws})
-	tool := tools["bash"]
+	tool := tools["Bash"]
 	if p := tool.PolicyFor(string(raw)); p == agent.Safe {
 		t.Fatalf("bash PolicyFor marked exploit Safe: %s", cmdStr)
 	}
@@ -384,7 +384,7 @@ func TestClassifyShellCommandAbsoluteWorkdirWithoutRoot(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{"command": "cat file.txt", "workdir": sub})
-	if p := Builtins(Options{})["bash"].PolicyFor(string(raw)); p != agent.Safe {
+	if p := Builtins(Options{})["Bash"].PolicyFor(string(raw)); p != agent.Safe {
 		t.Fatalf("bash with absolute workdir and empty WorkspaceRoot PolicyFor = %v, want Safe", p)
 	}
 }
@@ -437,10 +437,10 @@ func TestGrepContextLimitsAndLargeFiles(t *testing.T) {
 	if err != nil || !strings.Contains(findOut.Content, "1 results limit reached") || strings.Count(findOut.Content, "\n") > 3 {
 		t.Fatalf("find limit 0 should clamp to 1: %q err=%v", findOut.Content, err)
 	}
-	ls := lsTool()
-	lsOut, err := ls.Execute(t.Context(), ws, `{"limit":-1}`, nil)
+	dirReader := readTool(Options{})
+	lsOut, err := dirReader.Execute(t.Context(), ws, `{"path":".","limit":-1}`, nil)
 	if err != nil || !strings.Contains(lsOut.Content, "1 entries limit reached") {
-		t.Fatalf("ls limit -1 should clamp to 1: %q err=%v", lsOut.Content, err)
+		t.Fatalf("directory limit -1 should clamp to 1: %q err=%v", lsOut.Content, err)
 	}
 }
 
@@ -454,7 +454,7 @@ func TestReadBMPConvertedHeaderAndTruncationDetails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "pic.bmp"), bmpBuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	read := Builtins(Options{})["read"]
+	read := Builtins(Options{})["Read"]
 	res, err := read.Execute(t.Context(), ws, `{"path":"pic.bmp"}`, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -487,7 +487,7 @@ func TestEditToolDetailsPatchGitApply(t *testing.T) {
 	orig := sb.String()
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "f.txt"), orig)
-	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), ws, `{"path":"f.txt","edits":[{"oldText":"row-020\n","newText":"NEW-A\n"},{"oldText":"row-180\n","newText":"NEW-B\n"}]}`, nil)
+	res := Builtins(Options{})["Edit"].ExecuteCall(t.Context(), ws, `{"path":"f.txt","edits":[{"oldText":"row-020\n","newText":"NEW-A\n"},{"oldText":"row-180\n","newText":"NEW-B\n"}]}`, nil)
 	if res.IsError {
 		t.Fatalf("edit failed: %+v", res)
 	}

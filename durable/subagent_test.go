@@ -47,7 +47,7 @@ func TestSubagentPresetWorkspaceOverrideAndRoleModels(t *testing.T) {
 
 func TestSubagentReportTruncatedAndRoleModelsRouting(t *testing.T) {
 	c := config(t)
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	longReport := strings.Repeat("verbose child line ", 400) // ~7600 bytes > 4 KiB
 	var mu sync.Mutex
 	var childModel string
@@ -61,7 +61,7 @@ func TestSubagentReportTruncatedAndRoleModelsRouting(t *testing.T) {
 				return workflowDone("parent finished"), nil
 			}
 		}
-		return workflowCall("delegate", `{"prompt":"scan repo","role":"researcher"}`), nil
+		return workflowCall("Agent", `{"prompt":"scan repo","role":"researcher"}`), nil
 	})
 	c.Models["cheap-model"] = namedStreamEndpoint("cheap-model", func(ctx context.Context, model ai.Model, q ai.TranscriptContext, opts ai.StreamOptions) *ai.AssistantEventStream {
 		streamOut := ai.NewAssistantEventStream()
@@ -104,7 +104,7 @@ func TestSubagentReportTruncatedAndRoleModelsRouting(t *testing.T) {
 
 func TestExplicitSlashSkillAndContextFork(t *testing.T) {
 	c := config(t)
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	ws := c.Roots["w"]
 	mkSkill := func(name, content string) {
 		t.Helper()

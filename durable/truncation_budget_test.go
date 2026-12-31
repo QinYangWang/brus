@@ -16,7 +16,7 @@ func TestStopLengthAtMaxTurnsPersistsTruncationToolResults(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_len\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_len\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"demo\\\"}\"}}]}}]}\n\n")
 		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":50,\"total_tokens\":60}}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
@@ -42,7 +42,7 @@ func TestStopLengthAtMaxTurnsPersistsTruncationToolResults(t *testing.T) {
 			if !tr.IsError || !strings.Contains(ai.MessageText(tr), "output token limit") {
 				t.Fatalf("unexpected truncation tool result: %+v", tr)
 			}
-			if tr.ToolCallID != "call_len" || tr.ToolName != "read" {
+			if tr.ToolCallID != "call_len" || tr.ToolName != "Read" {
 				t.Fatalf("wrong tool call linkage: %+v", tr)
 			}
 		}

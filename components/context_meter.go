@@ -9,6 +9,7 @@ import (
 	"github.com/QinYangWang/brus/components/action"
 	"github.com/QinYangWang/brus/components/field"
 	"github.com/QinYangWang/brus/components/layout"
+	"github.com/QinYangWang/brus/components/lucide"
 	"github.com/QinYangWang/brus/components/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -33,8 +34,18 @@ func (d ContextBreakdown) Available() int {
 	return max(0, d.Window-d.Used()-d.Buffer)
 }
 
+// ContextUsageLimit is one rolling plan limit row (0..1 used share plus reset
+// text), matching BoardUI's AgentLimitsCard UsageLimit.
+type ContextUsageLimit struct {
+	Label  string
+	Used   float64
+	Resets string
+}
+
 type ContextMeterLabels struct {
 	Trigger, Title, UsageFormat string
+	WindowTitle                 string
+	PlanTitle                   string
 	System, Tools, User, Notes  string
 	Assistant, ToolResults      string
 	Available, Buffer, Compact  string
@@ -48,6 +59,18 @@ type ContextMeterProps struct {
 	OnOpen          func()
 	OnCompact       func()
 	CompactDisabled bool
+
+	// Expanded controls whether the per-bucket breakdown rows are shown.
+	// When nil, ContextMeter manages its own state starting at DefaultExpanded.
+	Expanded        *ui.Signal[bool]
+	DefaultExpanded bool
+
+	// Optional plan usage section (AgentLimitsCard's lower half). Omitted when
+	// neither Limits/LimitsFunc nor Plan supplies any limits.
+	Plan         string
+	Limits       []ContextUsageLimit
+	LimitsFunc   func() []ContextUsageLimit
+	OnManagePlan func()
 }
 
 func contextCompactNumber(n float64) string {
@@ -65,10 +88,6 @@ func contextCompactNumber(n float64) string {
 	return sText
 }
 
-func contextApproxText(n int) string {
-	return "~" + contextCompactNumber(float64(max(0, n)))
-}
-
 func contextPercent(part, window int) string {
 	if window <= 0 {
 		return "0.0%"
@@ -80,12 +99,25 @@ func contextPercent(part, window int) string {
 	return strconv.FormatFloat(pct, 'f', 1, 64) + "%"
 }
 
+func contextUsageRatio(d ContextBreakdown) float64 {
+	if d.Window <= 0 {
+		return 0
+	}
+	return min(1, math.Max(0, float64(d.Used())/float64(d.Window)))
+}
+
 func contextMeterDefaults(l ContextMeterLabels) ContextMeterLabels {
 	if l.Trigger == "" {
 		l.Trigger = "Context usage"
 	}
 	if l.Title == "" {
 		l.Title = "Context"
+	}
+	if l.WindowTitle == "" {
+		l.WindowTitle = "Context window"
+	}
+	if l.PlanTitle == "" {
+		l.PlanTitle = "Plan usage limits"
 	}
 	if l.UsageFormat == "" {
 		l.UsageFormat = "%d%% used · %s"
@@ -120,15 +152,58 @@ func contextMeterDefaults(l ContextMeterLabels) ContextMeterLabels {
 	return l
 }
 
-func hatchedBox() {
-	el := ui.Box().Style(s.Width(11), s.Height(11), s.NoShrink(true))
-	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, theme.Colors.Component, 2.5)
-		c := s.Palette.TextMuted
-		p.Line(r.X+1, r.Y+5, r.X+5, r.Y+1, 1, c)
-		p.Line(r.X+1, r.Y+9.5, r.X+9.5, r.Y+1, 1, c)
-		p.Line(r.X+4.5, r.Y+10, r.X+10, r.Y+4.5, 1, c)
+// clockwiseCircle builds a closed circle starting at 12 o'clock and running
+// clockwise (ui.Path.Circle starts at 3 o'clock, whereas ContextRing rotates
+// its SVG by -90deg). Used with Trim(0, ratio) for the dasharray arc.
+func clockwiseCircle(cx, cy, r float32) *ui.Path {
+	const k = 0.5522847498
+	p := &ui.Path{}
+	p.MoveTo(cx, cy-r)
+	p.CubeTo(cx+r*k, cy-r, cx+r, cy-r+k*r, cx+r, cy)
+	p.CubeTo(cx+r, cy+r*k, cx+r*k, cy+r, cx, cy+r)
+	p.CubeTo(cx-r*k, cy+r, cx-r, cy+r*k, cx-r, cy)
+	p.CubeTo(cx-r, cy-r*k, cx-r*k, cy-r, cx, cy-r)
+	return p.Close()
+}
+
+// contextRingIcon draws BoardUI's 16px context meter ring (r=6, stroke 2.5).
+// It repaints in place via Watch so unrelated app state ticks (e.g. a.rev)
+// never rebuild elements.
+func contextRingIcon(ratioFn func() float32) ui.Element {
+	var curRatio float32
+	box := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
+	ui.Watch(ratioFn, func(v, _ float32) {
+		curRatio = v
+		box.Repaint()
 	})
+	box.Draw(func(pt *ui.Painter, r ui.Rect) {
+		ratio := min(1, max(0, curRatio))
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		const rad = 6
+		// Track circle (neutral-300, stroke 2.5) and clockwise 12-o'clock arc
+		// (neutral-500, round cap) matching ContextRing's SVG dasharray.
+		track := clockwiseCircle(cx, cy, rad)
+		pt.StrokePath(track, 2.5, theme.Colors.RingTrack)
+		if ratio > 0 {
+			arc := clockwiseCircle(cx, cy, rad).Cap(ui.RoundCap)
+			arc.Trim(0, max(0.004, ratio))
+			pt.StrokePath(arc, 2.5, theme.Colors.RingValue)
+		}
+	})
+	return box
+}
+
+func contextLimitsKey(limits []ContextUsageLimit) string {
+	var b strings.Builder
+	for _, l := range limits {
+		b.WriteString(l.Label)
+		b.WriteByte(0)
+		b.WriteString(strconv.FormatFloat(l.Used, 'f', 4, 64))
+		b.WriteByte(0)
+		b.WriteString(l.Resets)
+		b.WriteByte(0x1e)
+	}
+	return b.String()
 }
 
 func ContextMeter(p ContextMeterProps) {
@@ -136,40 +211,44 @@ func ContextMeter(p ContextMeterProps) {
 		p.Open = ui.NewSignal(false)
 	}
 	labels := contextMeterDefaults(p.Labels)
+	expanded := p.Expanded
+	if expanded == nil {
+		expanded = ui.NewSignal(p.DefaultExpanded)
+	}
 	dataFn := func() ContextBreakdown {
 		if p.DataFunc != nil {
 			return p.DataFunc()
 		}
 		return p.Data
 	}
+	limitsFn := func() []ContextUsageLimit {
+		if p.LimitsFunc != nil {
+			return p.LimitsFunc()
+		}
+		return p.Limits
+	}
+	usedPctInt := func(d ContextBreakdown) int {
+		if d.Window <= 0 {
+			return 0
+		}
+		return int(math.Round(contextUsageRatio(d) * 100))
+	}
 
-	trigger := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM}).Label(labels.Trigger).Tooltip(labels.Trigger).
-		Style(s.Width(28), s.Height(28), s.Padding(0), s.Radius(theme.RadiusFull), s.Background(s.Transparent), s.Hover(s.Background(theme.Colors.Component)))
-	trigger.Draw(func(pt *ui.Painter, r ui.Rect) {
-		d := dataFn()
-		cx, cy, rad := float32(r.X+r.W/2), float32(r.Y+r.H/2), float32(8.2)
-		track := &ui.Path{}
-		track.Circle(cx, cy, rad)
-		pt.StrokePath(track, 2.4, theme.Colors.BorderDefault)
-		ratio := float32(0)
-		if d.Window > 0 {
-			ratio = min(1, float32(d.Used())/float32(d.Window))
-		}
-		if ratio > 0.004 {
-			arc := &ui.Path{}
-			steps := max(4, int(math.Ceil(float64(ratio)*48)))
-			for i := 0; i <= steps; i++ {
-				ang := -math.Pi/2 + float64(ratio)*2*math.Pi*float64(i)/float64(steps)
-				x := cx + rad*float32(math.Cos(ang))
-				y := cy + rad*float32(math.Sin(ang))
-				if i == 0 {
-					arc.MoveTo(x, y)
-				} else {
-					arc.LineTo(x, y)
-				}
-			}
-			pt.StrokePath(arc, 2.4, theme.Colors.BrandSolid)
-		}
+	trigger := action.ButtonSlot("", action.ButtonProps{Variant: action.Transparent, Size: action.SizeSM}).Label(labels.Trigger).Tooltip(labels.Trigger).
+		Style(
+			s.Height(26),
+			s.Padding(0, 8, 0, 6),
+			s.Gap(4),
+			s.Align(s.Center),
+			s.Radius(theme.RadiusFull),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(theme.Colors.LimitsHover)),
+		)
+	trigger.Children(func() {
+		contextRingIcon(func() float32 { return float32(contextUsageRatio(dataFn())) })
+		ui.Text(func() string {
+			return fmt.Sprintf("%d%%", usedPctInt(dataFn()))
+		}).Style(s.FontSize(13), s.FixedLineHeight(18), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.NoShrink(true))
 	})
 	trigger.OnClick(func() {
 		next := !p.Open.Peek()
@@ -180,111 +259,225 @@ func ContextMeter(p ContextMeterProps) {
 	})
 
 	colors := []s.Color{
-		theme.Colors.ForegroundTertiary,
-		theme.Colors.EnterpriseSolid,
-		theme.Colors.BrandSolid,
-		theme.Colors.WarningSolid,
-		theme.Colors.PositiveSolid,
-		theme.Colors.DangerSolid,
+		theme.Colors.ChartBlue,
+		theme.Colors.ChartPurple,
+		theme.Colors.ChartPink,
+		theme.Colors.ChartYellow,
+		theme.Colors.ChartEmerald,
+		theme.Colors.ChartSky,
 	}
 
 	ui.PopoverBase(trigger, p.Open, func(panel ui.Element) {
-		panel.Style(field.SelectPanelStyle(), s.Width(342), s.Radius(theme.Radius2XL), s.Padding(14), s.Gap(2))
-		ui.Dynamic(func() {
-			d := dataFn()
-			used := d.Used()
-			usedPct := 0
-			if d.Window > 0 {
-				usedPct = int(math.Round(float64(used) / float64(d.Window) * 100))
-			}
+		// The popover panel IS the AgentLimitsCard section: radius 16, secondary
+		// surface, px-4 pt-2.5 pb-4, with dropdown elevation for floating above chat.
+		panel.Style(
+			field.SelectPanelStyle(),
+			s.Width(360),
+			s.Radius(theme.Radius3XL),
+			s.Padding(10, 16, 16, 16),
+			s.Gap(0),
+			s.Background(theme.Colors.LimitsSurface),
+			s.BorderColor(theme.Colors.BorderSubtle),
+			s.Overflow(s.Clip),
+		)
 
-			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center)).Children(func() {
-				ui.Text(labels.Title).Style(s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+		// Wrap content in a shrinkable scroll area so short viewports (where the
+		// popover's available height above/below the trigger is tight) scroll
+		// inside the card instead of overflowing its rounded background.
+		layout.ScrollAreaMax(560).Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0)).Children(func() {
+			// Context window header: click toggles the breakdown.
+			hdr := ui.ButtonBase().Label(labels.WindowTitle).Style(
+				s.Width(s.Fill),
+				s.MinHeight(28),
+				s.Margin(0, -8),
+				s.Padding(4, 8),
+				s.Radius(theme.RadiusXL),
+				s.Align(s.Center),
+				s.Gap(12),
+				s.Background(s.Transparent),
+				s.Hover(s.Background(theme.Colors.LimitsHover)),
+			)
+			hdr.Children(func() {
+				ui.Text(labels.WindowTitle).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 				ui.Spacer()
-				ui.Text(fmt.Sprintf(labels.UsageFormat, usedPct, contextCompactNumber(float64(d.Window)))).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			})
-
-			bar := ui.Box().Style(s.Width(s.Fill), s.Height(6), s.Margin(4, 0, 6, 0))
-			bar.Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.Fill(r, theme.Colors.Component, 3)
-				total := float32(max(1, d.Window))
-				curX := r.X
-				vals := []int{d.System, d.Tools, d.User, d.Notes, d.Assistant, d.ToolResults}
-				for i, v := range vals {
-					if v <= 0 {
-						continue
-					}
-					w := float32(v) / total * r.W
-					gap := float32(1.5)
-					if w < gap+1 {
-						gap = 0.5
-					}
-					pt.Fill(ui.Rect{X: curX, Y: r.Y, W: max(1, w-gap), H: r.H}, colors[i], 2)
-					curX += w
-				}
-				if d.Buffer > 0 {
-					bw := float32(d.Buffer) / total * r.W
-					bx := curX + 2
-					pt.Fill(ui.Rect{X: bx, Y: r.Y, W: max(2, bw-2), H: r.H}, theme.Colors.Component, 2)
-					for x := bx - r.H; x < bx+bw; x += 4 {
-						// diagonal hatch inside buffer segment
-						y0 := r.Y + r.H
-						x0 := x
-						x1 := x + r.H
-						if x0 < bx {
-							y0 -= bx - x0
-							x0 = bx
-						}
-						if x1 > bx+bw-2 {
-							y0 -= x1 - (bx + bw - 2)
-							x1 = bx + bw - 2
-						}
-						if x0 < x1 && y0 >= r.Y {
-							pt.Line(x0, y0, x1, r.Y, 1.2, theme.Colors.ForegroundTertiary)
-						}
-					}
-				}
-			})
-			ui.Box().Style(s.Width(s.Fill), s.Height(8))
-
-			row := func(label string, val int, color s.Color, muted bool, iconKind int) {
-				fg := s.Palette.Text
-				if muted {
-					fg = s.Palette.TextMuted
-				}
-				ui.Row().Style(s.Width(s.Fill), s.MinHeight(27), s.Align(s.Center), s.Gap(9)).Children(func() {
-					if iconKind == 1 {
-						ui.Box().Style(s.Width(10), s.Height(10), s.Radius(2.5), s.BorderWidth(1.3), s.BorderColor(theme.Colors.BorderStrong), s.NoShrink(true))
-					} else if iconKind == 2 {
-						hatchedBox()
-					} else {
-						ui.Box().Style(s.Width(10), s.Height(10), s.Radius(2.5), s.Background(color), s.NoShrink(true))
-					}
-					ui.Text(label).Style(s.FontSize(12.5), s.TextColor(fg), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
-					ui.Spacer()
-					ui.Row().Style(s.Width(58), s.Justify(s.End)).Children(func() {
-						ui.Text(contextApproxText(val)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					})
-					ui.Row().Style(s.Width(48), s.Justify(s.End)).Children(func() {
-						ui.Text(contextPercent(val, d.Window)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Text(func() string {
+							d := dataFn()
+							return fmt.Sprintf("%s / %s", contextCompactNumber(float64(d.Used())), contextCompactNumber(float64(d.Window)))
+						}).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.NoShrink(true))
+						ui.Text(func() string {
+							return fmt.Sprintf("(%d%%)", usedPctInt(dataFn()))
+						}).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoShrink(true))
 					})
 				})
+				ui.DynamicOn(expanded.Get, func(isOpen bool) {
+					ic := lucide.ChevronDown
+					if isOpen {
+						ic = lucide.ChevronUp
+					}
+					ui.Icon(ic).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(theme.Colors.LabelTertiary))
+				})
+			})
+			hdr.OnClick(func() { expanded.Set(!expanded.Peek()) })
+
+			// Segmented usage bar: 6px rounded track with 1px gaps between segments.
+			// Repaints in place on tuple change rather than rebuilding the box.
+			barFn := func() [7]int {
+				d := dataFn()
+				return [7]int{d.System, d.Tools, d.User, d.Notes, d.Assistant, d.ToolResults, d.Buffer}
 			}
+			var curVals [7]int
+			bar := ui.Box().Style(s.Width(s.Fill), s.Height(6), s.Margin(6, 0, 0, 0))
+			ui.Watch(barFn, func(v, _ [7]int) {
+				curVals = v
+				bar.Repaint()
+			})
+			bar.Draw(func(pt *ui.Painter, r ui.Rect) {
+				vals := curVals[:6]
+				buffer := curVals[6]
+				window := max(1, dataFn().Window)
+				pt.Clip(r, 3, func() {
+					pt.Fill(r, theme.Colors.ChartTrack, 0)
+					nActive := 0
+					for _, v := range vals {
+						if v > 0 {
+							nActive++
+						}
+					}
+					if buffer > 0 {
+						nActive++
+					}
+					const gap = 1
+					availW := max(0, r.W-float32(max(0, nActive-1)*gap))
+					total := float32(window)
+					curX := r.X
+					for i, v := range vals {
+						if v <= 0 {
+							continue
+						}
+						w := (float32(v) / total) * availW
+						pt.Fill(ui.Rect{X: curX, Y: r.Y, W: w, H: r.H}, colors[i], 0)
+						curX += w + gap
+					}
+					if buffer > 0 {
+						bw := (float32(buffer) / total) * availW
+						pt.Fill(ui.Rect{X: curX, Y: r.Y, W: max(0.5, bw-0.5), H: r.H}, theme.Colors.ChartCursor, 0)
+					}
+				})
+			})
 
-			row(labels.System, d.System, colors[0], false, 0)
-			row(labels.Tools, d.Tools, colors[1], false, 0)
-			row(labels.User, d.User, colors[2], false, 0)
-			row(labels.Notes, d.Notes, colors[3], false, 0)
-			row(labels.Assistant, d.Assistant, colors[4], false, 0)
-			row(labels.ToolResults, d.ToolResults, colors[5], false, 0)
+			// Expandable per-bucket breakdown. Show memoizes its boolean condition,
+			// and numbers/percentages bind in place via Text(func() string).
+			ui.Show(expanded.Get, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(0)).Children(func() {
+					row := func(label string, valFn func() int, color s.Color, shareFn func() string) {
+						ui.Row().Style(s.Width(s.Fill), s.MinHeight(30), s.Padding(5, 0), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Box().Style(s.Width(10), s.Height(10), s.Radius(3), s.Background(color), s.NoShrink(true))
+							ui.Text(label).Style(s.FontSize(14), s.FixedLineHeight(20), s.TextColor(s.Palette.Text), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+							ui.Spacer()
+							ui.Text(func() string {
+								return contextCompactNumber(float64(max(0, valFn())))
+							}).Style(s.FontSize(14), s.FixedLineHeight(20), s.TextColor(theme.Colors.LabelTertiary), s.NoShrink(true))
+							ui.Row().Style(s.Width(56), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+								ui.Text(shareFn).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoShrink(true))
+							})
+						})
+					}
+					names := []string{labels.System, labels.Tools, labels.User, labels.Notes, labels.Assistant, labels.ToolResults}
+					for i := 0; i < 6; i++ {
+						i := i
+						valFn := func() int {
+							d := dataFn()
+							return []int{d.System, d.Tools, d.User, d.Notes, d.Assistant, d.ToolResults}[i]
+						}
+						row(names[i], valFn, colors[i], func() string {
+							return contextPercent(valFn(), dataFn().Window)
+						})
+					}
+					ui.Show(func() bool { return dataFn().Buffer > 0 }, func() {
+						valFn := func() int { return dataFn().Buffer }
+						row(labels.Buffer, valFn, theme.Colors.ChartCursor, func() string {
+							return contextPercent(valFn(), dataFn().Window)
+						})
+					})
+					row(labels.Available, func() int { return dataFn().Available() }, theme.Colors.ChartTrack, func() string {
+						d := dataFn()
+						return contextPercent(d.Available(), d.Window)
+					})
+				})
+			})
 
-			layout.Divider()
-			row(labels.Available, d.Available(), theme.Colors.BorderDefault, true, 1)
-			row(labels.Buffer, d.Buffer, theme.Colors.BorderDefault, true, 2)
-			layout.Divider()
+			// Optional plan usage limits section (AgentLimitsCard lower half).
+			ui.Show(func() bool { return len(limitsFn()) > 0 || p.Plan != "" }, func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(12, 0), s.Background(theme.Colors.SeparatorStrong))
+				ui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Padding(4, 0), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string {
+						t := labels.PlanTitle
+						if p.Plan != "" {
+							t += " · " + p.Plan
+						}
+						return t
+					}).Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(theme.Colors.LabelSecondary), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+					ui.Spacer()
+					if p.OnManagePlan != nil {
+						mb := action.IconButton(lucide.Right, "Manage plan", action.ButtonProps{Variant: action.Transparent, Size: action.SizeIconSM, Tooltip: "Manage plan"})
+						mb.Style(s.Width(24), s.Height(24), s.Padding(0), s.Radius(theme.RadiusMD)).OnClick(func() { p.OnManagePlan() })
+					}
+				})
+				ui.DynamicOn(func() string { return contextLimitsKey(limitsFn()) }, func(string) {
+					limits := limitsFn()
+					if len(limits) == 0 {
+						return
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(12)).Children(func() {
+						for _, lim := range limits {
+							lim := lim
+							ratio := min(1, math.Max(0, lim.Used))
+							pct := int(math.Round(ratio * 100))
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+									ui.Text(lim.Label).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MinWidth(0), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+									ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+										if lim.Resets != "" {
+											ui.Text(lim.Resets).Style(s.FontSize(14), s.FixedLineHeight(20), s.TextColor(theme.Colors.LabelTertiary), s.NoShrink(true))
+										}
+										ui.Row().Style(s.Width(36), s.Justify(s.End)).Children(func() {
+											ui.Text(fmt.Sprintf("%d%%", pct)).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoShrink(true))
+										})
+									})
+								})
+								lb := ui.Box().Style(s.Width(s.Fill), s.Height(6))
+								lb.Draw(func(pt *ui.Painter, r ui.Rect) {
+									pt.Clip(r, 3, func() {
+										pt.Fill(r, theme.Colors.ChartTrack, 0)
+										fw := float32(ratio) * r.W
+										if ratio > 0 && fw < 3 {
+											fw = 3
+										}
+										if fw > 0 {
+											pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: fw, H: r.H}, theme.Colors.ChartBlue, 0)
+										}
+									})
+								})
+							})
+						}
+					})
+				})
+			})
 
-			btn := action.Button(labels.Compact, action.ButtonProps{Variant: action.Secondary, Size: action.SizeMD})
-			btn.Style(s.Width(s.Fill), s.Height(34), s.Margin(4, 0, 0, 0), s.Radius(theme.RadiusMD), s.Background(theme.Colors.Component), s.TextColor(s.Palette.Text), s.Hover(s.Background(theme.Colors.ComponentHover)))
+			// Compact context footer action.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(12, 0, 8, 0), s.Background(theme.Colors.SeparatorStrong))
+			btn := action.Button(labels.Compact, action.ButtonProps{Variant: action.Transparent, Size: action.SizeMD})
+			btn.Style(
+				s.Width(s.Fill), s.Height(36), s.FontSize(14),
+				s.Radius(theme.Radius2XL),
+				s.Background(theme.Colors.ComposerCard),
+				s.BorderWidth(1),
+				s.BorderColor(theme.Colors.ComposerTileBorder),
+				s.TextColor(s.Palette.Text),
+				s.Hover(s.Background(theme.Colors.ComposerHover)),
+			)
 			btn.Disabled(func() bool { return p.CompactDisabled || p.OnCompact == nil }).OnClick(func() {
 				p.Open.Set(false)
 				if p.OnCompact != nil {
@@ -292,5 +485,5 @@ func ContextMeter(p ContextMeterProps) {
 				}
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
+	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8})
 }

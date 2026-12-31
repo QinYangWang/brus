@@ -841,7 +841,7 @@ func (a *app) resolveSidePreview(rawPath string, maxLocalBytes int) (body string
 		calls := am.ToolCalls()
 		for j := len(calls) - 1; j >= 0; j-- {
 			call := calls[j]
-			if call.Name != "write" {
+			if call.Name != "Write" && call.Name != "write" {
 				continue
 			}
 			args := call.Arguments

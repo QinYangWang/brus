@@ -152,7 +152,7 @@ func TestBashClassifyBypassesRequireApprovalAndCannotWriteOutside(t *testing.T) 
 		`cat ../outside/secret.txt`,
 		`cat /etc/hosts`,
 	}
-	b := Builtins(Options{WorkspaceRoot: ws})["bash"]
+	b := Builtins(Options{WorkspaceRoot: ws})["Bash"]
 	for _, cmd := range cmds {
 		raw, _ := json.Marshal(map[string]any{"command": cmd})
 		if p := b.PolicyFor(string(raw)); p == agent.Safe {

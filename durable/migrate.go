@@ -257,3 +257,21 @@ func migrateV6ToV7(t *sql.Tx) error {
 	}
 	return nil
 }
+
+// Upgrade queued calls before recovery. Completed transcript entries stay immutable.
+func (r *Runtime) migratePendingToolNames(tx *sql.Tx) error {
+	for old, name := range map[string]string{
+		"read": "Read", "write": "Write", "edit": "Edit", "find": "Glob", "grep": "Grep",
+		"bash": "Bash", "web_fetch": "WebFetch", "delegate": "Agent", "ask_user": "AskUserQuestion",
+	} {
+		if _, custom := r.tools[old]; custom || r.tools[name].Name != name {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE task SET input=json_set(input,'$.name',?)
+ WHERE kind='tool' AND state IN ('pending','preparing','running','awaiting','children','waiting','unknown')
+ AND json_valid(input) AND json_extract(input,'$.name')=?`, name, old); err != nil {
+			return err
+		}
+	}
+	return nil
+}

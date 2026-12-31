@@ -17,10 +17,10 @@ func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
 	p := filepath.Join(c.Roots["w"], "a.txt")
 	os.WriteFile(p, []byte("foo 1\n"), 0o600)
 	c.Models["script"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("e1", "edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
+		call: callBlock("e1", "Edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
 	}).Stream)
 	c.Models["script2"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("e1b", "edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
+		call: callBlock("e1b", "Edit", `{"path":"a.txt","edits":[{"oldText":"foo","newText":"bar"}]}`),
 	}).Stream)
 	r := start(t, c)
 	defer r.Close()
@@ -71,7 +71,7 @@ func TestTrustModeRunsWithoutApprovalButRespectsBlocks(t *testing.T) {
 	// 2. GateBlock still blocks in trust mode.
 	c2 := config(t)
 	c2.Models["script"] = streamEndpoint((&scriptedToolProvider{
-		call: callBlock("e2", "write", `{"path":"blocked.txt","content":"nope"}`),
+		call: callBlock("e2", "Write", `{"path":"blocked.txt","content":"nope"}`),
 	}).Stream)
 	c2.BeforeToolCall = func(context.Context, agent.ToolGateInput) agent.ToolGateResult {
 		return agent.ToolGateResult{Decision: agent.GateBlock, Reason: "protected"}

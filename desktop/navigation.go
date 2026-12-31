@@ -102,6 +102,8 @@ func (a *app) switchTarget(target Target) {
 	if a.host == target.Name || a.busy {
 		return
 	}
+	a.machineMenu.Close()
+	a.projectMenu.Close()
 	a.flushDrafts()
 	a.c, a.host = target.Client, target.Name
 	a.connection = "Connecting…"

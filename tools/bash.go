@@ -78,7 +78,7 @@ func sliceTailUTF8(s string, maxBytes int) string {
 }
 
 func piBashDescription() string {
-	return fmt.Sprintf("Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last %d lines or %dKB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.", piDefaultMaxLines, piDefaultMaxBytes/1024)
+	return fmt.Sprintf("Run bash in the workspace. Returns last %d lines or %dKB of stdout/stderr and a temp file with full output if truncated.", piDefaultMaxLines, piDefaultMaxBytes/1024)
 }
 
 func bashTool(opts Options) agent.Tool {
@@ -97,13 +97,13 @@ func bashTool(opts Options) agent.Tool {
 		return ClassifyShellCommandInDir(a.Command, false, opts.WorkspaceRoot, wd)
 	}
 	return agent.Tool{
-		Name:        "bash",
+		Name:        "Bash",
 		Description: piBashDescription(),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"command": map[string]any{"type": "string", "description": "Shell command to execute"},
-				"timeout": map[string]any{"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
+				"command": map[string]any{"type": "string"},
+				"timeout": map[string]any{"type": "number", "description": "Seconds, unlimited by default"},
 			},
 			"required": []string{"command"},
 		},
@@ -127,7 +127,7 @@ func bashTool(opts Options) agent.Tool {
 			kind := classifyKind(a)
 			return kind == ShellWorkspaceWrite || (a.Background && kind == ShellReadOnly)
 		},
-		Guidelines: []string{"Use bash to run shell commands for builds, tests, and git; output is tail-truncated to 2000 lines or 50KB."},
+		Guidelines: []string{"Use Bash for builds, tests and git."},
 		Execute: func(ctx context.Context, root, raw string, emit func(string)) (agent.ToolResult, error) {
 			var a shellArgs
 			if err := json.Unmarshal([]byte(raw), &a); err != nil {

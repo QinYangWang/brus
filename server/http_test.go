@@ -223,7 +223,7 @@ func (p *askUserProvider) stream(_ context.Context, _ ai.Model, _ ai.TranscriptC
 		p.sent = true
 		return ai.NewImmediateAssistantStream(ai.AssistantMessage{
 			Role: "assistant", StopReason: ai.StopToolUse,
-			Content: []ai.ContentBlock{ai.ToolCall{Type: "toolCall", ID: "q1", Name: "ask_user", Arguments: map[string]any{"question": "Proceed?", "options": []any{"Yes", "No"}}}},
+			Content: []ai.ContentBlock{ai.ToolCall{Type: "toolCall", ID: "q1", Name: "AskUserQuestion", Arguments: map[string]any{"question": "Proceed?", "options": []any{"Yes", "No"}}}},
 		}, nil)
 	}
 	return ai.NewImmediateAssistantStream(ai.AssistantMessage{
@@ -234,7 +234,7 @@ func (p *askUserProvider) stream(_ context.Context, _ ai.Model, _ ai.TranscriptC
 func TestQuestionPermissions(t *testing.T) {
 	askProv := &askUserProvider{}
 	reg := tools.Builtins(tools.Options{})
-	reg["ask_user"] = tools.AskUser()
+	reg["AskUserQuestion"] = tools.AskUser()
 	r, e := durable.Open(durable.Config{
 		Path:  ":memory:",
 		Roots: map[string]string{"one": t.TempDir(), "two": t.TempDir()},

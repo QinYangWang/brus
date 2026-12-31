@@ -365,10 +365,10 @@ func NewBeagleGate(model *BeagleJudge, opts BeagleGateOptions) agent.ToolGate {
 	}
 	return func(ctx context.Context, in agent.ToolGateInput) agent.ToolGateResult {
 		switch in.ToolName {
-		case "read", "ls", "find", "grep", "web_fetch", "ask_user", "delegate":
+		case "Read", "Glob", "Grep", "WebFetch", "AskUserQuestion", "Agent":
 			return agent.ToolGateResult{Decision: agent.GateAllow, Source: "beagle-rule"}
 		}
-		if in.ToolName == "bash" {
+		if in.ToolName == "Bash" {
 			var sa struct {
 				Command string `json:"command"`
 			}

@@ -19,7 +19,7 @@ import (
 func TestGraph(t *testing.T) {
 	c := config(t)
 	c.Workers = 1
-	c.Tools["delegate"] = tools.Delegate()
+	c.Tools["Agent"] = tools.Delegate()
 	r := start(t, c)
 	defer r.Close()
 	id := session(t, r)
@@ -43,6 +43,38 @@ func TestGraph(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+func TestPreRenameWriteApproval(t *testing.T) {
+	c := config(t)
+	r := start(t, c)
+	defer r.Close()
+	id := session(t, r)
+	ctx := t.Context()
+	if _, err := r.Submit(ctx, id, "legacy", "write demo changed"); err != nil {
+		t.Fatal(err)
+	}
+	task := wait(t, r, id, "waiting").Approval
+	if _, err := r.db.Exec(`UPDATE task SET input=json_set(input,'$.name','write') WHERE id=?`, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resumed := start(t, c)
+	defer resumed.Close()
+	snap := wait(t, resumed, id, "waiting")
+	if snap.Approval != task || snap.Change == nil || snap.Change.Proposed != "changed" {
+		t.Fatal("pending approval changed on restart")
+	}
+	if err := resumed.Decide(ctx, task, true); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, resumed, id, "completed")
+	got, err := os.ReadFile(filepath.Join(c.Roots["w"], "demo"))
+	if err != nil || string(got) != "changed" {
+		t.Fatalf("approved write: %q, %v", got, err)
+	}
+}
+
 func TestQueue(t *testing.T) {
 	c := config(t)
 	r := start(t, c)
@@ -102,7 +134,7 @@ func TestDocument(t *testing.T) {
 func TestRealCrash(t *testing.T) {
 	if root := os.Getenv("BRUS_CRASH_TEST_ROOT"); root != "" {
 		c := Config{Path: filepath.Join(root, "data.db"), Roots: map[string]string{"w": filepath.Join(root, "work")}, Models: map[string]ModelEndpoint{"test-model": streamEndpoint((testutil.Offline{}).Stream)}, Tools: testFileTools()}
-		tool := c.Tools["write"]
+		tool := c.Tools["Write"]
 		original := tool.Execute
 		tool.Execute = func(ctx context.Context, dir string, raw string, nativeEmit func(string)) (agent.ToolResult, error) {
 			v, e := original(ctx, dir, raw, nativeEmit)
@@ -111,7 +143,7 @@ func TestRealCrash(t *testing.T) {
 			}
 			return v, e
 		}
-		c.Tools["write"] = tool
+		c.Tools["Write"] = tool
 		r := start(t, c)
 		id, e := r.Create(t.Context(), Session{Workspace: "w", Model: "test-model", Mode: "write"})
 		if e != nil {
@@ -138,11 +170,11 @@ func TestRealCrash(t *testing.T) {
 	c := config(t)
 	c.Path = filepath.Join(root, "data.db")
 	c.Roots["w"] = work
-	tool := c.Tools["write"]
+	tool := c.Tools["Write"]
 	tool.Execute = func(_ context.Context, _ string, _ string, _ func(string)) (agent.ToolResult, error) {
 		panic("replayed write")
 	}
-	c.Tools["write"] = tool
+	c.Tools["Write"] = tool
 	r := start(t, c)
 	defer r.Close()
 	list, e := r.List(t.Context())

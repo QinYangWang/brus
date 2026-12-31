@@ -33,12 +33,13 @@ var samplePromptFiles = []string{"README.md", "go.mod", "internal/uicatalog/comp
 func init() {
 	register(Demo{
 		Slug: "prompt-input", Name: "PromptInput", Category: "Composer",
-		Summary: "Brus agent composer with draft input, model and effort pickers, attachment chips, slash commands and busy/stop state.",
-		Height:  390, Wide: true,
-		API: []string{"PromptOptions", "PromptModel"},
+		Summary: "Brus agent composer panel with a top status tab, 56px attachment tiles with landing rings, model and effort pickers, slash commands and an expandable context limits card.",
+		Height:  430, Wide: true,
+		API: []string{"PromptOptions", "PromptModel", "PromptAttachment", "ContextMeterProps"},
 		Code: `draft := ui.NewSignal("")
 components.PromptInput(draft, components.PromptOptions{
     Placeholder: "Ask Brus to build, fix or explain…",
+    Branch: "main", Project: "brus",
     Models: models, ModelFunc: func() string { return model.Get() },
     OnModel: func(m string) { model.Set(m) },
     Submit: func(text string) { send(text) },
@@ -47,27 +48,37 @@ components.PromptInput(draft, components.PromptOptions{
 			draft := ui.NewSignal("")
 			model := ui.NewSignal("kimi-k3.2-flash")
 			effort := ui.NewSignal("high")
-			files := ui.NewSignal("internal/uicatalog/registry.go")
+			files := ui.NewSignal("components/model_picker.go\nREADME.md")
 			lastSent := ui.NewSignal("Ready — type a message and press Enter or click Send.")
 			busy := ui.NewSignal(false)
+			listFiles := func() []string {
+				raw := strings.TrimSpace(files.Get())
+				if raw == "" {
+					return nil
+				}
+				return strings.Split(raw, "\n")
+			}
 			components.PromptInput(draft, components.PromptOptions{
 				Placeholder: "Ask Brus to build, fix or explain…",
+				Branch:      "release/2.0",
+				Project:     "brus",
 				Models:      sampleModels,
 				ModelFunc:   func() string { return model.Get() },
 				OnModel:     func(m string) { model.Set(m); EmitEvent("prompt.model:" + m) },
 				EffortFunc:  func() string { return effort.Get() },
 				OnEffort:    func(e string) { effort.Set(e) },
-				FilesFunc: func() []string {
-					if strings.TrimSpace(files.Get()) == "" {
-						return nil
+				FilesFunc:   listFiles,
+				Attach:      func() { files.Set("go.mod\nMakefile\ndocs/architecture.md") },
+				Remove: func(i int) {
+					cur := listFiles()
+					if i >= 0 && i < len(cur) {
+						files.Set(strings.Join(append(cur[:i:i], cur[i+1:]...), "\n"))
 					}
-					return strings.Split(files.Get(), "\n")
 				},
-				Remove:       func(i int) { files.Set("") },
 				FileItems:    samplePromptFiles,
 				RecentModels: []string{"kimi-k3.2-flash", "claude-sonnet-4-6"},
 				Context: &components.ContextMeterProps{
-					Data:      components.ContextBreakdown{Window: 200000, System: 2400, Tools: 6800, User: 420, Assistant: 3100, ToolResults: 5200, Buffer: 30000},
+					Data:      components.ContextBreakdown{Window: 200000, System: 2400, Tools: 6800, User: 420, Notes: 900, Assistant: 3100, ToolResults: 5200, Buffer: 30000},
 					OnCompact: func() { EmitEvent("prompt.compact") },
 				},
 				Actions: slashActions,
@@ -88,8 +99,8 @@ components.PromptInput(draft, components.PromptOptions{
 				Stop: func() { busy.Set(false) },
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				action.Button("Attach File", action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM, Icon: lucide.Plus}).OnClick(func() {
-					files.Set("go.mod\nMakefile")
+				action.Button("Attach Files", action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM, Icon: lucide.Plus}).OnClick(func() {
+					files.Set("go.mod\nMakefile\nscripts/build.py\npresentation.key")
 				})
 				action.Button("Toggle Busy", action.ButtonProps{Variant: action.Secondary, Size: action.SizeSM}).OnClick(func() { busy.Set(!busy.Peek()) })
 				display.TextMuted(func() string { return lastSent.Get() })

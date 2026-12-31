@@ -330,7 +330,7 @@ func (j job) beginForkSkill(t *sql.Tx, key, runPrompt string, sk *resolvedSkill,
 	if err != nil {
 		return err
 	}
-	call := ai.NewToolCall("skill-fork-"+rand.Text(), "delegate", map[string]any{})
+	call := ai.NewToolCall("skill-fork-"+rand.Text(), "Agent", map[string]any{})
 	_ = json.Unmarshal(argsB, &call.Arguments)
 	if e := j.entry(t, assistantToolMessage(call), 0, string(ai.StopToolUse)); e != nil {
 		return e
@@ -538,7 +538,7 @@ func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.ToolCall) error {
 		return e
 	}
 	if nested > 0 {
-		return s.toolErrorDone(t, c.ID, "error: nested delegation is not allowed; investigate directly using read and bash")
+		return s.toolErrorDone(t, c.ID, "error: nested delegation is not allowed; investigate directly using Read and Bash")
 	}
 	rawRole := strings.ToLower(strings.TrimSpace(a.Role))
 	if rawRole == "" {
@@ -649,7 +649,7 @@ func (r *Runtime) delegateChild(t *sql.Tx, s *step, c ai.ToolCall) error {
 		if e := s.event(t, "child.started", j.Session); e != nil {
 			return e
 		}
-		return r.complete(t, *s, stepResult{message: toolResultMessage(c.ID, "delegate", "Background child "+j.Session+" started. Result will be delivered automatically.", false)})
+		return r.complete(t, *s, stepResult{message: toolResultMessage(c.ID, "Agent", "Background child "+j.Session+" started. Result will be delivered automatically.", false)})
 	}
 	return s.pause(t, "children", "child.started", j.Session)
 }

@@ -320,8 +320,8 @@ func settingsFromConfig(cfg Config) RuntimeSettings {
 	s.SkillsDirs = slices.Clone(cfg.SkillsDirs)
 	s.SystemPrompt = cfg.Prompt.Preamble
 	s.AppendPrompt = cfg.Prompt.Append
-	_, s.Delegate = cfg.Tools["delegate"]
-	_, s.AskUser = cfg.Tools["ask_user"]
+	_, s.Delegate = cfg.Tools["Agent"]
+	_, s.AskUser = cfg.Tools["AskUserQuestion"]
 	_, s.ComputerUse = cfg.Tools["computer_windows"]
 	return s
 }

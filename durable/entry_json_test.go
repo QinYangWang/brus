@@ -13,9 +13,9 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 		ai.NewUserMessage("hi"),
 		ai.AssistantMessage{Role: "assistant", StopReason: ai.StopToolUse, Content: []ai.ContentBlock{
 			ai.TextBlock("calling"),
-			ai.NewToolCall("c1", "read", map[string]any{"path": "a.txt"}),
+			ai.NewToolCall("c1", "Read", map[string]any{"path": "a.txt"}),
 		}},
-		ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "read", Content: textBlocks("body"), IsError: true},
+		ai.ToolResultMessage{Role: "toolResult", ToolCallID: "c1", ToolName: "Read", Content: textBlocks("body"), IsError: true},
 	}
 	for _, m := range msgs {
 		in := Entry{ID: 7, ParentID: 3, Kind: "message", Message: m, Tokens: 12, Stop: "stop", RunID: "r1", Status: "completed", Created: 10, Finished: 20}
@@ -40,7 +40,7 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 		if out.Message.GetRole() != m.GetRole() || ai.MessageText(out.Message) != ai.MessageText(m) {
 			t.Fatalf("message mismatch: %+v vs %+v", out.Message, m)
 		}
-		if tc := assistantToolCalls(out.Message); len(tc) > 0 && tc[0].Name != "read" {
+		if tc := assistantToolCalls(out.Message); len(tc) > 0 && tc[0].Name != "Read" {
 			t.Fatalf("tool call lost: %+v", tc)
 		}
 	}

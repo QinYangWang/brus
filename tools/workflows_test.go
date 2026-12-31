@@ -15,7 +15,7 @@ import (
 
 func TestWorkflowPermissions(t *testing.T) {
 	registry := RuntimeTools(true)
-	registry["bash"] = Builtins(Options{})["bash"]
+	registry["Bash"] = Builtins(Options{})["Bash"]
 	registry["code"] = Code()
 	registry["git_status"] = GitInspect(false)
 	registry["git_diff"] = GitInspect(true)
@@ -23,7 +23,7 @@ func TestWorkflowPermissions(t *testing.T) {
 		if tool.Name != name {
 			t.Fatalf("registry key %q != tool.Name %q", name, tool.Name)
 		}
-		if name != "process" && name != "workspace" && name != "bash" && name != "apply_patch" && tool.PolicyFor("{}") != agent.Safe {
+		if name != "process" && name != "workspace" && name != "Bash" && name != "apply_patch" && tool.PolicyFor("{}") != agent.Safe {
 			t.Fatalf("expected Safe for %s, got %v", name, tool.PolicyFor("{}"))
 		}
 	}
@@ -33,7 +33,7 @@ func TestWorkflowPermissions(t *testing.T) {
 	}{
 		{"process", `{"action":"stop"}`, agent.Never}, {"process", `{"action":"logs"}`, agent.Safe},
 		{"process", `{"action":"wait"}`, agent.Safe}, {"process", `{"action":"invalid"}`, agent.Never},
-		{"bash", `{"command":"pwd","background":true}`, agent.Never},
+		{"Bash", `{"command":"pwd","background":true}`, agent.Never},
 		{"apply_patch", `{"patch":"x"}`, agent.Verify}, {"apply_patch", `{"dry_run":true}`, agent.Safe},
 		{"workspace", `{"action":"list"}`, agent.Safe}, {"workspace", `{"action":"rollback"}`, agent.Verify},
 	} {
@@ -120,7 +120,7 @@ func TestCodeAndGitInspection(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "demo.go")
 	os.WriteFile(p, []byte("package demo\nfunc X() {}\nfunc Y() { X() }\n"), 0600)
-	readRes := Builtins(Options{})["read"].ExecuteCall(t.Context(), dir, `{"path":"demo.go"}`, nil)
+	readRes := Builtins(Options{})["Read"].ExecuteCall(t.Context(), dir, `{"path":"demo.go"}`, nil)
 	if readRes.IsError || !strings.Contains(readRes.Content, "func X()") {
 		t.Fatal(readRes)
 	}
@@ -187,7 +187,7 @@ func TestGlobAndPiGrepPaging(t *testing.T) {
 	if g.IsError || g.Content != "b.go" {
 		t.Fatalf("glob paging = %+v", g)
 	}
-	grep := Builtins(Options{})["grep"]
+	grep := Builtins(Options{})["Grep"]
 	l1 := grep.ExecuteCall(t.Context(), dir, `{"pattern":"hit","limit":2}`, nil)
 	if l1.IsError || strings.Count(strings.TrimSpace(strings.Split(l1.Content, "\n\n[")[0]), "\n") != 1 {
 		t.Fatalf("Pi grep limit 2 output unexpected: %q", l1.Content)
@@ -200,7 +200,7 @@ func TestDelegateAndAskUserMetadata(t *testing.T) {
 			t.Fatalf("feature tool misconfigured: %+v", tool.Definition())
 		}
 		raw := `{"prompt":"hi"}`
-		if tool.Name == "ask_user" {
+		if tool.Name == "AskUserQuestion" {
 			raw = `{"question":"hi?"}`
 		}
 		res := tool.ExecuteCall(t.Context(), t.TempDir(), raw, nil)

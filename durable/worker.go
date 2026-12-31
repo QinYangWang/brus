@@ -494,7 +494,7 @@ func (r *Runtime) Decide(ctx context.Context, id string, allow bool) error {
 	return err
 }
 
-// Answer responds to a waiting ask_user task, records the user's answer as the
+// Answer responds to a waiting AskUserQuestion task, records the user's answer as the
 // tool result entry, emits question.answered, and resumes the run.
 func (r *Runtime) Answer(ctx context.Context, taskID, answer string) error {
 	taskID = strings.TrimSpace(taskID)
@@ -508,7 +508,7 @@ func (r *Runtime) Answer(ctx context.Context, taskID, answer string) error {
 			return e
 		}
 		var call ai.ToolCall
-		if e := json.Unmarshal([]byte(rawInput), &call); e != nil || call.Name != "ask_user" {
+		if e := json.Unmarshal([]byte(rawInput), &call); e != nil || call.Name != "AskUserQuestion" {
 			return errors.New("task is not a pending question")
 		}
 		j := job{ID: taskID, Run: runID, Session: sessionID}
@@ -638,7 +638,7 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
  WHERE t.state='pending' AND coalesce(y.wake,0)<=unixepoch() AND r.status='running' AND NOT EXISTS
  (SELECT 1 FROM task x WHERE x.run=t.run AND x.rowid<t.rowid AND x.state NOT IN ('done','failed','cancelled')
   AND NOT (x.state='running' AND x.kind='tool' AND x.policy='safe' AND t.kind='tool' AND t.policy='safe'
-   AND coalesce(json_extract(x.input,'$.name'),'') <> 'delegate' AND coalesce(json_extract(t.input,'$.name'),'') <> 'delegate')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt, &s.isChild, &s.childRole, &s.workdir, &s.leafID)
+   AND coalesce(json_extract(x.input,'$.name'),'') <> 'Agent' AND coalesce(json_extract(t.input,'$.name'),'') <> 'Agent')) ORDER BY t.rowid LIMIT 1`).Scan(&s.ID, &s.Run, &s.Session, &s.kind, &s.input, &s.policy, &s.approved, &s.workspace, &s.model, &s.mode, &s.effort, &s.attempt, &s.isChild, &s.childRole, &s.workdir, &s.leafID)
 	if e != nil {
 		return e
 	}
@@ -669,12 +669,12 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 				return e
 			}
 		}
-		if toolDef, ok := r.tools["delegate"]; ok && toolDef.Name == "delegate" && c.Name == "delegate" {
+		if toolDef, ok := r.tools["Agent"]; ok && toolDef.Name == "Agent" && c.Name == "Agent" {
 			e = r.delegateChild(t, s, c)
 			s.ID = ""
 			return e
 		}
-		if toolDef, ok := r.tools["ask_user"]; ok && toolDef.Name == "ask_user" && c.Name == "ask_user" {
+		if toolDef, ok := r.tools["AskUserQuestion"]; ok && toolDef.Name == "AskUserQuestion" && c.Name == "AskUserQuestion" {
 			e = s.pause(t, "waiting", "question.asked", c.RawArguments())
 			s.ID = ""
 			return e
@@ -692,7 +692,7 @@ func (r *Runtime) claim(t *sql.Tx, s *step) error {
 			}
 		}
 		if s.policy != agent.Safe && s.approved == 0 && s.mode != "read" {
-			if s.policy == agent.Verify && (multiTool(c.Name) || c.Name == "write" || c.Name == "edit") {
+			if s.policy == agent.Verify && (multiTool(c.Name) || c.Name == "Write" || c.Name == "Edit") {
 				s.preparing = true
 				_, e = t.Exec("UPDATE task SET state='preparing' WHERE id=?", s.ID)
 				return e
@@ -1121,7 +1121,7 @@ func (r *Runtime) execute(s step) {
 			if ctx.Err() != nil {
 				return
 			}
-			if s.approved == 1 && s.policy == agent.Verify && (c.Name == "write" || c.Name == "edit") && !r.unchanged(ctx, s) {
+			if s.approved == 1 && s.policy == agent.Verify && (c.Name == "Write" || c.Name == "Edit") && !r.unchanged(ctx, s) {
 				failure = errors.New("file changed after preview")
 			} else {
 				toolCtx := tools.WithShellSession(ctx, s.Session)
@@ -1293,7 +1293,7 @@ func (r *Runtime) requeuePreparing(s step) {
 // hasMutatingTool reports whether write or edit is available in the tool list.
 func hasMutatingTool(tools []ai.Tool) bool {
 	for _, t := range tools {
-		if t.Name == "write" || t.Name == "edit" {
+		if t.Name == "Write" || t.Name == "Edit" {
 			return true
 		}
 	}
@@ -1315,7 +1315,7 @@ func analyzeRunProgress(entries []Entry, runID string) (repeatCount, readOnlyStr
 		parts := make([]string, 0, len(calls))
 		mutating := false
 		for _, c := range calls {
-			if c.Name == "write" || c.Name == "edit" {
+			if c.Name == "Write" || c.Name == "Edit" {
 				mutating = true
 			}
 			args := strings.TrimSpace(c.RawArguments())

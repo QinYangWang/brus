@@ -101,7 +101,7 @@ func gatePaths(ctx context.Context, gate agent.ToolGate, s step, root string, ch
 	}
 	for _, d := range changes {
 		arg, _ := json.Marshal(map[string]any{"path": d.Path, "content": d.After})
-		res := gate(ctx, agent.ToolGateInput{ToolName: "write", Arguments: string(arg), Workspace: root, Policy: agent.Verify, UserIntent: s.userIntent})
+		res := gate(ctx, agent.ToolGateInput{ToolName: "Write", Arguments: string(arg), Workspace: root, Policy: agent.Verify, UserIntent: s.userIntent})
 		switch res.Decision {
 		case agent.GateBlock:
 			return res

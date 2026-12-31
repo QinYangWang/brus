@@ -104,7 +104,7 @@ func TestGitAndEnvSafePolicyAdversarial(t *testing.T) {
 	}
 
 	for _, opts := range []Options{{}, {WorkspaceRoot: ws}} {
-		tool := Builtins(opts)["bash"]
+		tool := Builtins(opts)["Bash"]
 		for _, cmd := range gitCases {
 			raw, err := json.Marshal(map[string]any{"command": cmd})
 			if err != nil {
@@ -199,7 +199,7 @@ func TestSymlinkWorkdirContainment(t *testing.T) {
 	}
 
 	for _, opts := range []Options{{}, {WorkspaceRoot: ws}} {
-		tool := Builtins(opts)["bash"]
+		tool := Builtins(opts)["Bash"]
 		raw, _ := json.Marshal(map[string]any{"command": "cat secret.txt", "workdir": outLink})
 		if p := tool.PolicyFor(string(raw)); p == agent.Safe {
 			t.Fatalf("bash PolicyFor Safe for symlink workdir outside workspace")
@@ -216,7 +216,7 @@ func TestRelativeSymlinkWorkdirWithoutWorkspaceRootNeverSafe(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(ws, "escape-link")); err != nil {
 		t.Fatal(err)
 	}
-	b := Builtins(Options{})["bash"]
+	b := Builtins(Options{})["Bash"]
 	for _, wd := range []string{"escape-link", "./escape-link"} {
 		for _, field := range []string{"workdir", "cwd"} {
 			raw, _ := json.Marshal(map[string]string{"command": "cat secret.txt", field: wd})

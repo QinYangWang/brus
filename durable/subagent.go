@@ -161,7 +161,7 @@ func resolveSubagentSpec(root, name string) (subagentSpec, bool) {
 }
 
 func subagentAllowsTool(spec subagentSpec, toolName string) bool {
-	if toolName == "delegate" {
+	if toolName == "Agent" {
 		return false
 	}
 	if spec.ReadOnly {
@@ -171,7 +171,7 @@ func subagentAllowsTool(spec subagentSpec, toolName string) bool {
 }
 
 func isMutatingTool(name string) bool {
-	return multiTool(name) || name == "write" || name == "edit" ||
+	return multiTool(name) || name == "Write" || name == "Edit" ||
 		(strings.HasPrefix(name, "git_") && name != "git_status" && name != "git_diff")
 }
 

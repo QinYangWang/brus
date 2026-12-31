@@ -86,15 +86,21 @@ func (t *ModelPickerText) defaults() ModelPickerText {
 }
 
 type PromptState struct {
-	Open         *ui.Signal[bool]
-	Query        *ui.Signal[string]
-	Index        *ui.Signal[int]
-	Rich         *ui.Signal[bool]
-	EffortMenu   *ui.Signal[bool]
-	ProviderMenu *ui.Signal[bool]
-	ContextOpen  *ui.Signal[bool]
-	Mention      PromptMenuState
-	reveal       bool
+	Open            *ui.Signal[bool]
+	Query           *ui.Signal[string]
+	Index           *ui.Signal[int]
+	Rich            *ui.Signal[bool]
+	EffortMenu      *ui.Signal[bool]
+	ProviderMenu    *ui.Signal[bool]
+	ContextOpen     *ui.Signal[bool]
+	ContextExpanded *ui.Signal[bool]
+	Mention         PromptMenuState
+	reveal          bool
+
+	thumbs     map[string]*ui.Bitmap
+	attachSeen map[string]bool
+	attachAnim map[string]*ui.Animated
+	attachProg map[string]func() float32
 }
 
 func (st *PromptState) init() {
@@ -118,6 +124,9 @@ func (st *PromptState) init() {
 	}
 	if st.ContextOpen == nil {
 		st.ContextOpen = ui.NewSignal(false)
+	}
+	if st.ContextExpanded == nil {
+		st.ContextExpanded = ui.NewSignal(false)
 	}
 	st.Mention.init()
 }
@@ -272,29 +281,29 @@ func thinkingModelSelect(o PromptOptions, st *PromptState, focusInput func()) {
 	})
 
 	trigger := ui.ButtonBase().Label(txt().TriggerLabel).Style(
-		s.Height(28),
-		s.Radius(theme.RadiusFull),
+		s.Height(32),
+		s.Radius(theme.Radius2XL),
 		s.MinWidth(0),
 		s.Shrink(1),
-		s.Padding(0, 10),
-		s.Gap(4),
+		s.Padding(0, 4, 0, 8),
+		s.Gap(2),
 		s.Align(s.Center),
 		s.Justify(s.Start),
-		s.Background(theme.Colors.BrandSubtle),
-		s.Hover(s.Background(theme.Colors.BrandSubtleHover)),
+		s.Background(theme.Colors.ComposerCard),
+		s.Hover(s.Background(theme.Colors.ComposerHover)),
 		theme.FocusRing,
 	).Disabled(isDisabled).Tooltip(func() string { return current().Value })
 	trigger.Children(func() {
-		ui.Text(func() string { return current().label() }).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text), s.MinWidth(0), s.Shrink(1), s.MaxWidth(170), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(func() string { return current().label() }).Style(s.FontSize(14), s.FixedLineHeight(20), s.FontWeight(s.Medium), s.Padding(0, 2), s.TextColor(theme.Colors.LabelSecondary), s.MinWidth(0), s.Shrink(1), s.MaxWidth(170), s.MaxLines(1), s.Ellipsis("…"))
 		ui.Show(func() bool { return !current().NoEffort }, func() {
-			ui.Text(func() string { return "· " + effortLabel(effortIndex(curEffortVal())) }).Style(s.FontSize(12), s.TextColor(theme.Colors.ForegroundBrand), s.NoShrink(true))
+			ui.Text(func() string { return "· " + effortLabel(effortIndex(curEffortVal())) }).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(theme.Colors.LabelTertiary), s.NoShrink(true))
 		})
 		ui.DynamicOn(st.Open.Get, func(open bool) {
 			ic := lucide.ChevronDown
 			if open {
 				ic = lucide.ChevronUp
 			}
-			ui.Icon(ic).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(s.Palette.Text))
+			ui.Icon(ic).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.TextColor(theme.Colors.LabelSecondary))
 		})
 	})
 	trigger.OnClick(func() {

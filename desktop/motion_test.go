@@ -17,7 +17,7 @@ func TestTraceFoldGrowsProgressively(t *testing.T) {
 	a.snap.Session = durable.Session{ID: "s1", Status: "completed", Run: "r1", Model: "m"}
 	a.snap.Entries = []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "completed", Created: now - 20, Finished: now, Message: ai.NewUserMessage("Read multiple files")},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 18, Finished: now - 12, Message: assistantMsg("", callMsg("c1", "read", `{"path":"alpha.txt"}`), callMsg("c2", "read", `{"path":"beta.txt"}`), callMsg("c3", "read", `{"path":"gamma.txt"}`))},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 18, Finished: now - 12, Message: assistantMsg("", callMsg("c1", "Read", `{"path":"alpha.txt"}`), callMsg("c2", "Read", `{"path":"beta.txt"}`), callMsg("c3", "Read", `{"path":"gamma.txt"}`))},
 		{ID: 3, RunID: "r1", Status: "completed", Created: now - 11, Finished: now - 10, Message: toolMsg("c1", "a")},
 		{ID: 4, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 9, Message: toolMsg("c2", "b")},
 		{ID: 5, RunID: "r1", Status: "completed", Created: now - 9, Finished: now - 8, Message: toolMsg("c3", "c")},
@@ -66,7 +66,7 @@ func TestActiveTurnShimmerAndScrollToBottomPill(t *testing.T) {
 	a.snap.Session = durable.Session{ID: "s1", Status: "running", Run: "r1", Model: "m"}
 	a.snap.Entries = []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "running", Created: now - 3, Message: ai.NewUserMessage("Check the code")},
-		{ID: 2, RunID: "r1", Status: "running", Created: now - 2, Message: assistantMsg("", callMsg("c1", "bash", `{"command":"rg foo"}`))},
+		{ID: 2, RunID: "r1", Status: "running", Created: now - 2, Message: assistantMsg("", callMsg("c1", "Bash", `{"command":"rg foo"}`))},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -137,7 +137,7 @@ func TestLiveThinkingStreamsInFoldAndPersistsAfterCompletion(t *testing.T) {
 	a.snap.PartialThinking = ""
 	a.snap.Entries = []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Finished: now, Message: ai.NewUserMessage("Inspect the repo")},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 8, Finished: now - 5, Message: thinkingMsg("Check main.go entry first", "", callMsg("c1", "read", `{"path":"main.go"}`))},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 8, Finished: now - 5, Message: thinkingMsg("Check main.go entry first", "", callMsg("c1", "Read", `{"path":"main.go"}`))},
 		{ID: 3, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 3, Message: toolMsg("c1", "package main")},
 		{ID: 4, RunID: "r1", Status: "completed", Created: now - 2, Finished: now, Message: thinkingMsg("Summarize final findings", "The repo layout is clear")},
 	}
@@ -168,7 +168,7 @@ func TestLiveToolOutputStreamsInMatchingTraceRow(t *testing.T) {
 	}
 	a.snap.Entries = []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "running", Created: now - 4, Message: ai.NewUserMessage("Run tests")},
-		{ID: 2, RunID: "r1", Status: "running", Created: now - 3, Message: assistantMsg("", callMsg("c1", "bash", `{"command":"go test ./..."}`))},
+		{ID: 2, RunID: "r1", Status: "running", Created: now - 3, Message: assistantMsg("", callMsg("c1", "Bash", `{"command":"go test ./..."}`))},
 	}
 	v := conversationTester(a, 1000, 800)
 	v.Frame()
@@ -212,9 +212,9 @@ func TestChronologicalTurnPartsOrder(t *testing.T) {
 	now := time.Now().Unix()
 	entries := []durable.Entry{
 		{ID: 1, RunID: "r1", Status: "completed", Created: now - 10, Message: ai.NewUserMessage("do work")},
-		{ID: 2, RunID: "r1", Status: "completed", Created: now - 9, Message: thinkingMsg("r1", "note1", callMsg("c1", "read", `{"path":"a.go"}`))},
+		{ID: 2, RunID: "r1", Status: "completed", Created: now - 9, Message: thinkingMsg("r1", "note1", callMsg("c1", "Read", `{"path":"a.go"}`))},
 		{ID: 3, RunID: "r1", Status: "completed", Created: now - 8, Message: toolMsg("c1", "ok1")},
-		{ID: 4, RunID: "r1", Status: "completed", Created: now - 7, Message: thinkingMsg("r2", "", callMsg("c2", "read", `{"path":"b.go"}`))},
+		{ID: 4, RunID: "r1", Status: "completed", Created: now - 7, Message: thinkingMsg("r2", "", callMsg("c2", "Read", `{"path":"b.go"}`))},
 		{ID: 5, RunID: "r1", Status: "completed", Created: now - 6, Message: toolMsg("c2", "ok2")},
 		{ID: 6, RunID: "r1", Status: "completed", Created: now - 5, Finished: now, Message: thinkingMsg("r3", "final answer")},
 	}

@@ -562,6 +562,79 @@ func (a *app) targetList() []Target {
 	return []Target{{Name: name, Client: a.c}}
 }
 
+func (a *app) pickLocalProjectFolder() {
+	if a.newProjPicking || a.newProjBusy || a.busy {
+		return
+	}
+	wc, canAdd := a.c.(client.WorkspacesClient)
+	a.newProjPicking = true
+	a.newProjError = ""
+	a.bump()
+	win := a.window
+	title := a.tr("chooseFolder")
+	ctx := a.ctx
+	a.runAsync(func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            win,
+			Directory:         true,
+			CreateDirectories: true,
+			Title:             title,
+		})
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		a.postUI(func() {
+			a.newProjPicking = false
+			if err != nil {
+				a.notice = err.Error()
+				a.bump()
+				return
+			}
+			if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+				a.bump()
+				return
+			}
+			dir := paths[0]
+			name := filepath.Base(filepath.Clean(dir))
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = "project"
+			}
+			if !canAdd {
+				a.openCreateProjectDialog()
+				a.newProjPath = dir
+				a.newProjName = name
+				a.syncState()
+				return
+			}
+			ctx := a.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			a.newProjBusy = true
+			a.syncState()
+			a.runAsync(func() {
+				info, err := wc.AddWorkspace(ctx, name, dir)
+				a.postUI(func() {
+					a.newProjBusy = false
+					if err != nil {
+						a.openCreateProjectDialog()
+						a.newProjName = name
+						a.newProjPath = dir
+						a.newProjError = err.Error()
+						a.syncState()
+						return
+					}
+					a.info = info
+					a.notice = ""
+					a.choose(name, true)
+					a.navigate(navLocation{fresh: true, workspace: name}, false)
+					a.syncState()
+				})
+			})
+		})
+	})
+}
+
 func (a *app) pickProjectFolder() {
 	if a.newProjPicking || a.newProjBusy {
 		return

@@ -1,7 +1,6 @@
 package components_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/QinYangWang/brus/components"
@@ -19,14 +18,14 @@ func TestContextMeterPopoverContentAndCompactAction(t *testing.T) {
 		components.ContextMeter(components.ContextMeterProps{
 			Open: openSig, Data: d,
 			Labels: components.ContextMeterLabels{
-				Trigger: "Context usage", Title: "上下文", UsageFormat: "已用 %d%% · 共 %s",
+				Trigger: "Context usage", Title: "上下文", WindowTitle: "上下文窗口",
 				System: "系统提示词", Tools: "工具定义", User: "用户消息", Notes: "系统提醒",
 				Assistant: "模型回复", ToolResults: "工具结果", Available: "可用空间",
 				Buffer: "自动压缩缓冲", Compact: "压缩上下文",
 			},
 			OnCompact: func() { compactCalls++ },
 		})
-	}, 600, 520)
+	}, 600, 620)
 	v.Frame()
 	if err := v.Click("Context usage"); err != nil {
 		t.Fatal(err)
@@ -35,30 +34,71 @@ func TestContextMeterPopoverContentAndCompactAction(t *testing.T) {
 	if !openSig.Peek() {
 		t.Fatal("context popover did not open")
 	}
-	used := d.Used()
-	if used != 147678 {
+	if used := d.Used(); used != 147678 {
 		t.Fatalf("unexpected used sum %d", used)
 	}
-	for _, want := range []string{"上下文", "系统提示词", "工具定义", "用户消息", "系统提醒", "模型回复", "工具结果", "可用空间", "自动压缩缓冲", "压缩上下文", "<0.1%", "~78", "~14.1k"} {
+	// AgentLimitsCard: header readout + segmented bar + compact footer first;
+	// per-bucket breakdown is revealed by toggling the header.
+	for _, want := range []string{"上下文窗口", "147.7k / 1M", "(15%)", "压缩上下文"} {
 		if !v.HasText(want) {
-			t.Fatalf("missing %q in context popover: %v", want, v.Texts())
+			t.Fatalf("missing %q in collapsed context card: %v", want, v.Texts())
 		}
 	}
-	summaryFound := false
-	for _, txt := range v.Texts() {
-		if strings.HasPrefix(txt, "已用 15% · 共 1M") {
-			summaryFound = true
+	if v.HasText("系统提示词") {
+		t.Fatalf("breakdown should start collapsed: %v", v.Texts())
+	}
+
+	if err := v.Click("上下文窗口"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	for _, want := range []string{"系统提示词", "工具定义", "用户消息", "系统提醒", "模型回复", "工具结果", "可用空间", "自动压缩缓冲", "<0.1%", "78", "14.1k", "0.3%"} {
+		if !v.HasText(want) {
+			t.Fatalf("missing %q in expanded context card: %v", want, v.Texts())
 		}
 	}
-	if !summaryFound {
-		t.Fatalf("summary line mismatch: %v", v.Texts())
+
+	if err := v.Click("上下文窗口"); err != nil {
+		t.Fatal(err)
 	}
+	v.Frame()
+	if v.HasText("系统提示词") {
+		t.Fatalf("breakdown did not collapse on second header click: %v", v.Texts())
+	}
+
 	if err := v.Click("压缩上下文"); err != nil {
 		t.Fatal(err)
 	}
 	v.Frame()
 	if compactCalls != 1 || openSig.Peek() {
 		t.Fatalf("compact click: calls=%d open=%v", compactCalls, openSig.Peek())
+	}
+}
+
+func TestContextMeterPlanLimitsSection(t *testing.T) {
+	open := ui.NewSignal(true)
+	v := ui.NewTester(func() {
+		components.ContextMeter(components.ContextMeterProps{
+			Open: open, DefaultExpanded: true,
+			Data: components.ContextBreakdown{Window: 1_000_000, User: 820_000},
+			Plan: "Max (5x)",
+			Labels: components.ContextMeterLabels{
+				WindowTitle: "Context window", PlanTitle: "Plan usage limits",
+			},
+			Limits: []components.ContextUsageLimit{
+				{Label: "5-hour limit", Used: 0.38, Resets: "Resets in 2 hr 46 min"},
+				{Label: "Weekly · all models", Used: 0.03, Resets: "Resets Tue 3:00 PM"},
+			},
+			OnCompact: func() {},
+		})
+	}, 640, 900)
+	for range 4 {
+		v.Frame()
+	}
+	for _, want := range []string{"Context window", "Plan usage limits · Max (5x)", "5-hour limit", "Resets in 2 hr 46 min", "38%", "Weekly · all models", "3%", "User messages"} {
+		if !v.HasText(want) {
+			t.Fatalf("missing %q in plan limits card: %v", want, v.Texts())
+		}
 	}
 }
 

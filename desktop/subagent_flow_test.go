@@ -30,7 +30,7 @@ func seedSubagentFlowApp() *app {
 		},
 		Entries: []durable.Entry{
 			{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 90, Message: ai.NewUserMessage("Investigate connection")},
-			{ID: 2, RunID: "r1", Status: "completed", Created: now - 118, Finished: now - 110, Message: assistantMsg("", callMsg("dc1", "delegate", `{"prompt":"Debug SSE disconnects"}`))},
+			{ID: 2, RunID: "r1", Status: "completed", Created: now - 118, Finished: now - 110, Message: assistantMsg("", callMsg("dc1", "Agent", `{"prompt":"Debug SSE disconnects"}`))},
 			{ID: 3, RunID: "r1", Status: "completed", Created: now - 10, Finished: now - 5, Message: toolMsg("dc1", "Subagent conclusion: SSE reconnect interval too long")},
 			{ID: 4, RunID: "r1", Status: "completed", Created: now - 4, Finished: now - 1, Message: assistantMsg("Initial investigation complete.")},
 		},
@@ -48,7 +48,7 @@ func TestSubagentTimelineEventRowFlow(t *testing.T) {
 		t.Fatalf("subagent event row missing title/status: %v", v.Texts())
 	}
 	for _, txt := range v.Texts() {
-		if txt == "delegate" {
+		if txt == "Agent" {
 			t.Fatalf("raw delegate tool name should not render as row label: %v", v.Texts())
 		}
 	}
@@ -109,8 +109,8 @@ func TestSubagentElapsedTicksLive(t *testing.T) {
 	a := seedSubagentFlowApp()
 	created := time.Now().Unix() - 10
 	a.snap.Entries[1].Message = assistantMsg("",
-		callMsg("dc1", "delegate", `{"prompt":"Debug SSE disconnects"}`),
-		callMsg("dc2", "delegate", `{"prompt":"Background run test"}`))
+		callMsg("dc1", "Agent", `{"prompt":"Debug SSE disconnects"}`),
+		callMsg("dc2", "Agent", `{"prompt":"Background run test"}`))
 	a.snap.Tasks[1] = durable.Task{ID: "t-del2", Kind: "tool", State: "children", CallID: "dc2", Child: "sub2", Created: created}
 
 	v := conversationTester(a, 1100, 800)
@@ -188,7 +188,7 @@ func TestSubagentOpenCodePreviews(t *testing.T) {
 			},
 			Entries: []durable.Entry{
 				{ID: 1, RunID: "r1", Status: "completed", Created: now - 120, Finished: now - 118, Message: ai.NewUserMessage("Audit the retry backoff change and add focused tests.")},
-				{ID: 2, RunID: "r1", Status: "completed", Created: now - 117, Finished: now - 100, Message: assistantMsg("", callMsg("g1", "grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("del-1", "delegate", `{"prompt":"Audit retry policy and edge cases in client backoff"}`), callMsg("del-2", "delegate", `{"prompt":"Write unit tests for backoff timer"}`))},
+				{ID: 2, RunID: "r1", Status: "completed", Created: now - 117, Finished: now - 100, Message: assistantMsg("", callMsg("g1", "Grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("del-1", "Agent", `{"prompt":"Audit retry policy and edge cases in client backoff"}`), callMsg("del-2", "Agent", `{"prompt":"Write unit tests for backoff timer"}`))},
 				{ID: 3, RunID: "r1", Status: "completed", Created: now - 110, Finished: now - 109, Message: toolMsg("g1", "client/client.go:24")},
 				{ID: 4, RunID: "r1", Status: "completed", Created: now - 70, Finished: now - 25, Message: toolMsg("del-1", "Checked retry policy across 5 edge cases; capped backoff and jitter are safe.")},
 				{ID: 5, RunID: "r1", Status: "running", Created: now - 10, Message: assistantMsg("I delegated a read-only retry audit and a unit-test pass; the unit-test agent is still running in the background.")},

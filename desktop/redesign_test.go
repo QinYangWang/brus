@@ -62,10 +62,10 @@ func seedRedesignReview(a *app) {
 		},
 		Entries: []durable.Entry{
 			{ID: 1, RunID: "r1", Status: "completed", Created: now - 900, Finished: now - 878, Message: ai.NewUserMessage("Find where HTTP retries happen in our client and explain why 502s are retried immediately.")},
-			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: assistantMsg("", callMsg("r1c1", "grep", `{"pattern":"retry","path":"client"}`))},
+			{ID: 2, RunID: "r1", Status: "completed", Created: now - 898, Finished: now - 880, Message: assistantMsg("", callMsg("r1c1", "Grep", `{"pattern":"retry","path":"client"}`))},
 			{ID: 3, RunID: "r1", Status: "completed", Created: now - 879, Finished: now - 878, Message: assistantMsg("Retries are handled in `do` inside `client/client.go` with a fixed one-second sleep and no backoff.")},
 			{ID: 4, RunID: "r2", Status: "waiting", Created: now - 32, Message: ai.NewUserMessage("Add capped exponential backoff with full jitter, respect context cancellation, and cap at 5 attempts.")},
-			{ID: 5, RunID: "r2", Status: "waiting", Created: now - 30, Message: assistantMsg("", callMsg("c1", "read", `{"path":"client/client.go"}`), callMsg("c2", "grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("c3", "edit", `{"path":"client/client.go","edits":[{"oldText":"time.Sleep(time.Second)","newText":"delay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\ttimer := time.NewTimer(delay/2)\n\tselect {\n\tcase <-ctx.Done():\n\tcase <-timer.C:\n\t}"}]}`))},
+			{ID: 5, RunID: "r2", Status: "waiting", Created: now - 30, Message: assistantMsg("", callMsg("c1", "Read", `{"path":"client/client.go"}`), callMsg("c2", "Grep", `{"pattern":"do(ctx","path":"client"}`), callMsg("c3", "Edit", `{"path":"client/client.go","edits":[{"oldText":"time.Sleep(time.Second)","newText":"delay := min(time.Second<<min(attempt, 5), 30*time.Second)\n\ttimer := time.NewTimer(delay/2)\n\tselect {\n\tcase <-ctx.Done():\n\tcase <-timer.C:\n\t}"}]}`))},
 			{ID: 6, RunID: "r2", Status: "waiting", Created: now - 28, Message: toolMsg("c1", "package client ...")},
 			{ID: 7, RunID: "r2", Status: "waiting", Created: now - 26, Message: assistantMsg("I replaced the fixed sleep with exponential backoff capped at 30s and full jitter, using a timer so cancellation stops the wait cleanly.\n\n- Backoff starts at 1s and never exceeds 30s.\n- Context cancellation returns `ctx.Err()` immediately.\n\nThe edit to `client/client.go` is ready for review.")},
 		},

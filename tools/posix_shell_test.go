@@ -118,7 +118,7 @@ func TestSessionLogicalCwdContinuityAndBoundaryReset(t *testing.T) {
 	}
 	outside := t.TempDir()
 
-	b := Builtins(Options{})["bash"]
+	b := Builtins(Options{})["Bash"]
 	ctx := WithShellSession(t.Context(), "sess-cwd-test")
 	t.Cleanup(func() { ResetShellSession("sess-cwd-test") })
 

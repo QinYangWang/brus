@@ -15,7 +15,7 @@ import (
 
 func Delegate() agent.Tool {
 	return agent.Tool{
-		Name:        "delegate",
+		Name:        "Agent",
 		Description: "Run a single-level child agent for isolated exploration, review, verification, or parallel implementation",
 		Parameters: map[string]any{
 			"type": "object",
@@ -23,7 +23,7 @@ func Delegate() agent.Tool {
 				"background": map[string]any{"type": "boolean", "description": "Run asynchronously (non-readonly requires worktree=true)"},
 				"prompt":     map[string]any{"type": "string", "description": "Self-contained brief for the child"},
 				"role":       map[string]any{"type": "string", "description": "Preset or custom agent name (researcher, explore, reviewer, verifier, implementer)"},
-				"readonly":   map[string]any{"type": "boolean", "description": "Override write access (true strips write/edit)"},
+				"readonly":   map[string]any{"type": "boolean", "description": "Override write access (true strips Write/Edit)"},
 				"max_turns":  map[string]any{"type": "integer", "minimum": 1, "maximum": 24, "description": "Optional child turn cap"},
 				"model":      map[string]any{"type": "string", "description": "Optional model ID override"},
 				"effort":     map[string]any{"type": "string", "enum": []string{"", "low", "medium", "high"}, "description": "Optional effort override"},
@@ -42,7 +42,7 @@ func Delegate() agent.Tool {
 
 func AskUser() agent.Tool {
 	return agent.Tool{
-		Name:        "ask_user",
+		Name:        "AskUserQuestion",
 		Description: "Ask the user a structured clarifying question and wait for their answer",
 		Parameters: map[string]any{
 			"type": "object",

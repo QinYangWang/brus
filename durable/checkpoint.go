@@ -57,7 +57,7 @@ func preview(root string, c ai.ToolCall) (Change, error) {
 	if e != nil {
 		return d, e
 	}
-	if c.Name == "edit" {
+	if c.Name == "Edit" {
 		if !d.Existed {
 			return d, fs.ErrNotExist
 		}
@@ -94,7 +94,7 @@ func (r *Runtime) prepare(ctx context.Context, s step) error {
 			gateRes.Decision = agent.GateAllow
 		}
 	}
-	needPreview := s.policy == agent.Verify && (multiTool(call.Name) || call.Name == "write" || call.Name == "edit") && gateRes.Decision != agent.GateBlock && s.mode != "read"
+	needPreview := s.policy == agent.Verify && (multiTool(call.Name) || call.Name == "Write" || call.Name == "Edit") && gateRes.Decision != agent.GateBlock && s.mode != "read"
 	var d Change
 	var err error
 	var batchData []byte

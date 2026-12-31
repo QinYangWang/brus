@@ -39,7 +39,7 @@ func TestConversationTitleStripsChildPrefix(t *testing.T) {
 func TestSubagentDelegateFailureFallbacks(t *testing.T) {
 	a := &app{lang: 2}
 	a.snap.Session.ID = "p"
-	call := callMsg("d1", "delegate", `{"prompt":"Audit retries"}`)
+	call := callMsg("d1", "Agent", `{"prompt":"Audit retries"}`)
 
 	// 1. Task is marked done by resumeParent even when child failed; child session missing from cache.
 	a.snap.Tasks = []durable.Task{{ID: "t1", Kind: "tool", State: "done", CallID: "d1", Child: "ch-missing", Created: 1000, Finished: 1005}}
@@ -104,7 +104,7 @@ func TestSubagentParallelCallMatching(t *testing.T) {
 	}
 	now := time.Unix(1075, 0)
 	mkCall := func(id, prompt string) ai.ToolCall {
-		return callMsg(id, "delegate", `{"prompt":"`+prompt+`"}`)
+		return callMsg(id, "Agent", `{"prompt":"`+prompt+`"}`)
 	}
 
 	first := a.delegateSubagentItem(mkCall("c1", "Check cache"), turnTrace{Outputs: map[string]durable.Entry{}}, now)
@@ -124,7 +124,7 @@ func TestSubagentParallelCallMatching(t *testing.T) {
 func TestSubagentUnloadedChildFallback(t *testing.T) {
 	a := &app{lang: 1}
 	a.snap.Session.ID = "p"
-	call := callMsg("cx", "delegate", `{"prompt":"audit reconnect"}`)
+	call := callMsg("cx", "Agent", `{"prompt":"audit reconnect"}`)
 
 	// Task knows the child even though session list has not loaded it yet.
 	a.snap.Tasks = []durable.Task{{ID: "t1", Kind: "tool", CallID: "cx", Child: "ch9", State: "running"}}
@@ -153,7 +153,7 @@ func TestSubagentUnloadedChildFallback(t *testing.T) {
 
 func TestBuildTraceRowsDelegate(t *testing.T) {
 	turn := turnTrace{
-		Calls: []ai.ToolCall{callMsg("d1", "delegate", `{"prompt":"\nAudit network retry logic\nOther details"}`), callMsg("r1", "read", `{"path":"main.go"}`)},
+		Calls: []ai.ToolCall{callMsg("d1", "Agent", `{"prompt":"\nAudit network retry logic\nOther details"}`), callMsg("r1", "Read", `{"path":"main.go"}`)},
 	}
 	rows := buildTraceRows(turn, localeZhHans)
 	if len(rows) != 2 {

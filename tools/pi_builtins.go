@@ -37,7 +37,7 @@ const (
 	piGrepMaxLineLength   = 500
 	piGrepDefaultLimit    = 100
 	piFindDefaultLimit    = 1000
-	piLsDefaultLimit      = 500
+	directoryDefaultLimit = 500
 	piMaxImageDim         = 2000
 	piMaxImageBase64      = 3 * 1024 * 1024
 	piMaxImageFileBytes   = 32 << 20
@@ -469,7 +469,7 @@ func piReadTextStream(ctx context.Context, r io.Reader, pathSpelling string, off
 		tr.OutputLines = 0
 	}
 	if tr.FirstLineExceedsLimit {
-		return fmt.Sprintf("[Line %d is %s, exceeds %s limit. Use bash: sed -n '%dp' %s | head -c %d]",
+		return fmt.Sprintf("[Line %d is %s, exceeds %s limit. Use Bash: sed -n '%dp' %s | head -c %d]",
 			startLineDisplay, piFormatSize(firstSelBytes), piFormatSize(piDefaultMaxBytes), startLineDisplay, pathSpelling, piDefaultMaxBytes), &tr, nil
 	}
 	if tr.Truncated {
@@ -512,22 +512,22 @@ func piReadImageOutput(ctx context.Context, r io.Reader, shown string, mimeType 
 }
 
 func readTool(opts Options) agent.Tool {
-	desc := fmt.Sprintf("Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to %d lines or %dKB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+	desc := fmt.Sprintf("List directories including dotfiles (use . for root), attach images or read text (%d lines or %dKB).",
 		piDefaultMaxLines, piDefaultMaxBytes/1024)
 	return agent.Tool{
-		Name:        "read",
+		Name:        "Read",
 		Description: desc,
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute inside workspace)"},
-				"offset": map[string]any{"type": "integer", "description": "Line number to start reading from (1-indexed)"},
-				"limit":  map[string]any{"type": "integer", "description": "Maximum number of lines to read"},
+				"path":   map[string]any{"type": "string", "description": "Workspace path or @skills/ path"},
+				"offset": map[string]any{"type": "integer", "description": "First text line (1-based)"},
+				"limit":  map[string]any{"type": "integer", "description": "Max lines or directory entries (default 500 entries)"},
 			},
 			"required": []string{"path"},
 		},
 		Replay:     agent.Safe,
-		Guidelines: []string{"Use read to examine files instead of cat or sed."},
+		Guidelines: []string{"Use Read to examine files instead of cat or sed."},
 		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 			if err := ctx.Err(); err != nil {
 				return agent.ToolResult{}, err
@@ -569,6 +569,10 @@ func readTool(opts Options) agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
+			if info.IsDir() {
+				out, details, err := readDirectory(ctx, r, relPath, a.Limit)
+				return agent.ToolResult{Content: out, Details: details}, err
+			}
 			if !info.Mode().IsRegular() {
 				return agent.ToolResult{}, errors.New("regular file required")
 			}
@@ -602,18 +606,18 @@ func readTool(opts Options) agent.Tool {
 
 func writeTool() agent.Tool {
 	return agent.Tool{
-		Name:        "write",
-		Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+		Name:        "Write",
+		Description: "Create or overwrite a file, creating parents.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
-				"content": map[string]any{"type": "string", "description": "Content to write to the file"},
+				"path":    map[string]any{"type": "string"},
+				"content": map[string]any{"type": "string"},
 			},
 			"required": []string{"path", "content"},
 		},
 		Replay:     agent.Verify,
-		Guidelines: []string{"Use write only for new files or complete rewrites."},
+		Guidelines: []string{"Use Write only for new files or complete rewrites."},
 		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
 			var a struct {
 				Path    string  `json:"path"`
@@ -733,47 +737,7 @@ func resolveWorkspaceSearchTarget(root, p string, wantDir bool) (string, string,
 	return rel, realRoot, searchAbs, r, info, nil
 }
 
-func lsTool() agent.Tool {
-	return agent.Tool{
-		Name:        "ls",
-		Description: "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":  map[string]any{"type": "string", "description": "Directory to list (default: current directory)"},
-				"limit": map[string]any{"type": "integer", "description": "Maximum number of entries to return (default: 500)"},
-			},
-		},
-		Replay: agent.Safe,
-		Execute: func(ctx context.Context, root, raw string, _ func(string)) (agent.ToolResult, error) {
-			out, details, err := runLs(ctx, root, raw)
-			if err != nil {
-				return agent.ToolResult{}, err
-			}
-			return agent.ToolResult{Content: out, Details: details}, nil
-		},
-	}
-}
-
-func runLs(ctx context.Context, root, raw string) (string, map[string]any, error) {
-	if err := ctx.Err(); err != nil {
-		return "", nil, err
-	}
-	var a struct {
-		Path  string `json:"path"`
-		Limit *int   `json:"limit"`
-	}
-	if err := json.Unmarshal([]byte(raw), &a); err != nil {
-		return "", nil, err
-	}
-	rel, _, _, r, info, err := resolveWorkspaceSearchTarget(root, a.Path, true)
-	if err != nil {
-		return "", nil, err
-	}
-	defer r.Close()
-	if !info.IsDir() {
-		return "", nil, fmt.Errorf("Not a directory: %s", a.Path)
-	}
+func readDirectory(ctx context.Context, r *os.Root, rel string, requested *int) (string, map[string]any, error) {
 	d, err := r.Open(rel)
 	if err != nil {
 		return "", nil, err
@@ -790,9 +754,9 @@ func runLs(ctx context.Context, root, raw string) (string, map[string]any, error
 		}
 		return entries[i].Name() < entries[j].Name()
 	})
-	limit := piLsDefaultLimit
-	if a.Limit != nil {
-		limit = max(1, *a.Limit)
+	limit := directoryDefaultLimit
+	if requested != nil {
+		limit = max(1, *requested)
 	}
 	results := make([]string, 0, min(len(entries), limit))
 	entryLimitReached := false
@@ -841,14 +805,14 @@ func runLs(ctx context.Context, root, raw string) (string, map[string]any, error
 
 func findTool() agent.Tool {
 	return agent.Tool{
-		Name:        "find",
-		Description: "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
+		Name:        "Glob",
+		Description: "Glob relative paths respecting .gitignore. Defaults to 1000 results, capped at 50KB.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
-				"path":    map[string]any{"type": "string", "description": "Directory to search in (default: current directory)"},
-				"limit":   map[string]any{"type": "integer", "description": "Maximum number of results (default: 1000)"},
+				"pattern": map[string]any{"type": "string", "description": "Relative glob, e.g. src/**/*.ts or *.ts at any depth"},
+				"path":    map[string]any{"type": "string", "description": "Directory (default .)"},
+				"limit":   map[string]any{"type": "integer"},
 			},
 			"required": []string{"pattern"},
 		},
@@ -1031,19 +995,19 @@ type lineWindow struct{ lo, hi int }
 
 func grepTool() agent.Tool {
 	return agent.Tool{
-		Name: "grep",
-		Description: fmt.Sprintf("Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to %d matches or %dKB (whichever is hit first). Long lines are truncated to %d chars.",
+		Name: "Grep",
+		Description: fmt.Sprintf("Search text by regex, respecting .gitignore. Returns numbered matches (default %d, max %dKB, %d chars/line).",
 			piGrepDefaultLimit, piDefaultMaxBytes/1024, piGrepMaxLineLength),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern":    map[string]any{"type": "string", "description": "Search pattern (regex or literal string)"},
-				"path":       map[string]any{"type": "string", "description": "Directory or file to search (default: current directory)"},
-				"glob":       map[string]any{"type": "string", "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
-				"ignoreCase": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
-				"literal":    map[string]any{"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
-				"context":    map[string]any{"type": "integer", "description": "Number of lines to show before and after each match (default: 0)"},
-				"limit":      map[string]any{"type": "integer", "description": "Maximum number of matches to return (default: 100)"},
+				"pattern":    map[string]any{"type": "string"},
+				"path":       map[string]any{"type": "string", "description": "File or directory (default .)"},
+				"glob":       map[string]any{"type": "string", "description": "Relative glob, e.g. src/**/*.ts or *.ts at any depth"},
+				"ignoreCase": map[string]any{"type": "boolean"},
+				"literal":    map[string]any{"type": "boolean", "description": "Disable regex"},
+				"context":    map[string]any{"type": "integer", "description": "Lines before and after"},
+				"limit":      map[string]any{"type": "integer"},
 			},
 			"required": []string{"pattern"},
 		},
@@ -1357,7 +1321,7 @@ func runGrep(ctx context.Context, root, raw string) (string, map[string]any, err
 		details["truncation"] = tr
 	}
 	if linesTruncated {
-		notices = append(notices, fmt.Sprintf("Some lines truncated to %d chars. Use read tool to see full lines", piGrepMaxLineLength))
+		notices = append(notices, fmt.Sprintf("Some lines truncated to %d chars. Use Read tool to see full lines", piGrepMaxLineLength))
 		details["linesTruncated"] = true
 	}
 	if len(notices) > 0 {

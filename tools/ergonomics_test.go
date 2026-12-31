@@ -34,7 +34,7 @@ func TestEditNoFormatBranchAndSchemaClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := `{"path":"m.go","format":true,"edits":[{"oldText":"return x","newText":"return x+1"}]}`
-	res := Builtins(Options{})["edit"].ExecuteCall(t.Context(), dir, raw, nil)
+	res := Builtins(Options{})["Edit"].ExecuteCall(t.Context(), dir, raw, nil)
 	if res.IsError {
 		t.Fatalf("edit failed: %+v", res)
 	}
@@ -100,7 +100,7 @@ func TestEditUniformIndentationShiftAndPreviewParity(t *testing.T) {
 	if err := os.WriteFile(p, []byte(orig), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	edit := Builtins(Options{})["edit"]
+	edit := Builtins(Options{})["Edit"]
 
 	extraTabRaw := `{"path":"view.go","edits":[{"oldText":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 62)\n\t\t}","newText":"\t\tif ready {\n\t\t\trow := buildRow()\n\t\t\tapplyPadding(row, 85)\n\t\t}"}]}`
 	planned, err := PreviewEdit(orig, extraTabRaw)
@@ -140,7 +140,7 @@ func TestGoPackageDiagnosticsCatchesExternalTestAndArityMismatch(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "store.go"), []byte(libSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w := Builtins(Options{})["write"]
+	w := Builtins(Options{})["Write"]
 	execWrite := func(path, content string) string {
 		res := w.ExecuteCall(t.Context(), dir, fmt.Sprintf(`{"path":%q,"content":%q}`, path, content), nil)
 		if res.IsError {
